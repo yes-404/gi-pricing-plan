@@ -1090,31 +1090,37 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
         OwnerWriter("backend/src/app/platform/blobs.py", "BlobStore.promote_upload", "retain"),
     ),
     "models.fit_result.booster_blob": (
+        OwnerWriter("backend/src/app/platform/modelling.py", "record_fit", "callers"),
+        OwnerWriter("backend/src/app/worker/model_handlers.py", "_fit.store", "put"),
         OwnerWriter(
-            "backend/src/app/platform/modelling.py",
-            "record_fit",
-            "via",
-            via="backend/src/app/worker/model_handlers.py::_fit.store",
+            "backend/src/app/worker/model_handlers.py",
+            "_transparency.store",
+            "names nothing",
+            reason="the surrogate is a GLM: its result names no booster, and the covariance "
+            "reference is dropped (`covariance_blob=None`) before `record_fit`",
         ),
     ),
     "models.fit_result.covariance_blob": (
+        OwnerWriter("backend/src/app/platform/modelling.py", "record_fit", "callers"),
+        OwnerWriter("backend/src/app/worker/model_handlers.py", "_fit.store", "put"),
         OwnerWriter(
-            "backend/src/app/platform/modelling.py",
-            "record_fit",
-            "via",
-            via="backend/src/app/worker/model_handlers.py::_fit.store",
+            "backend/src/app/worker/model_handlers.py",
+            "_transparency.store",
+            "names nothing",
+            reason="the surrogate is a GLM: its result names no booster, and the covariance "
+            "reference is dropped (`covariance_blob=None`) before `record_fit`",
         ),
     ),
     "rate_table_versions.cells": (
         OwnerWriter("backend/src/app/platform/rate_tables.py", "_persist_new_version", "put"),
     ),
     "rating_versions.bundle.blob_sha256": (
+        OwnerWriter("backend/src/app/platform/rating_versions.py", "record_bundle_blob", "callers"),
         OwnerWriter(
-            "backend/src/app/platform/rating_versions.py",
-            "record_bundle_blob",
-            "via",
-            via="backend/src/app/worker/rating_handlers.py::_rating_compile.work",
+            "backend/src/app/worker/rating_handlers.py", "_rating_compile.work", "put"
         ),
+        OwnerWriter("scripts/bench-compiled-for.py", "_setup", "put"),
+        OwnerWriter("scripts/bench-score-batch.py", "_setup", "put"),
         OwnerWriter(
             "backend/src/app/platform/rating_versions.py",
             "compile_rating_version",
@@ -1132,19 +1138,15 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
         ),
     ),
     "regression_runs.cases_blob_sha256": (
+        OwnerWriter("backend/src/app/platform/regression_runs.py", "persist_run", "callers"),
         OwnerWriter(
-            "backend/src/app/platform/regression_runs.py",
-            "persist_run",
-            "via",
-            via="backend/src/app/worker/rating_handlers.py::_rating_regression.persist",
+            "backend/src/app/worker/rating_handlers.py", "_rating_regression.persist", "put"
         ),
     ),
     "dislocation_runs.movers_blob_sha256": (
+        OwnerWriter("backend/src/app/platform/dislocation_runs.py", "persist_run", "callers"),
         OwnerWriter(
-            "backend/src/app/platform/dislocation_runs.py",
-            "persist_run",
-            "via",
-            via="backend/src/app/worker/dislocation_handlers.py::_dislocation_run.persist",
+            "backend/src/app/worker/dislocation_handlers.py", "_dislocation_run.persist", "put"
         ),
     ),
     "scoring_traces.blob_sha256": (
