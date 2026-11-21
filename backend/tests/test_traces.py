@@ -373,6 +373,7 @@ async def test_a_permitted_trace_deletion_writes_its_audit_event(
         await traces.delete_trace(session, row.id, **_deleter(principal, workspace_id))
 
     (event,) = await _deletion_events(database, workspace_id)
+    assert event.workspace_id == workspace_id, "the event is in the caller's workspace chain"
     assert event.entity_ref == f"scoring_trace:{row.id}"
     assert event.source is JobSource.API
     assert event.actor["id"] == str(principal.id)
@@ -381,6 +382,37 @@ async def test_a_permitted_trace_deletion_writes_its_audit_event(
     assert set(event.before) == {"created_at", "environment", "blob_sha256"}
     assert event.before["blob_sha256"] == digest
     assert "quote-audited" not in str(event.before)
+
+
+@pytest.mark.req("FR-368")
+async def test_a_deletion_by_the_system_is_recorded_with_its_source(
+    database: Database, blob_store: BlobStore, workspace_id, principal: Principal
+) -> None:
+    """The source is the caller's to name: a deletion through the API reads `api` (the test
+    above), one made by the platform itself reads `system`."""
+    row = await _write(
+        database,
+        blob_store,
+        workspace_id,
+        trace=_trace(
+            quote_id="quote-system",
+            rating_version="rating_version:motor-gb@12",
+            bundle_hash=_bundle_hash(),
+        ),
+    )
+    await _backdate(ScoringTraceRow, ScoringTraceRow.id == row.id, days=400)
+
+    async with database.unit_of_work() as session:
+        await traces.delete_trace(
+            session,
+            row.id,
+            actor=principal,
+            workspace_id=workspace_id,
+            source=JobSource.SYSTEM,
+        )
+
+    (event,) = await _deletion_events(database, workspace_id)
+    assert event.source is JobSource.SYSTEM
 
 
 @pytest.mark.req("FR-368")
