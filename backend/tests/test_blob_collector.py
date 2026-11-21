@@ -71,16 +71,21 @@ async def _object_exists(blob_store: BlobStore, digest: str) -> bool:
     return await asyncio.to_thread(blob_store._object_exists, blob_key(digest))
 
 
-async def _wait_for_a_blocked_backend(database: Database) -> None:
-    """Return once some other backend of this database waits on a lock."""
+async def _wait_for_a_blocked_backend(database: Database, *, running: str | None = None) -> None:
+    """Return once some other backend of this database waits on a lock. With `running`, only a
+    backend whose current statement contains that text counts (a blocked backend that is not the
+    one under test, such as a writer's, would otherwise end the wait early)."""
     for _ in range(200):
         async with database.session() as session:
             blocked = (
                 await session.execute(
                     text(
                         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                        "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'"
-                    )
+                        "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' "
+                        "AND (CAST(:running AS text) IS NULL "
+                        "OR query LIKE '%' || CAST(:running AS text) || '%')"
+                    ),
+                    {"running": running},
                 )
             ).scalar_one()
         if blocked:
@@ -707,13 +712,25 @@ async def test_a_writer_that_put_the_blob_and_then_audits_aborts_the_collector_a
             database, actor=principal, workspace_id=workspace_id, dry_run=False
         )
     )
-    await _wait_for_a_blocked_backend(database)  # the collector waits for the writer's row lock
+    # the collector's own backend, running its delete function, waits for the writer's row lock
+    await _wait_for_a_blocked_backend(database, running="blob_gc_delete_unreferenced")
     collector_blocked.set()
 
     await asyncio.wait_for(writer, timeout=30)  # the writer commits: it is not the victim
     with pytest.raises(DBAPIError) as aborted:
         await asyncio.wait_for(collector, timeout=30)
     assert getattr(aborted.value.orig, "sqlstate", None) == "40P01"
+    async with database.session() as session:
+        row = await session.get(BlobRow, digest)
+    assert row is not None
+    assert row.ref_count == 1
+    assert await _object_exists(blob_store, digest)
+
+    # a second run, after the deadlock, completes, and the writer's row and object are still there
+    report = await blob_store.collect_garbage(
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
+    )
+    assert digest not in report.deleted
     async with database.session() as session:
         row = await session.get(BlobRow, digest)
     assert row is not None

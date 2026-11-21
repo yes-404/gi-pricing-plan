@@ -6,8 +6,8 @@ to that digest in the same transaction, with `put`, `retain` or `promote_upload`
 so a writer that follows the rule waits on the row lock the collector holds.
 
 `OWNER_WRITERS` (in `blobs.py`) names, for each owner place, the functions that write it and how
-each takes its reference. This test holds, by reading the syntax tree of `backend/src`, `scripts`
-and `examples`:
+each takes its reference. This test holds, by reading the syntax tree of `backend/src`,
+`backend/migrations`, `scripts` and `examples`:
 
 1. the registry covers exactly the owner places;
 2. every registered function exists and takes its reference as it says: a call on the blob store's
@@ -19,7 +19,8 @@ and `examples`:
 4. a writer that says its callers take the reference (`record_fit`, `persist_run`,
    `record_bundle_blob`) is checked at EVERY call site found, by name or by import alias: each call
    site must be inside a registered function that takes a reference or says why it names none;
-5. a `**kwargs` constructor or `.values(**x)` on an owner table, and a `setattr` with a computed
+5. a `**kwargs` constructor, `.values(**x)` or a positional `.values(rows)` whose argument is not a
+   dict literal, on an owner table, and a `setattr` with a computed
    name, cannot be read: each FAILS unless the function is in `READ_BY_HAND` with the reason.
 
 **What this does not see**, said plainly because FR-420 and ADR-2156 say it too: raw SQL
@@ -79,6 +80,11 @@ READ_BY_HAND: dict[str, str] = {
     "backend/src/app/platform/datasets.py::_transition": (
         "`setattr(row, field, value)` over `also_set`: its callers pass only the validation "
         "report and the profile's own columns (read by hand at this slice), never `tables`"
+    ),
+    "backend/src/app/platform/blobs.py::record_edges": (
+        "`pg_insert(BlobEdgeRow).values(rows)` inserts a list of `{parent_digest, child_digest}` "
+        "dicts built two lines above: it writes the edge place itself, and `record_edges` is the "
+        "writer the registry already lists for it (its callers take the reference)"
     ),
     "scripts/measure-p2-nfr-sweep.py::_one_way": (
         "`setattr(profile_module, fn, …)` replaces a function of a module for a timing run: the "
@@ -247,6 +253,16 @@ def _owner_sites(
                     unreadable.append(f".values(**…) on {target}")
                 if any(kw.arg in CONSTRUCTORS[target] for kw in node.keywords):
                     writes.append(f".values(…) on {target}")
+                for arg in node.args:
+                    if not isinstance(arg, ast.Dict):
+                        unreadable.append(f".values(<not a dict literal>) on {target}")
+                    elif any(k is None for k in arg.keys):
+                        unreadable.append(f".values({{**…}}) on {target}")
+                    elif any(
+                        isinstance(k, ast.Constant) and k.value in CONSTRUCTORS[target]
+                        for k in arg.keys
+                    ):
+                        writes.append(f".values(…) on {target}")
     return writes, unreadable
 
 
@@ -433,6 +449,11 @@ def _first(source: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
             ".values(…) on DislocationRunRow",
         ),
         ("def f(r, d):\n    setattr(r, 'fit_result', d)\n", "setattr 'fit_result'"),
+        (
+            "async def f(s, d):\n"
+            "    await s.execute(insert(RegressionRunRow).values({'cases_blob_sha256': d}))\n",
+            ".values(…) on RegressionRunRow",
+        ),
     ],
 )
 def test_each_new_write_shape_is_seen(source: str, expected: str) -> None:
@@ -462,6 +483,10 @@ def test_a_values_call_on_a_table_that_is_not_an_owner_is_not_a_write() -> None:
             ".values(**…) on ModelRow",
         ),
         ("def f(r, name, v):\n    setattr(r, name, v)\n", "setattr with a computed name"),
+        (
+            "def f(s, rows):\n    s.execute(pg_insert(BlobEdgeRow).values(rows))\n",
+            ".values(<not a dict literal>) on BlobEdgeRow",
+        ),
     ],
 )
 def test_a_site_the_tree_cannot_read_is_reported_not_passed(source: str, expected: str) -> None:

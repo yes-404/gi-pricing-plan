@@ -18,6 +18,7 @@ import importlib
 import inspect
 import pkgutil
 import re
+import types
 import typing
 
 import pytest
@@ -74,13 +75,15 @@ def _mentions_blob_ref(annotation: object) -> bool:
     return any(_mentions_blob_ref(arg) for arg in typing.get_args(annotation))
 
 
-def _fields() -> dict[str, str]:
-    """`{module.Class.field: annotation text}` for every blob-looking field in `model_schema`."""
+def _fields(modules: list[types.ModuleType] | None = None) -> dict[str, str]:
+    """`{module.Class.field: annotation text}` for every blob-looking field in `model_schema`
+    (or in the given modules)."""
     found: dict[str, str] = {}
-    modules = [
-        importlib.import_module(info.name)
-        for info in pkgutil.iter_modules(model_schema.__path__, "model_schema.")
-    ]
+    if modules is None:
+        modules = [
+            importlib.import_module(info.name)
+            for info in pkgutil.iter_modules(model_schema.__path__, "model_schema.")
+        ]
     for module in modules:
         for _, cls in inspect.getmembers(module, inspect.isclass):
             if not (issubclass(cls, BaseModel) and cls.__module__ == module.__name__):
@@ -94,12 +97,36 @@ def _fields() -> dict[str, str]:
 
 @pytest.mark.req("FR-420")
 def test_every_blob_field_in_the_schema_is_an_owner_or_says_why_not() -> None:
-    unlisted = sorted(set(_fields()) - set(OWNED) - set(NOT_AN_OWNER))
+    unlisted = _unlisted(_fields())
     assert unlisted == [], (
         "a blob field in model_schema is not in BLOB_OWNERS (map it in OWNED, after adding its "
         "owner place and the migration that makes the collector's function read it) and not in "
         "NOT_AN_OWNER (say why it names no blob)"
     )
+
+
+def _unlisted(fields: dict[str, str]) -> list[str]:
+    return sorted(set(fields) - set(OWNED) - set(NOT_AN_OWNER))
+
+
+@pytest.mark.req("FR-420")
+def test_an_unlisted_owner_field_in_a_scratch_schema_is_reported_by_name() -> None:
+    """The planted red for the test above: a scratch schema module with a `BlobRef` field that is
+    in neither `OWNED` nor `NOT_AN_OWNER` is reported by its qualified name, and the same module
+    with the field listed is clean."""
+    scratch = types.ModuleType("model_schema.scratch")
+
+    class Planted(BaseModel):
+        new_evidence: BlobRef | None = None
+
+    Planted.__module__ = scratch.__name__
+    scratch.Planted = Planted  # type: ignore[attr-defined]
+    assert _unlisted(_fields([scratch])) == ["scratch.Planted.new_evidence"]
+    OWNED["scratch.Planted.new_evidence"] = "models.fit_result.booster_blob"
+    try:
+        assert _unlisted(_fields([scratch])) == []
+    finally:
+        del OWNED["scratch.Planted.new_evidence"]
 
 
 @pytest.mark.req("FR-420")
