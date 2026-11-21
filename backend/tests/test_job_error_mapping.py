@@ -1,10 +1,10 @@
-"""#1888 option (d): a deadlock is a coded, retryable refusal, and nothing is retried.
+"""#1888 option (d): a deadlock is a coded refusal that advises sending again; nothing is retried.
 
 PostgreSQL aborts one of two transactions that wait on each other (SQLSTATE 40P01). Before this a
-route answered `500 INTERNAL_ERROR` and a Job failed `JOB_HANDLER_FAILED` with `retryable` false,
-so a caller could not tell a conflict from a defect. Now a route answers `409
-CONCURRENT_WRITE_RETRY` and a Job fails with that code marked retryable. No handler is re-run, so
-no side effect repeats.
+route answered `500 INTERNAL_ERROR` and a Job failed `JOB_HANDLER_FAILED`, so a caller could not
+tell a conflict from a defect. Now a route answers `409 CONCURRENT_WRITE_RETRY` and a Job fails with
+that code. `retryable` on the Job's error stays False: it says whether the platform will try again,
+and nothing in the backend reads it or retries. No handler is re-run, so no side effect repeats.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from app.db.models import JobRow
 from app.db.session import Database
 from app.errors import install_error_handlers
 from app.platform import jobs
-from app.platform.safe_exception import coded_job_error, is_retryable_job_code
+from app.platform.safe_exception import coded_job_error
 from app.worker import handlers
 from app.worker.tasks import execute_job
 from model_schema import JobKind, JobResult, JobStatus
@@ -67,13 +67,11 @@ def test_any_other_database_error_is_still_the_backstop() -> None:
 
 
 @pytest.mark.req("FR-420")
-def test_only_a_deadlock_victim_is_a_retryable_job_code() -> None:
+def test_only_a_deadlock_victim_gets_the_conflict_code_for_a_job() -> None:
     coded = coded_job_error(_database_error("40P01"))
     assert coded is not None
     assert coded[0] == "CONCURRENT_WRITE_RETRY"
     assert coded_job_error(_database_error("23505")) is None
-    assert is_retryable_job_code("CONCURRENT_WRITE_RETRY")
-    assert not is_retryable_job_code("JOB_HANDLER_FAILED")
 
 
 @pytest.fixture(autouse=True)
@@ -99,7 +97,7 @@ async def _failed_job(database: Database, workspace_id, principal, handler) -> J
 
 
 @pytest.mark.req("FR-420")
-async def test_a_deadlock_in_a_handler_fails_the_job_with_a_retryable_code(
+async def test_a_deadlock_in_a_handler_fails_the_job_with_the_code_and_retryable_false(
     database: Database, workspace_id, principal
 ) -> None:
     def handler(params: dict[str, Any], progress: ProgressCallback) -> JobResult:
@@ -109,7 +107,8 @@ async def test_a_deadlock_in_a_handler_fails_the_job_with_a_retryable_code(
 
     assert row.error is not None
     assert row.error["code"] == "CONCURRENT_WRITE_RETRY"
-    assert row.error["retryable"] is True
+    # `retryable` says whether the platform will try again; nothing here does (#1888).
+    assert row.error["retryable"] is False
 
 
 @pytest.mark.req("FR-420")

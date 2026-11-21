@@ -475,8 +475,9 @@ _GENERIC_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "BLOB_GC_OWNER_APPEARED",
         "BLOB_GC_CUTOFF_TOO_RECENT",
         # #1888 option (d): PostgreSQL aborted this request's transaction as a deadlock victim.
-        # A route answers 409 with it and a Job fails with it marked retryable; nothing is
-        # retried automatically. The caller is told to send the request again.
+        # A route answers 409 with it and a Job fails with it; the code carries the advice to
+        # send the request or submit the Job again. Nothing is retried automatically, and a
+        # Job's `retryable` stays False (it says whether the platform will try again).
         "CONCURRENT_WRITE_RETRY",
     }
 )
@@ -643,7 +644,7 @@ async def _handle_database_error(request: Request, exc: DBAPIError) -> JSONRespo
     with the table and ref from the trigger's DETAIL. The response text is fixed: the
     driver's message can carry bound values.
 
-    **A deadlock is a retryable conflict, not a defect** (#1888 option (d)): SQLSTATE `40P01`
+    **A deadlock is a conflict to send again, not a defect** (#1888 option (d)): SQLSTATE `40P01`
     answers 409 `CONCURRENT_WRITE_RETRY`, and nothing is retried by the platform, so no handler
     re-runs and no side effect repeats. It is logged at WARNING so the refusals can be counted.
     """
