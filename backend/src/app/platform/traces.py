@@ -45,9 +45,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import BlobRow, ScoringTraceRow
 from app.errors import PlatformError
-from app.platform import blobs
+from app.platform import audit, blobs
 from app.platform.blobs import BlobStore, to_ref
-from model_schema import ScoringOutcome, ScoringResult, Trace
+from model_schema import JobSource, Principal, ScoringOutcome, ScoringResult, Trace
 
 __all__ = [
     "SampleReason",
@@ -297,10 +297,20 @@ async def delete_trace(
     session: AsyncSession,
     trace_id: UUID,
     *,
+    actor: Principal,
+    workspace_id: UUID,
+    source: JobSource,
     floor_days: int | None = None,
     now: datetime | None = None,
 ) -> None:
     """Delete a trace row, refusing while NFR-459's ≥ 13-month floor still covers it.
+
+    A permitted delete is audited (FR-368, "data purge"): `scoring_trace.deleted` is appended
+    to `workspace_id`'s chain in the caller's transaction, after the row is gone and its blob
+    reference released, so a failure of the audit write rolls the delete back. The event names
+    the trace (`scoring_trace:{id}`, the scoped form: a trace is not an artifact) and records
+    when it was written, its environment and the blob's hash, never the body (FR-375). A refused
+    delete, and a delete that finds no row (or a row of another workspace), write no event.
 
     The **only** way the retention floor can be breached is an early row deletion (Ruling
     23) — there is no expiry job, so this is the one place age is ever checked. Releases
@@ -308,7 +318,10 @@ async def delete_trace(
     it the blob would sit at `ref_count > 0` forever and never become GC-eligible.
     """
     row = await session.get(ScoringTraceRow, trace_id)
-    if row is None:
+    # A trace of another workspace is not found: the event below is written to `workspace_id`'s
+    # chain, and it must never describe, or be the way to delete, a row that is not that
+    # workspace's.
+    if row is None or row.workspace_id != workspace_id:
         raise PlatformError(
             "NOT_FOUND", "Trace not found", 404, f"No scoring trace with id {trace_id}."
         )
@@ -337,6 +350,7 @@ async def delete_trace(
     # a sequential second delete does. The row is not read `FOR UPDATE` because the application role
     # holds no UPDATE on `scoring_traces` (append-only), and `FOR UPDATE` needs that privilege;
     # DELETE ... RETURNING needs only DELETE, which it has.
+    created_at, environment = row.created_at, row.environment
     deleted = (
         await session.execute(
             delete(ScoringTraceRow)
@@ -352,3 +366,16 @@ async def delete_trace(
         )
     if deleted[0] is not None:
         await blobs.release(session, deleted[0])
+    await audit.record(
+        session,
+        workspace_id=workspace_id,
+        actor=actor,
+        source=source,
+        action="scoring_trace.deleted",
+        entity_ref=f"scoring_trace:{trace_id}",
+        before={
+            "created_at": created_at.isoformat(),
+            "environment": environment,
+            "blob_sha256": deleted[0],
+        },
+    )
