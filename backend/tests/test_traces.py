@@ -750,6 +750,11 @@ async def test_deleting_a_pending_trace_does_not_try_to_release_a_missing_blob(
         await traces.delete_trace(session, pending.id, **_deleter(principal, workspace_id))
     async with database.session() as session:
         assert await session.get(ScoringTraceRow, pending.id) is None
+    # The deletion is still a governed change: it is recorded, with no digest to name.
+    (event,) = await _deletion_events(database, workspace_id)
+    assert event.entity_ref == f"scoring_trace:{pending.id}"
+    assert event.before is not None
+    assert event.before["blob_sha256"] is None
 
 
 # ----------------------------------------------------------------------------------------
