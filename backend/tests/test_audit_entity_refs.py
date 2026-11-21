@@ -15,10 +15,31 @@ were written with (FR-370): nothing here rewrites a row.
 from __future__ import annotations
 
 import ast
+import datetime
 import pathlib
+from uuid import UUID
 
 import pytest
+from backend.tests.conftest_db import grant_roles_as_owner
+from backend.tests.test_ingestion import CSV, _analyst, _dataset
+from backend.tests.test_lineage import _version, _with_role
+from sqlalchemy import select
 
+from app.data.ingestion import correct_schema, ingest_upload
+from app.db.models import AuditEventRow, DatasetVersionRow, ModelRow
+from app.db.session import Database
+from app.errors import PlatformError
+from app.platform import datasets, reference, transparency
+from app.platform.blobs import BlobStore
+from model_schema import (
+    ActorKind,
+    DataDictionaryEntry,
+    EbmShapeFunctions,
+    PiiClass,
+    Principal,
+    TransparencyArtifact,
+    new_uuid7,
+)
 from model_schema.refs import ARTIFACT_TYPES
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src"
@@ -159,3 +180,340 @@ def test_a_planted_writer_is_reported(source: str, reason: str) -> None:
 )
 def test_the_artifact_form_and_the_scoped_subjects_pass(source: str) -> None:
     assert _plant(source) == []
+
+
+# -- the nine writers, run: the exact `entity_ref` each one records ------------------------------
+#
+# The census above reads the source; these read what the writers wrote. Each test calls one writer
+# and asserts the exact ref in the audit log, and that no uuid of the subject is in any ref of the
+# workspace. At the base each is red: the refs carried the dataset id, a bare `dataset:{slug}`, no
+# version, or `?`.
+
+
+async def _refs(database: Database, workspace_id: UUID) -> list[str]:
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(AuditEventRow.entity_ref)
+                .where(AuditEventRow.workspace_id == workspace_id)
+                .order_by(AuditEventRow.sequence)
+            )
+        ).scalars()
+        return list(rows)
+
+
+def _no_uuid_in(refs: list[str], *ids: UUID) -> None:
+    for subject in ids:
+        assert not any(str(subject) in ref for ref in refs), (str(subject), refs)
+
+
+@pytest.mark.req("FR-369")
+async def test_updating_a_dictionary_names_the_dataset_by_its_slug(
+    database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    async with database.unit_of_work() as session:
+        row = await datasets.create_dataset(
+            session, workspace_id=workspace_id, actor=admin, slug="dictionary-subject"
+        )
+        dataset_id = row.id
+        await datasets.update_dictionary(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            slug=row.slug,
+            entries={"region": DataDictionaryEntry(description="Area", pii_class=PiiClass.NONE)},
+        )
+    refs = await _refs(database, workspace_id)
+    assert "dataset:dictionary-subject@1" in refs
+    _no_uuid_in(refs, dataset_id)
+
+
+@pytest.mark.req("FR-369")
+async def test_setting_an_owner_names_the_dataset_by_its_slug(
+    database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    async with database.unit_of_work() as session:
+        row = await datasets.create_dataset(
+            session, workspace_id=workspace_id, actor=admin, slug="owner-subject"
+        )
+        dataset_id = row.id
+        await datasets.set_owner(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            dataset_id=dataset_id,
+            owner_id=admin.id,
+        )
+    refs = await _refs(database, workspace_id)
+    assert "dataset:owner-subject@1" in refs
+    _no_uuid_in(refs, dataset_id)
+
+
+@pytest.mark.req("FR-369")
+async def test_archiving_a_version_names_it_by_its_dataset_slug_and_number(
+    database: Database, workspace_id: UUID
+) -> None:
+    """`_transition` read the dataset by id and fell back to `?`; the version carries its slug."""
+    admin = await _with_role(database, workspace_id, "admin")
+    async with database.unit_of_work() as session:
+        dataset = await datasets.create_dataset(
+            session, workspace_id=workspace_id, actor=admin, slug="transition-subject"
+        )
+        version = await datasets.new_version(
+            session, workspace_id=workspace_id, actor=admin, dataset_id=dataset.id
+        )
+        await datasets.archive_version(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            version_id=version.id,
+            reason="superseded",
+        )
+        ids = (dataset.id, version.id)
+    refs = await _refs(database, workspace_id)
+    assert "dataset_version:transition-subject@1" in refs
+    assert not any("?" in ref for ref in refs), refs
+    _no_uuid_in(refs, *ids)
+
+
+@pytest.mark.req("FR-369")
+async def test_recording_a_split_names_the_parent_version_by_slug(
+    database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    dataset_id, parent_id = await _version(database, workspace_id, admin)
+    async with database.unit_of_work() as session:
+        train = await datasets.derive_version(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            parent_version_id=parent_id,
+            operation="split",
+            params={"part": "train", "seed": 7},
+        )
+        test = await datasets.derive_version(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            parent_version_id=parent_id,
+            operation="split",
+            params={"part": "test", "seed": 7},
+        )
+        parent = await session.get(DatasetVersionRow, parent_id)
+        assert parent is not None
+        expected = f"dataset_version:{parent.slug}@{parent.version}"
+        await datasets.record_split(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            parent_version_id=parent_id,
+            name="behaviour-split",
+            method="random",
+            seed=7,
+            parts={"train": train.id, "test": test.id},
+        )
+    refs = await _refs(database, workspace_id)
+    assert refs.count(expected) >= 1, (expected, refs)
+    _no_uuid_in(refs, dataset_id, parent_id)
+
+
+@pytest.mark.req("FR-369")
+async def test_creating_a_reference_table_names_it_with_its_version(
+    database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    async with database.unit_of_work() as session:
+        await reference.create_table(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            slug="postcode-bands",
+            key_columns=["postcode"],
+            payload_columns=["band"],
+        )
+    assert "reference_table:postcode-bands@1" in await _refs(database, workspace_id)
+
+
+@pytest.mark.req("FR-369")
+async def test_an_upload_and_a_schema_correction_name_the_version_by_slug(
+    database: Database, blob_store: BlobStore, workspace_id: UUID
+) -> None:
+    actor = await _analyst(database, workspace_id)
+    dataset_id = await _dataset(database, workspace_id, actor)
+    unique = CSV + f"P{new_uuid7().hex},2026-03-01,0.25\n".encode()
+    async with database.unit_of_work() as session:
+        outcome = await ingest_upload(
+            session,
+            blob_store,
+            workspace_id=workspace_id,
+            actor=actor,
+            dataset_id=dataset_id,
+            data=unique,
+            filename="exposure.csv",
+        )
+        version = outcome.version
+        expected = f"dataset_version:{version.slug}@{version.version}"
+        version_id = version.id
+    after_upload = await _refs(database, workspace_id)
+    assert expected in after_upload, (expected, after_upload)
+    async with database.unit_of_work() as session:
+        await correct_schema(
+            session,
+            blob_store,
+            workspace_id=workspace_id,
+            actor=actor,
+            version_id=version_id,
+            table="policy_exposure",
+            columns={"exposure_years": "float"},
+        )
+    after_correction = await _refs(database, workspace_id)
+    assert after_correction.count(expected) > after_upload.count(expected), after_correction
+    _no_uuid_in(after_correction, dataset_id, version_id)
+
+
+@pytest.mark.req("FR-369")
+async def test_a_subject_purge_names_the_dataset_by_slug_and_refuses_an_unknown_one(
+    database: Database, owner_database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    async with database.unit_of_work() as session:
+        dataset = await datasets.create_dataset(
+            session, workspace_id=workspace_id, actor=admin, slug="purge-subject"
+        )
+        dataset_id = dataset.id
+        await datasets.new_version(
+            session, workspace_id=workspace_id, actor=admin, dataset_id=dataset_id
+        )
+    # `purge_subject` has no application caller: it runs as the owner (as in `test_lineage.py`).
+    async with owner_database.unit_of_work() as session:
+        await datasets.purge_subject(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            dataset_id=dataset_id,
+            subject_token="b" * 32,
+            reason="DSAR 2026-115",
+        )
+    refs = await _refs(database, workspace_id)
+    assert "dataset:purge-subject@1" in refs
+    _no_uuid_in(refs, dataset_id)
+
+    before = await _refs(database, workspace_id)
+    async with owner_database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as unknown:
+            await datasets.purge_subject(
+                session,
+                workspace_id=workspace_id,
+                actor=admin,
+                dataset_id=new_uuid7(),
+                subject_token="b" * 32,
+                reason="DSAR 2026-116",
+            )
+    assert (unknown.value.code, unknown.value.status_code) == ("NOT_FOUND", 404)
+    assert await _refs(database, workspace_id) == before
+
+
+@pytest.mark.req("FR-369")
+async def test_purging_another_workspaces_dataset_is_not_found_and_records_nothing(
+    database: Database, owner_database: Database, workspace_id: UUID
+) -> None:
+    """The read is scoped to the caller's workspace: a dataset of another workspace answers the
+    same 404 as an unknown id, and neither workspace's log gains an event."""
+    owner_ws = workspace_id
+    caller_ws = new_uuid7()
+    owner_admin = await _with_role(database, owner_ws, "admin")
+    caller_admin = Principal(kind=ActorKind.USER, id=new_uuid7(), display="c@insurer.example")
+    await grant_roles_as_owner(caller_ws, caller_admin.id, "admin", workspace=True)
+    dataset_id, _ = await _version(database, owner_ws, owner_admin)
+    owner_before = await _refs(database, owner_ws)
+
+    async with owner_database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await datasets.purge_subject(
+                session,
+                workspace_id=caller_ws,
+                actor=caller_admin,
+                dataset_id=dataset_id,
+                subject_token="c" * 32,
+                reason="DSAR 2026-117",
+            )
+    assert (refused.value.code, refused.value.status_code) == ("NOT_FOUND", 404)
+    assert await _refs(database, owner_ws) == owner_before
+    assert await _refs(database, caller_ws) == []
+
+
+async def _model(database: Database, workspace_id: UUID) -> tuple[UUID, str, int]:
+    """A draft model row (`id`, `slug`, `version`) over a fresh dataset version."""
+    analyst = await _with_role(database, workspace_id, "analyst")
+    _, version_id = await _version(database, workspace_id, analyst)
+    async with database.unit_of_work() as session:
+        row = ModelRow(
+            workspace_id=workspace_id,
+            model_family_slug="transparency-subject",
+            version=3,
+            status="draft",
+            dataset_version_id=version_id,
+            spec={"family": "glm", "response": "claim_count"},
+            spec_hash=f"v1:sha256:{'2' * 64}",
+        )
+        session.add(row)
+        await session.flush()
+        return row.id, row.model_family_slug, row.version
+
+
+def _artifact(model_id: UUID) -> TransparencyArtifact:
+    return TransparencyArtifact(
+        id=new_uuid7(),
+        model_id=model_id,
+        created_at=datetime.datetime.now(datetime.UTC),
+        fidelity_statement="the EBM is the model, and its shape functions are its tables",
+        ebm_shape_functions=EbmShapeFunctions(terms_blob="{}"),
+    )
+
+
+@pytest.mark.req("FR-369")
+async def test_a_transparency_event_names_the_model_by_slug_and_version(
+    database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    model_id, slug, version = await _model(database, workspace_id)
+    async with database.unit_of_work() as session:
+        await transparency.record_transparency(
+            session,
+            workspace_id=workspace_id,
+            actor=admin,
+            model_id=model_id,
+            artifact=_artifact(model_id),
+        )
+    refs = await _refs(database, workspace_id)
+    assert f"model:{slug}@{version}" in refs
+    _no_uuid_in(refs, model_id)
+
+
+@pytest.mark.req("FR-369")
+async def test_a_transparency_artifact_for_an_unknown_or_another_workspaces_model_is_not_found(
+    database: Database, workspace_id: UUID
+) -> None:
+    admin = await _with_role(database, workspace_id, "admin")
+    other_ws = new_uuid7()
+    other_admin = Principal(kind=ActorKind.USER, id=new_uuid7(), display="o@insurer.example")
+    await grant_roles_as_owner(other_ws, other_admin.id, "admin", "analyst", workspace=True)
+    foreign_id, _, _ = await _model(database, other_ws)
+    own_before = await _refs(database, workspace_id)
+    other_before = await _refs(database, other_ws)
+
+    for model_id in (new_uuid7(), foreign_id):
+        async with database.unit_of_work() as session:
+            with pytest.raises(PlatformError) as refused:
+                await transparency.record_transparency(
+                    session,
+                    workspace_id=workspace_id,
+                    actor=admin,
+                    model_id=model_id,
+                    artifact=_artifact(model_id),
+                )
+        assert (refused.value.code, refused.value.status_code) == ("NOT_FOUND", 404)
+    assert await _refs(database, workspace_id) == own_before
+    assert await _refs(database, other_ws) == other_before
