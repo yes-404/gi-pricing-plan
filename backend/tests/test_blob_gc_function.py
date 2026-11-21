@@ -288,6 +288,69 @@ async def test_the_startup_check_refuses_an_unpinned_definer_function(
     assert "no migration pinned" in message
 
 
+_FN = "public.blob_gc_delete_unreferenced(timestamptz)"
+
+
+@pytest.mark.req("FR-420")
+async def test_the_startup_check_refuses_a_function_whose_execute_is_open_to_everyone(
+    owner_database: Database,
+) -> None:
+    message = await _definer_refusal(owner_database, f"GRANT EXECUTE ON FUNCTION {_FN} TO PUBLIC")
+    assert "privileges" in message
+    assert "d5b9f20c8a14_blob_gc_definer_function" in message
+
+
+@pytest.mark.req("FR-420")
+async def test_the_startup_check_refuses_a_function_not_owned_by_the_table_owner(
+    owner_database: Database,
+) -> None:
+    message = await _definer_refusal(owner_database, f"ALTER FUNCTION {_FN} OWNER TO gip_app")
+    assert "owned by" in message
+    assert "d5b9f20c8a14_blob_gc_definer_function" in message
+
+
+@pytest.mark.req("FR-420")
+async def test_the_startup_check_refuses_a_second_function_of_the_same_name(
+    owner_database: Database,
+) -> None:
+    """The same body under another argument list is still a second function of the name."""
+    message = await _definer_refusal(
+        owner_database,
+        "CREATE FUNCTION public.blob_gc_delete_unreferenced(p_cutoff timestamptz, p_x integer) "
+        "RETURNS TABLE (deleted_sha256 text, deleted_bytes bigint) LANGUAGE plpgsql "
+        "SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp "
+        f"AS $fn${_PLANTED_BODY}$fn$",
+    )
+    assert "defined 2 times" in message
+
+
+@pytest.mark.req("FR-420")
+async def test_the_startup_check_refuses_a_definer_function_in_any_other_schema(
+    owner_database: Database,
+) -> None:
+    message = await _definer_refusal(
+        owner_database,
+        "CREATE SCHEMA zz_other_schema; "
+        "CREATE FUNCTION zz_other_schema.zz_definer() RETURNS integer LANGUAGE sql "
+        "SECURITY DEFINER AS $f$ SELECT 1 $f$",
+    )
+    assert "zz_other_schema.zz_definer" in message
+    assert "no migration pinned" in message
+
+
+@pytest.mark.req("FR-420")
+async def test_a_startup_check_that_cannot_read_the_catalogue_refuses() -> None:
+    """A read that fails is a refusal to start, never a pass."""
+    from app.db.immutability import LeastPrivilegeError, assert_definer_functions_pinned
+
+    class _Unreadable:
+        async def execute(self, *args: object, **kwargs: object) -> object:
+            raise PermissionError("permission denied for table pg_proc")
+
+    with pytest.raises(LeastPrivilegeError, match="could not read"):
+        await assert_definer_functions_pinned(_Unreadable())  # type: ignore[arg-type]
+
+
 @pytest.mark.req("FR-420")
 async def test_the_startup_check_passes_on_the_migrated_head(owner_database: Database) -> None:
     """The positive control: nothing planted, nothing refused."""

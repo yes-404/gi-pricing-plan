@@ -663,3 +663,27 @@ def test_declared_lives_in_the_application() -> None:
         if _DEFINITION in path.read_text()
     ]
     assert defining == ["backend/src/app/db/immutability.py"]
+
+
+@pytest.mark.req("FR-420")
+async def test_the_startup_check_reads_every_fact_it_compares_as_the_login_role(
+    database: Database,
+) -> None:
+    """The check runs as the role the application starts as, so it must be able to read what it
+    compares: the pinned function's owner and its ACL come back non-empty, and the check passes on
+    the migrated head. A check that read nothing would pass nothing."""
+    from app.db.immutability import _DEFINER_FUNCTIONS, assert_definer_functions_pinned
+
+    async with database.engine.connect() as connection:
+        rows = (
+            await connection.execute(
+                _DEFINER_FUNCTIONS, {"pinned_names": list(PINNED_DEFINER_FUNCTION_MD5)}
+            )
+        ).all()
+        await assert_definer_functions_pinned(connection)
+    pinned = [row for row in rows if row.function in PINNED_DEFINER_FUNCTION_MD5]
+    assert len(pinned) == 1
+    assert pinned[0].owner_is_table_owner is True
+    assert pinned[0].owner
+    assert "gip_app:EXECUTE:false" in pinned[0].acl
+    assert all(not item.startswith("PUBLIC:") for item in pinned[0].acl)

@@ -234,6 +234,30 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "creates a delay trigger on blobs (DDL, dropped in a finally); reads the owner's wait view",
     ),
     (
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_function_whose_execute_is_open_to_everyone",
+        "owner-subject",
+        "changes the function's privileges (rolled back); proves the startup check refuses it",
+    ),
+    (
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_function_not_owned_by_the_table_owner",
+        "owner-subject",
+        "changes the function's owner (rolled back); proves the startup check refuses it",
+    ),
+    (
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_second_function_of_the_same_name",
+        "owner-subject",
+        "creates a second function of the same name (rolled back); proves the check refuses it",
+    ),
+    (
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_definer_function_in_any_other_schema",
+        "owner-subject",
+        "creates a schema and a definer function in it (rolled back); proves the check refuses it",
+    ),
+    (
         "backend/tests/test_blob_gc_function.py::test_the_startup_check_passes_on_the_migrated_head",
         "owner-subject",
         "the positive control of the startup check, run on the owner connection (read only)",
