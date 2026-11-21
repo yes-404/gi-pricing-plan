@@ -368,12 +368,25 @@ async def test_a_permitted_trace_deletion_writes_its_audit_event(
     )
     digest = row.blob_sha256
     await _backdate(ScoringTraceRow, ScoringTraceRow.id == row.id, days=400)
+    # A second workspace with a trace of its own: an event written to the wrong chain would land
+    # there, and the check after the delete reads that chain.
+    other = new_uuid7()
+    await _write(
+        database,
+        blob_store,
+        other,
+        trace=_trace(
+            quote_id="quote-bystander",
+            rating_version="rating_version:motor-gb@8",
+            bundle_hash=_bundle_hash(),
+        ),
+    )
 
     async with database.unit_of_work() as session:
         await traces.delete_trace(session, row.id, **_deleter(principal, workspace_id))
 
     (event,) = await _deletion_events(database, workspace_id)
-    assert event.workspace_id == workspace_id, "the event is in the caller's workspace chain"
+    assert await _deletion_events(database, other) == [], "no event in the other workspace's chain"
     assert event.entity_ref == f"scoring_trace:{row.id}"
     assert event.source is JobSource.API
     assert event.actor["id"] == str(principal.id)
