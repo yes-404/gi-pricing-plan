@@ -20,6 +20,7 @@ import pytest
 from backend.tests.conftest_db import seed_as_owner
 from botocore.exceptions import ClientError, EndpointConnectionError
 from sqlalchemy import select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditEventRow, BlobRow, BlobUploadRow, ScoringTraceRow
@@ -657,6 +658,67 @@ async def test_a_caller_holding_the_audit_lock_gets_a_coded_error_not_a_hang(
             )
     assert raised.value.code == "BLOB_GC_LOCK_TIMEOUT"
     assert raised.value.status_code == 503
+
+
+@pytest.mark.req("FR-420")
+async def test_a_writer_that_put_the_blob_and_then_audits_aborts_the_collector_and_loses_nothing(
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal: Principal,
+) -> None:
+    """The deadlock the audit-lock-first order adds (#1901). A writer takes a reference to a
+    candidate blob with `put` (it holds the row lock until its commit) and only then records an
+    audit event for the workspace. A collector run that starts in between takes the audit lock
+    first, then waits for the writer's row lock; the writer then asks for the audit lock.
+    PostgreSQL ends the wait by aborting one of them after its deadlock timeout (about 1 s): the
+    collector. The writer commits, the collector deleted nothing, and the row keeps its reference
+    and its object.
+
+    Ordered by reading `pg_stat_activity` for the blocked collector, never by a fixed sleep: the
+    writer asks for the audit lock only after the collector is blocked on the row, so the
+    deadlock is certain and the 10 s lock timeout (which would otherwise end the wait with
+    `BLOB_GC_LOCK_TIMEOUT`) never comes first. With the audit lock taken last (the order before
+    this change) the collector waits on the row, the writer takes the free audit lock and
+    commits, and the run finishes: this test then fails."""
+    content = _unique(b"deadlock-victim")
+    digest = await _aged_unreferenced_blob(database, blob_store, content)
+    put_done, collector_blocked = asyncio.Event(), asyncio.Event()
+
+    async def _writer() -> None:
+        async with database.unit_of_work() as session:
+            await blob_store.put(session, content, "text/plain")
+            put_done.set()
+            await asyncio.wait_for(collector_blocked.wait(), timeout=30)
+            await audit.record(
+                session,
+                workspace_id=workspace_id,
+                actor=principal,
+                source=JobSource.SYSTEM,
+                action="probe.writer_audits",
+                entity_ref="probe:audit-lock@1",
+                after={"probe": True},
+            )
+
+    writer = asyncio.create_task(_writer())
+    await asyncio.wait_for(put_done.wait(), timeout=30)
+    collector = asyncio.create_task(
+        blob_store.collect_garbage(
+            database, actor=principal, workspace_id=workspace_id, dry_run=False
+        )
+    )
+    await _wait_for_a_blocked_backend(database)  # the collector waits for the writer's row lock
+    collector_blocked.set()
+
+    await asyncio.wait_for(writer, timeout=30)  # the writer commits: it is not the victim
+    with pytest.raises(DBAPIError) as aborted:
+        await asyncio.wait_for(collector, timeout=30)
+    assert getattr(aborted.value.orig, "sqlstate", None) == "40P01"
+    async with database.session() as session:
+        row = await session.get(BlobRow, digest)
+    assert row is not None
+    assert row.ref_count == 1
+    assert await _object_exists(blob_store, digest)
 
 
 @pytest.mark.req("FR-420")
