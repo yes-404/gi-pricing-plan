@@ -660,6 +660,92 @@ async def test_a_caller_holding_the_audit_lock_gets_a_coded_error_not_a_hang(
 
 
 @pytest.mark.req("FR-420")
+async def test_an_owner_row_that_commits_while_the_run_waits_for_the_audit_lock_keeps_the_blob(
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal: Principal,
+) -> None:
+    """#1901 review, point 1: another transaction holds the workspace's audit lock, so the run
+    waits for it. While it waits, an owner row naming the digest commits WITHOUT taking a
+    reference. The wait must come BEFORE anything is selected or deleted (the audit lock is the
+    run's first lock), so that when the lock is released the function's statements read the owner
+    row and keep the blob. With the audit event recorded after the function, the rows were already
+    deleted when the owner row committed, and the run then committed the deletion and removed the
+    object: the red on the earlier order."""
+    digest = await _aged_unreferenced_blob(database, blob_store)
+    holding, release = asyncio.Event(), asyncio.Event()
+
+    async def _hold_the_audit_lock() -> None:
+        async with database.unit_of_work() as session:
+            await audit.record(
+                session,
+                workspace_id=workspace_id,
+                actor=principal,
+                source=JobSource.SYSTEM,
+                action="probe.audit_lock_held",
+                entity_ref="probe:audit-lock@1",
+                after={"probe": True},
+            )
+            holding.set()
+            await release.wait()
+
+    async def _owner_row_without_a_reference() -> None:
+        async with database.unit_of_work() as session:
+            session.add(
+                ScoringTraceRow(
+                    workspace_id=new_uuid7(),
+                    quote_id=f"quote-{new_uuid7()}",
+                    rating_version_ref="rating_version:motor-gb@3",
+                    bundle_hash="sha256:" + "0" * 64,
+                    sample_reason="rate",
+                    blob_sha256=digest,
+                    status="complete",
+                )
+            )
+
+    holder = asyncio.create_task(_hold_the_audit_lock())
+    await asyncio.wait_for(holding.wait(), timeout=30)
+    collector = asyncio.create_task(
+        blob_store.collect_garbage(
+            database, actor=principal, workspace_id=workspace_id, dry_run=False
+        )
+    )
+    await _wait_for_a_blocked_backend(database)  # the run waits for the audit lock
+    await _owner_row_without_a_reference()  # committed during the wait
+    release.set()
+    await holder
+    report = await asyncio.wait_for(collector, timeout=30)
+
+    assert digest not in report.deleted
+    async with database.session() as session:
+        assert await session.get(BlobRow, digest) is not None
+    assert await _object_exists(blob_store, digest)
+
+
+@pytest.mark.req("FR-420")
+async def test_the_workspace_audit_lock_is_re_entrant_within_one_transaction(
+    database: Database, workspace_id, principal: Principal
+) -> None:
+    """The collector takes the lock with `audit.lock_workspace` and `audit.record` takes it again
+    in the same unit of work; the second take must return at once, not wait on the first."""
+    async with database.unit_of_work() as session:
+        await audit.lock_workspace(session, workspace_id)
+        await asyncio.wait_for(
+            audit.record(
+                session,
+                workspace_id=workspace_id,
+                actor=principal,
+                source=JobSource.SYSTEM,
+                action="probe.audit_lock_reentrant",
+                entity_ref="probe:audit-lock@1",
+                after={"probe": True},
+            ),
+            timeout=5,
+        )
+
+
+@pytest.mark.req("FR-420")
 async def test_the_digest_lock_taken_shared_in_opposite_orders_does_not_deadlock(
     database: Database,
 ) -> None:

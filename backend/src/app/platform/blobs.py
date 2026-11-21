@@ -701,7 +701,8 @@ class BlobStore:
         audit event for the same workspace already holds idle on the client side; PostgreSQL does
         not report that as a deadlock, so without a bound the call would never end. The first
         statement of the unit of work is therefore `SET LOCAL lock_timeout` (`GC_LOCK_TIMEOUT_S`
-        seconds): on a timeout the run rolls back, nothing is deleted, and the call raises
+        seconds), and the second takes the workspace's audit lock, before the function is called
+        (#1901): on a timeout the run rolls back, nothing is deleted, and the call raises
         `BLOB_GC_LOCK_TIMEOUT`. The Job runner holds no transaction while a handler runs
         (`worker/tasks.py`, each status change is its own unit of work).
 
@@ -753,6 +754,13 @@ class BlobStore:
             # contract (it holds an open transaction that already holds that audit lock) gets a
             # coded error and a rolled-back run, not a hung job (#1855 (v)).
             await session.execute(text(f"SET LOCAL lock_timeout = {_GC_LOCK_TIMEOUT_MS}"))
+            # The SECOND statement: the workspace's audit lock, taken before anything is selected
+            # or deleted, under the same timeout (#1901). The run's audit event needs this lock
+            # anyway; taking it last left a wait for it after the rows were deleted, during which
+            # an owner row could commit unseen. A held lock now ends the run with
+            # `BLOB_GC_LOCK_TIMEOUT` before the function runs, and `audit.record` below finds the
+            # lock already held.
+            await audit.lock_workspace(session, workspace_id)
             if dry_run:
                 # The count-and-age selector only, deliberately without the owner re-check: a
                 # dry run reports what the counts say, so a blob an owner names at count 0 (a
@@ -1238,7 +1246,10 @@ async def _delete_unreferenced(session: AsyncSession, cutoff: datetime) -> list[
     owner row that commits without a reference while statement 2 runs is seen by statement 3 and
     refused. **Not covered:** an owner row that commits without a reference after statement 3's
     snapshot and before the commit; no row lock on `blobs` stops that, because such a writer
-    touches only the owner table. Probed on a copy database with a delay planted inside the
+    touches only the owner table. What remains of that interval is the audit insert and the
+    commit round trip: the workspace's audit lock is taken before the function runs
+    (`_run_collection`), so no wait for another transaction's lock lies between the statements
+    and the commit. Probed on a copy database with a delay planted inside the
     `DELETE`, against the one-statement form: the row and its object were deleted while an owner
     row named the digest. A function that deletes nothing and reports nothing (a cutoff younger
     than one day) is refused as `BLOB_GC_CUTOFF_TOO_RECENT`.
