@@ -1278,14 +1278,15 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
             reason=_READ_BY_THE_FUNCTION,
         ),
     ),
-    # Edges are written by `record_edges` in the transaction that puts the parent; its callers
-    # put both blobs (registered with the callers' change).
+    # Edges are written by `record_edges` in the transaction that puts the parent (the parent's
+    # `put` is the reference the writer takes); each caller below puts the parent first.
     "blob_edges.child_digest": (
+        OwnerWriter("backend/src/app/platform/blobs.py", "record_edges", "callers"),
+        OwnerWriter("backend/src/app/platform/rate_tables.py", "build_cells_artifact", "put"),
         OwnerWriter(
-            "backend/src/app/platform/blobs.py",
-            "record_edges",
-            "read by the function",
-            reason="its callers are registered in the change that adds them",
+            "backend/src/app/worker/scoring_handlers.py",
+            "_score_batch_handler._store_summary",
+            "put",
         ),
     ),
     "blob_pins.sha256": (

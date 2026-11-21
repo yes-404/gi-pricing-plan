@@ -88,7 +88,7 @@ from app.db.models import BlobRow
 from app.errors import PlatformError
 from app.platform import datasets as dataset_service
 from app.platform import settings as settings_service
-from app.platform.blobs import to_ref
+from app.platform.blobs import record_edges, to_ref
 from app.platform.bundle_slot import BundleSlot
 from app.worker.data_handlers import _bridge, _workspace
 from app.worker.handlers import HANDLERS, register_handler
@@ -375,6 +375,13 @@ def _score_batch_handler(parameters: dict[str, Any], callback: ProgressCallback)
     async def _store_summary() -> str:
         async with progress.database.unit_of_work() as session:
             ref = await progress.blob_store.put(session, payload, "application/json")
+            # The summary names each output blob from inside its body, which no query can read:
+            # one edge per output, in the transaction that puts the summary (FR-420).
+            await record_edges(
+                session,
+                ref.sha256,
+                [r["output_blob_sha256"] for r in results if r.get("output_blob_sha256")],
+            )
         return ref.sha256
 
     summary_sha256 = progress.run_on_loop(_store_summary())

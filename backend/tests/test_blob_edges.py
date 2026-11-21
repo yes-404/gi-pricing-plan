@@ -222,3 +222,42 @@ async def test_recording_the_same_edge_twice_is_idempotent(
         ).scalar_one()
     assert count == 1
     assert blobs.record_edges is record_edges
+
+
+@pytest.mark.req("FR-420")
+@pytest.mark.parametrize(
+    ("file", "function"),
+    [
+        ("backend/src/app/platform/rate_tables.py", "build_cells_artifact"),
+        ("backend/src/app/worker/scoring_handlers.py", "_score_batch_handler._store_summary"),
+    ],
+)
+def test_each_writer_of_a_manifest_records_its_edges_after_putting_the_parent(
+    file: str, function: str
+) -> None:
+    """The two places that name a blob from inside another blob's body: the diff builder's
+    manifest and a score batch's summary. Each calls `record_edges` after its parent's `put`, in
+    the same function (so the same unit of work). No database; the rollback and the foreign key are
+    held above."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse((Path(__file__).resolve().parents[2] / file).read_text(encoding="utf-8"))
+    target = function.split(".")[-1]
+    node = next(
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == target
+    )
+    lines = {"put": [], "record_edges": []}
+    for call in ast.walk(node):
+        if isinstance(call, ast.Call):
+            name = (
+                call.func.attr
+                if isinstance(call.func, ast.Attribute)
+                else getattr(call.func, "id", "")
+            )
+            if name in lines:
+                lines[name].append(call.lineno)
+    assert lines["record_edges"], f"{function} records no edge"
+    assert max(lines["put"]) < min(lines["record_edges"]), "the edge is recorded before the put"
