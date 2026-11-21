@@ -1511,10 +1511,11 @@ async def seed_as_owner[T](seed: Callable[[AsyncSession], Awaitable[T]]) -> T:
     `test_the_object_step_skips_a_digest_a_concurrent_put_is_re_storing`. Slice 3b-1 adds four
     more uses of the same kind (#1889): the `_backdate` inside
     `test_application_role.py::test_the_login_role_deletes_through_the_gc_function_and_never_directly`,
-    the `_backdate` helper of `test_blob_gc_function.py` and the one in `test_blob_edges.py`, each an
-    `UPDATE` of `blobs.created_at` to age a blob, and the `_pin` step of `test_blob_edges.py`, an
-    `INSERT` into `blob_pins`, which only the owner writes. Each is committed
-    before this function returns, so the next statement of the login-role connection sees it.
+    the `_backdate` helper of `test_blob_gc_function.py` and the one in `test_blob_edges.py`,
+    each an `UPDATE` of `blobs.created_at` to age a blob, and the `_pin` step of
+    `test_blob_edges.py`, an `INSERT` into `blob_pins`, which only the owner writes. Each is
+    committed before this function returns, so the next statement of the login-role connection
+    sees it.
 
     **Teardown.** Nothing deletes these rows per test. Isolation is the test's own fresh
     `workspace_id` (the only isolation an append-only table permits), and the session-scoped
