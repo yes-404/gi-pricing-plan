@@ -81,7 +81,7 @@ class SubGraphBody(BaseModel):
         for out in self.outputs:
             if out.name not in produced:
                 raise GraphUnresolvedRefError(
-                    f"output port {out.name!r} is an undefined value: no step produces it (FR-212)"
+                    "an output port is an undefined value: no step produces it (FR-212)"
                 )
 
         dependencies: dict[str, set[str]] = {s.step_id: set() for s in steps}
@@ -90,7 +90,8 @@ class SubGraphBody(BaseModel):
                 producers = produced.get(name)
                 if not producers and name not in port_names:
                     raise GraphUnresolvedRefError(
-                        f"step {step.step_id!r} consumes undefined value {name!r} (FR-212)"
+                        "a step consumes an undefined value: no step or input port produces it "
+                        "(FR-212)"
                     )
                 dependencies[step.step_id].update(
                     pid for pid in producers or [] if pid != step.step_id
@@ -105,15 +106,15 @@ class SubGraphBody(BaseModel):
         for name, producers in produced.items():
             ordered = sorted(producers, key=lambda pid: position[pid])
             if name in port_names and name not in _as_list(step_by_id[ordered[0]].consumes):
-                raise ValueError(
-                    f"value {name!r} is an input port and step {ordered[0]!r} produces it "
-                    "without consuming it: they do not form a single re-production chain (FR-212)"
+                raise InputFreeError(
+                    "a value is an input port and a step produces it without consuming it: "
+                    "they do not form a single re-production chain (FR-212)"
                 )
             for _prev, nxt in pairwise(ordered):
                 if name not in _as_list(step_by_id[nxt].consumes):
-                    raise ValueError(
-                        f"value {name!r} is produced by {len(producers)} steps that do "
-                        "not form a single re-production chain (FR-212)"
+                    raise InputFreeError(
+                        "a value is produced by steps that do not form a single "
+                        "re-production chain (FR-212)"
                     )
 
         from_inputs = RatingAlgorithm._reachable(
@@ -126,9 +127,9 @@ class SubGraphBody(BaseModel):
         )
         for step in steps:
             if step.step_id not in from_inputs and step.step_id not in feeds_output:
-                raise ValueError(
-                    f"step {step.step_id!r} is unreachable from any input port and "
-                    "contributes to no output port (FR-212)"
+                raise InputFreeError(
+                    "a step is unreachable from any input port and contributes to no output "
+                    "port (FR-212)"
                 )
         return self
 

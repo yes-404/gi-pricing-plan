@@ -24,6 +24,7 @@ from app.platform.perils import load_structure_by_ref
 from model_schema import (
     MODEL_SPEC_ADAPTER,
     ArtifactRef,
+    FieldError,
     GbmSpec,
     GraphCycleError,
     GraphUnresolvedRefError,
@@ -48,7 +49,7 @@ from pricing_core.modelling.factors import (
     required_model_inputs,
 )
 from pricing_core.rating.compile import refuse_control_in_features, validate_algorithm
-from pricing_core.safe_error import CodedError
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
     "create_algorithm",
@@ -88,11 +89,14 @@ def graph_validation_error(exc: ValidationError, *, artifact: str) -> PlatformEr
             422,
             "Every consumed value is produced by a step (FR-212).",
         )
+    # FD-1589 row 4: an `InputFreeError` is kept and any other value error is dropped, so the
+    # 422 states the rule, never the step id, value name or port the caller submitted. Where it
+    # is, is the validate route's report (RL-1474).
     return PlatformError(
         "VALIDATION_FAILED",
         f"{artifact.capitalize()} is invalid",
         422,
-        str(exc),
+        safe_error_detail(exc) or type(exc).__name__,
     )
 
 
@@ -109,11 +113,19 @@ def raise_first_issue(issues: list[ValidationIssue]) -> None:
     if not issues:
         return
     issue = issues[0]
+    # The step is the caller's own artifact: it is returned in `errors[]` and is in no text a Job,
+    # a log or an audit row keeps (NFR-499, #1712 S7c); `issue.message` is a literal.
+    where = ".".join(
+        part
+        for part in (f"steps.{issue.step_id}" if issue.step_id else None, issue.field)
+        if part
+    )
     raise PlatformError(
         issue.code,
         issue.code.replace("_", " ").title(),
         422,
         issue.message,
+        errors=(FieldError(field=where or "algorithm", code=issue.code, message=issue.message),),
     )
 
 

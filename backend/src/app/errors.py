@@ -135,6 +135,9 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "BAND_EMPTY",
         "BAND_BELOW_MIN_EXPOSURE",
         "GROUPING_NOT_EXHAUSTIVE",
+        # FR-127 / FR-189 `evidence_blob`, 2026-11-17 (#1902): absent and not-readable are one
+        # code so a caller cannot probe for a digest in another workspace.
+        "EVIDENCE_BLOB_UNREADABLE",
         # FR-106's Bühlmann-Straub arm, 2026-08-22. `GROUPING_NOT_EXHAUSTIVE` is about
         # a mapping that misses an observed level and says nothing a caller of
         # `/groupings/propose` could act on here: the mapping is fine, the *book* cannot
@@ -479,6 +482,10 @@ _GENERIC_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # send the request or submit the Job again. Nothing is retried automatically, and a
         # Job's `retryable` stays False (it says whether the platform will try again).
         "CONCURRENT_WRITE_RETRY",
+        # `03` FR-240's bundle comparison at load (#1907): the bundle a Rating Version names does
+        # not match the hash recorded for it. An internal integrity error (500), recorded in
+        # prose in `03` FR-267, never in a spec's client-facing error block.
+        "BUNDLE_HASH_MISMATCH",
     }
 )
 
