@@ -454,7 +454,8 @@ _DEFINER_PLANT = (
 async def test_a_security_definer_function_owned_by_another_role_fails_provisioning(
     owner_database: Database,
 ) -> None:
-    """#1550 (c), slice 3b, condition (iv): a definer function runs with its owner's rights, so one
+    """#1550 (c), slice 3b, #1550's condition (iv) (not #1855's): a definer function runs with
+    its owner's rights, so one
     owned by a role other than the owner of `blobs` is refused by the provisioner, naming the
     function and its owner. Red before the file's check exists: the run completes."""
     plant = (

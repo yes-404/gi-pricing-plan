@@ -775,8 +775,8 @@ class BlobStore:
             )
             # Audited either way (FR-420): a dry run is evidence about what the platform
             # believes is unreferenced, which is worth as much as the deletion itself. **Under
-            # its own action** (#1895): a reader counting `blob.garbage_collected` counts
-            # deletions, and a preview that deleted nothing must not be one of them.
+            # its own action** (#1895): a reader counting `blob.garbage_collected` counts real
+            # runs (the `deleted` lists count deletions), and a preview must not be one of them.
             await audit.record(
                 session,
                 workspace_id=workspace_id,
