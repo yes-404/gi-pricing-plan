@@ -50,7 +50,7 @@ then). No privilege on any other table changes; after a downgrade the collector 
 and refuses to run non-dry.
 
 Revision ID: d5b9f20c8a14
-Revises: c3a8e51f7d20
+Revises: e5b2a7d94c13
 Create Date: 2026-11-16 10:00:00.000000+00:00
 """
 
@@ -62,7 +62,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d5b9f20c8a14"
-down_revision: str | None = "c3a8e51f7d20"
+down_revision: str | None = "e5b2a7d94c13"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
