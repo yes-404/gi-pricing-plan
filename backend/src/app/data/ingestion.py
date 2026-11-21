@@ -275,7 +275,7 @@ async def ingest_upload(
         actor=actor,
         source=JobSource.API,
         action="dataset_version.ingested",
-        entity_ref=f"dataset_version:{dataset_id}@{version.version}",
+        entity_ref=f"dataset_version:{version.slug}@{version.version}",
         after={
             "rows_read": rows_read,
             "rows_written": partition.clean.height,
@@ -502,7 +502,7 @@ async def correct_schema(
         actor=actor,
         source=JobSource.API,
         action="dataset_version.schema_corrected",
-        entity_ref=f"dataset_version:{version_id}",
+        entity_ref=f"dataset_version:{version.slug}@{version.version}",
         before={"table": table, "arrow_schema": before},
         after={"table": table, "arrow_schema": target["arrow_schema"]},
     )

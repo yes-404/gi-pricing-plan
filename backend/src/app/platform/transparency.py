@@ -60,6 +60,9 @@ async def record_transparency(
     Audited because R3 turns this row into a precondition for pricing: the event that
     created the evidence is part of the trail an approver's decision hangs from.
     """
+    model = await session.get(ModelRow, model_id)
+    if model is None or model.workspace_id != workspace_id:
+        raise PlatformError("NOT_FOUND", "Model not found", 404, f"No model {model_id}.")
     row = TransparencyArtifactRow(
         id=new_uuid7(),
         workspace_id=workspace_id,
@@ -78,7 +81,7 @@ async def record_transparency(
         actor=actor,
         source=JobSource.SYSTEM if job_id else JobSource.API,
         action="model.transparency_built",
-        entity_ref=f"model:{model_id}",
+        entity_ref=f"model:{model.model_family_slug}@{model.version}",
         after={
             "artifact": str(row.id),
             "kinds": [kind.value for kind in artifact.kinds],
