@@ -27,9 +27,27 @@ only, never to the login role directly (`b7e4c2a91d36`: "All grants go to `gip_a
 SQL; and the **cutoff floor**: a cutoff younger than one day is refused, which is the
 configuration's `blob_gc_grace_days >= 1` written where no caller can skip it.
 
-Reversibility (FR-416): reversible. `downgrade()` drops the function. No data moves and no
-privilege on any table changes; after a downgrade the collector has nothing to call and refuses
-to run non-dry.
+**Amended before it is released** (#1901): this revision has not been applied to any deployed
+database, so it is edited in place and its pin is new. The function reads a COMPLETE owner list:
+the eleven places before, the schema's other blob fields a query can read (a model spec's
+loss-treatment evidence, a peril structure's large-loss evidence, a transparency artifact's two
+blobs, a diagnostics payload's two blobs), `blob_edges` (a blob named from inside another blob) and
+`blob_pins` (the blobs kept for good). A blob any of them names is never deleted, whatever its
+`ref_count` holds.
+
+Two tables are created here. `blob_edges (parent_digest, child_digest)`: the application role holds
+`SELECT` and `INSERT` only, so it can add an edge (which only protects more) and cannot remove one.
+`blob_pins (sha256)`: written once, below, from the blobs that had no owner place a query can read
+and a reference count above zero when this ran, and `SELECT`-only to the application role. **The
+population trusts the count once, at this moment** ("no readable owner and count above 0"); the
+number pinned and the number of unowned count-zero rows left are printed. **A pin is permanent**:
+nothing in the application releases one; only a later migration run by the owner can.
+
+Reversibility (FR-416): reversible, with a stated loss. `downgrade()` drops the function and both
+tables. The edges are rewritten by the writers that record them; the pins are lost, and a
+re-upgrade re-derives them from the then-current state (a blob held then and unowned is pinned
+then). No privilege on any other table changes; after a downgrade the collector has nothing to call
+and refuses to run non-dry.
 
 Revision ID: d5b9f20c8a14
 Revises: c3a8e51f7d20
@@ -49,7 +67,8 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 #: One `SELECT` per owner place at this revision, one row per reference, in a column named
-#: `sha256`. Frozen: the list `c3a8e51f7d20` froze, as `BLOB_OWNERS` stands at this slice.
+#: `sha256`. Frozen: the list `c3a8e51f7d20` froze (its eleven first), then the places #1901 adds,
+#: as `BLOB_OWNERS` stands at this slice.
 _OWNERS: tuple[str, ...] = (
     "SELECT t->'blob'->>'sha256' AS sha256 FROM dataset_versions, jsonb_array_elements(tables) AS t",
     "SELECT result->>'ref' AS sha256 FROM jobs WHERE result->>'kind' = 'blob'",
@@ -62,6 +81,17 @@ _OWNERS: tuple[str, ...] = (
     "SELECT cases_blob_sha256 AS sha256 FROM regression_runs",
     "SELECT movers_blob_sha256 AS sha256 FROM dislocation_runs",
     "SELECT blob_sha256 AS sha256 FROM scoring_traces",
+    "SELECT spec->'loss_treatment'->'evidence_blob'->>'sha256' AS sha256 FROM models",
+    "SELECT p->'large_loss'->'evidence_blob'->>'sha256' AS sha256 FROM peril_structures, "
+    "jsonb_array_elements(perils) AS p",
+    "SELECT payload->'glm_approximation'->'relativity_table_blob'->>'sha256' AS sha256 "
+    "FROM transparency_artifacts",
+    "SELECT payload->'shap_summary'->'dependence_blob'->>'sha256' AS sha256 "
+    "FROM transparency_artifacts",
+    "SELECT payload->'glm'->>'residual_blob' AS sha256 FROM diagnostics",
+    "SELECT payload->'glm'->>'leverage_blob' AS sha256 FROM diagnostics",
+    "SELECT child_digest AS sha256 FROM blob_edges",
+    "SELECT sha256 FROM blob_pins",
 )
 
 _OWNER_ROWS = " UNION ALL ".join(f"({owner})" for owner in _OWNERS)
@@ -113,6 +143,57 @@ _SIGNATURE = "public.blob_gc_delete_unreferenced(timestamptz)"
 
 
 def upgrade() -> None:
+    # The two tables first: the function and the pin population read them.
+    op.create_table(
+        "blob_edges",
+        sa.Column("parent_digest", sa.String(length=64), nullable=False),
+        sa.Column("child_digest", sa.String(length=64), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("now()"),
+                  nullable=False),
+        sa.ForeignKeyConstraint(
+            ["parent_digest"], ["blobs.sha256"],
+            name=op.f("fk_blob_edges_parent_digest_blobs"), ondelete="CASCADE",
+        ),
+        sa.ForeignKeyConstraint(
+            ["child_digest"], ["blobs.sha256"], name=op.f("fk_blob_edges_child_digest_blobs")
+        ),
+        sa.PrimaryKeyConstraint("parent_digest", "child_digest", name=op.f("pk_blob_edges")),
+    )
+    op.create_index("ix_blob_edges_child_digest", "blob_edges", ["child_digest"], unique=False)
+    op.create_table(
+        "blob_pins",
+        sa.Column("sha256", sa.String(length=64), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["sha256"], ["blobs.sha256"], name=op.f("fk_blob_pins_sha256_blobs")
+        ),
+        sa.PrimaryKeyConstraint("sha256", name=op.f("pk_blob_pins")),
+    )
+    # Privileges: written out, never left to a default. One-way for the application role.
+    for table in ("blob_edges", "blob_pins"):
+        op.execute(f"REVOKE ALL ON TABLE {table} FROM PUBLIC")
+        op.execute(f"REVOKE ALL ON TABLE {table} FROM gip_app")
+    op.execute("GRANT SELECT, INSERT ON TABLE blob_edges TO gip_app")
+    op.execute("GRANT SELECT ON TABLE blob_pins TO gip_app")
+
+    # The pins: the blobs held now (count above zero) that no owner place a query can read names.
+    # This trusts the count ONCE, here. Printed: how many were pinned, how many unowned count-zero
+    # rows were left (they stay collectable).
+    bind = op.get_bind()
+    unowned = f"NOT EXISTS (SELECT 1 FROM ({_OWNER_ROWS}) AS owned WHERE owned.sha256 = b.sha256)"
+    pinned = bind.execute(
+        sa.text(
+            "INSERT INTO blob_pins (sha256) SELECT b.sha256 FROM blobs AS b "
+            f"WHERE b.ref_count > 0 AND {unowned}"
+        )
+    ).rowcount
+    left = bind.execute(
+        sa.text(f"SELECT count(*) FROM blobs AS b WHERE b.ref_count = 0 AND {unowned}")
+    ).scalar_one()
+    print(
+        f"blob pins: pinned {pinned} blobs (no readable owner, count above zero); "
+        f"left {left} unowned count-zero rows collectable"
+    )
+
     # The OUT names differ from the column names (`sha256`, `bytes`), so PL/pgSQL never resolves a
     # column as a variable.
     op.execute(
@@ -130,4 +211,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Loses the pins (a re-upgrade re-derives them from the then-current state) and the edges (the
+    # writers that record them write them again). See the module docstring.
     op.execute(f"DROP FUNCTION {_SIGNATURE}")
+    op.drop_table("blob_edges")
+    op.drop_table("blob_pins")

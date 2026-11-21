@@ -376,6 +376,78 @@ class BlobRow(Base):
     )
 
 
+class BlobEdgeRow(Base):
+    """A blob that another blob's body names: `child_digest` is held by `parent_digest` (FR-420).
+
+    The places no query can read, because the reference lives inside an object in S3 (a rate-table
+    diff manifest naming its chunks, a score batch's summary naming its output): the writer that
+    puts the parent records one edge per child in the same transaction as the parent's `put`. The
+    collector's function reads this table as an owner place, so a child an edge names is never
+    deleted, whatever its `ref_count` holds.
+
+    **One-way by privilege.** The application role may `SELECT` and `INSERT` and nothing else
+    (a test reads `has_table_privilege`): it can add an edge, which only protects more, and cannot
+    remove one. A parent's row going away removes its edges (`ON DELETE CASCADE`, done by the
+    collector's function as the owner); a child an edge names cannot be deleted (no cascade on
+    `child_digest`).
+    """
+
+    __tablename__ = "blob_edges"
+
+    parent_digest: Mapped[str] = mapped_column(
+        String(64), ForeignKey("blobs.sha256", ondelete="CASCADE"), primary_key=True
+    )
+    child_digest: Mapped[str] = mapped_column(
+        String(64), ForeignKey("blobs.sha256"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_blob_edges_child_digest", "child_digest"),
+        {
+            "info": {
+                "immutability": "mutable",
+                "reason": (
+                    "protected by privilege, not by trigger: the application role holds SELECT and "
+                    "INSERT only, and the owner's collector function removes an edge with its "
+                    "parent through the foreign key's cascade, which a no-modify trigger would "
+                    "refuse"
+                ),
+            }
+        },
+    )
+
+
+class BlobPinRow(Base):
+    """A blob kept for good: no owner place names it and it was held when the migration ran.
+
+    Written once, by the migration that creates this table, from the blobs that had no owner place
+    the platform could read and a reference count above zero at that moment (the legacy blobs
+    `c3a8e51f7d20` pinned at one, and the places inside another blob). **A pin is permanent**:
+    a kept blob is never collected, and nothing in the application releases one; only a later
+    migration, run by the owner, can. The application role may `SELECT` and nothing else.
+    """
+
+    __tablename__ = "blob_pins"
+
+    sha256: Mapped[str] = mapped_column(String(64), ForeignKey("blobs.sha256"), primary_key=True)
+
+    __table_args__ = (
+        {
+            "info": {
+                "immutability": "mutable",
+                "reason": (
+                    "written once by its migration and read-only to the application role "
+                    "(SELECT is the only grant); released only by a later migration the owner "
+                    "runs"
+                ),
+            }
+        },
+    )
+
+
 class JobLogRow(Base):
     """One captured log line for a Job (FR-402).
 

@@ -71,7 +71,7 @@ PINNED_GUARD_FUNCTION_MD5: dict[str, str] = {
 #: migrated head's `md5(prosrc)`. A definer function present in the database but absent here is
 #: refused.
 PINNED_DEFINER_FUNCTION_MD5: dict[str, str] = {
-    "blob_gc_delete_unreferenced": "eea250ea8c650abc80155e6880d569f3",
+    "blob_gc_delete_unreferenced": "60c9568b96919254d7093505b8771d8a",
 }
 
 #: The migration that creates each pinned definer function, named in the refusal. Keys equal

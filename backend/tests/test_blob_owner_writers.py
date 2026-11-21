@@ -39,7 +39,12 @@ import pytest
 from app.platform.blobs import BLOB_OWNERS, OWNER_WRITERS
 
 REPO = Path(__file__).resolve().parents[2]
-ROOTS = (REPO / "backend" / "src", REPO / "scripts", REPO / "examples")
+ROOTS = (
+    REPO / "backend" / "src",
+    REPO / "backend" / "migrations",
+    REPO / "scripts",
+    REPO / "examples",
+)
 
 #: Attribute assignments that write an owner column, by attribute name.
 ATTRIBUTES = frozenset(
@@ -51,7 +56,11 @@ FILE_ATTRIBUTES = {"backend/src/app/platform/jobs.py": frozenset({"result"})}
 #: Row classes and the column keyword that names a digest on each.
 CONSTRUCTORS = {
     "DatasetVersionRow": frozenset({"tables"}),
-    "ModelRow": frozenset({"fit_result"}),
+    "ModelRow": frozenset({"fit_result", "spec"}),
+    "PerilStructureRow": frozenset({"perils"}),
+    "TransparencyArtifactRow": frozenset({"payload"}),
+    "DiagnosticsRow": frozenset({"payload"}),
+    "BlobEdgeRow": frozenset({"child_digest"}),
     "RateTableVersionRow": frozenset({"cells"}),
     "RatingVersionRow": frozenset({"bundle", "evidence"}),
     "RegressionRunRow": frozenset({"cases_blob_sha256"}),

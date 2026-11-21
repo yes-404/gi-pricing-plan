@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings
 from app.db.models import (
+    BlobEdgeRow,
     BlobRow,
     BlobUploadRow,
     DatasetVersionRow,
@@ -79,6 +80,7 @@ __all__ = [
     "blob_probe",
     "blob_readable_by",
     "owner_count",
+    "record_edges",
     "render_gc_function_statements",
     "to_ref",
 ]
@@ -903,6 +905,23 @@ async def release(session: AsyncSession, sha256: str) -> int:
     return count
 
 
+async def record_edges(session: AsyncSession, parent_sha256: str, children: Iterable[str]) -> None:
+    """Record that the blob `parent_sha256` names each of `children` in its body (FR-420).
+
+    For the places no query can read, because the reference lives inside an object: the writer that
+    puts the parent calls this **in the same transaction as the parent's `put`**, after the parent
+    and every child have been put, so a rollback of the put leaves no edge and an edge never exists
+    without its parent's row. The collector's function reads `blob_edges` as an owner place: a
+    child an edge names is never deleted, whatever its `ref_count` holds. Idempotent (a repeated
+    edge is ignored), and the application role can add edges and cannot remove one.
+    """
+    rows = [
+        {"parent_digest": parent_sha256, "child_digest": child} for child in dict.fromkeys(children)
+    ]
+    if rows:
+        await session.execute(pg_insert(BlobEdgeRow).values(rows).on_conflict_do_nothing())
+
+
 async def owner_count(session: AsyncSession, sha256: str) -> int:
     """How many owner places `BLOB_OWNERS` finds naming this digest right now."""
     result = await session.execute(
@@ -982,9 +1001,9 @@ class BlobOwner:
 #: the census test holds against the schema. An owner is added here when a table gains a
 #: digest column or a JSONB path that carries one.
 #:
-#: Owners that name a blob from *inside another blob* are not here, because no query can see
-#: them: the rate-table cell-diff chunks (named by the manifest blob) and a score batch's
-#: output parquet (named by the Job's summary blob). See `INSIDE_BLOB_OWNERS`.
+#: A place that names a blob from *inside another blob* (a rate-table diff manifest's chunks, a
+#: score batch's output) is recorded as a `blob_edges` row, listed here as
+#: `blob_edges.child_digest`. See `INSIDE_BLOB_OWNERS`.
 BLOB_OWNERS: tuple[BlobOwner, ...] = (
     BlobOwner(
         "dataset_versions.tables[*].blob",
@@ -1031,19 +1050,56 @@ BLOB_OWNERS: tuple[BlobOwner, ...] = (
         "scoring_traces.blob_sha256",
         "SELECT blob_sha256 AS sha256 FROM scoring_traces",
     ),
+    # The schema's other blob fields a query can read (#1901). No writer of these takes a
+    # reference: the collector's function reads each directly, so a blob they name is kept
+    # whatever its count holds.
+    BlobOwner(
+        "models.spec.loss_treatment.evidence_blob",
+        "SELECT spec->'loss_treatment'->'evidence_blob'->>'sha256' AS sha256 FROM models",
+    ),
+    BlobOwner(
+        "peril_structures.perils[*].large_loss.evidence_blob",
+        "SELECT p->'large_loss'->'evidence_blob'->>'sha256' AS sha256 FROM peril_structures, "
+        "jsonb_array_elements(perils) AS p",
+    ),
+    BlobOwner(
+        "transparency_artifacts.payload.glm_approximation.relativity_table_blob",
+        "SELECT payload->'glm_approximation'->'relativity_table_blob'->>'sha256' AS sha256 "
+        "FROM transparency_artifacts",
+    ),
+    BlobOwner(
+        "transparency_artifacts.payload.shap_summary.dependence_blob",
+        "SELECT payload->'shap_summary'->'dependence_blob'->>'sha256' AS sha256 "
+        "FROM transparency_artifacts",
+    ),
+    BlobOwner(
+        "diagnostics.payload.glm.residual_blob",
+        "SELECT payload->'glm'->>'residual_blob' AS sha256 FROM diagnostics",
+    ),
+    BlobOwner(
+        "diagnostics.payload.glm.leverage_blob",
+        "SELECT payload->'glm'->>'leverage_blob' AS sha256 FROM diagnostics",
+    ),
+    # The places inside another blob's body, recorded as edges (no query can read the body), and
+    # the legacy blobs pinned when the table was created (permanent).
+    BlobOwner("blob_edges.child_digest", "SELECT child_digest AS sha256 FROM blob_edges"),
+    BlobOwner("blob_pins.sha256", "SELECT sha256 FROM blob_pins"),
 )
 
-#: Owners no query can see: they name the blob from inside another blob's body in S3.
-#: `{name: reason}`. Blobs they hold are referenced by `put` when written (slice 1); the
-#: legacy ones are the migration's conservative pin (see the revision that backfills).
+#: Places that name a blob from inside another blob's body in S3, which no query can read.
+#: `{name: how it is recorded}`. Each is recorded as a `blob_edges` row, written in the same
+#: transaction as the parent's `put`, and `BLOB_OWNERS` lists `blob_edges.child_digest`, so the
+#: collector's function reads it. The legacy ones (written before edges existed) are the pins the
+#: migration that created `blob_pins` wrote.
 INSIDE_BLOB_OWNERS: dict[str, str] = {
     "rate_table cell-diff chunks (manifest blob 'chunks')": (
-        "named by the manifest blob that the Job's `result.ref` points at"
+        "a `blob_edges` row from the manifest blob to each chunk, written by the diff builder"
     ),
     "score batch output parquet (summary blob 'output_blob_sha256')": (
-        "named by the summary blob that the Job's `result.ref` points at"
+        "a `blob_edges` row from the summary blob to its output blob, written by the batch handler"
     ),
 }
+
 
 @dataclass(frozen=True)
 class OwnerWriter:
@@ -1066,6 +1122,11 @@ class OwnerWriter:
 #: rests on: every writer takes a reference to the digest it names, in the same transaction as the
 #: owner row, so the reference count protects the blob and a writer that follows the rule waits on
 #: the row lock the collector holds (#1855 (iv)). Keyed by `BlobOwner.name`.
+_READ_BY_THE_FUNCTION = (
+    "a visible owner place: the collector's function reads it directly, so no reference is taken "
+    "for it and the blob it names is kept whatever its count holds"
+)
+
 OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
     "dataset_versions.tables[*].blob": (
         OwnerWriter(
@@ -1166,6 +1227,75 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
             reason="writes `blob_sha256=None`: a pending row has no body yet",
         ),
         OwnerWriter("backend/src/app/platform/traces.py", "complete_pending_trace", "put"),
+    ),
+    # The places the collector's function reads directly (#1901): a writer takes no reference
+    # for them, because a blob they name is kept by being read, whatever its count holds.
+    "models.spec.loss_treatment.evidence_blob": (
+        OwnerWriter(
+            "backend/src/app/platform/modelling.py",
+            "reserve_model",
+            "read by the function",
+            reason=_READ_BY_THE_FUNCTION,
+        ),
+    ),
+    "peril_structures.perils[*].large_loss.evidence_blob": (
+        OwnerWriter(
+            "backend/src/app/platform/perils.py",
+            "create_structure",
+            "read by the function",
+            reason=_READ_BY_THE_FUNCTION,
+        ),
+    ),
+    "transparency_artifacts.payload.glm_approximation.relativity_table_blob": (
+        OwnerWriter(
+            "backend/src/app/platform/transparency.py",
+            "record_transparency",
+            "read by the function",
+            reason=_READ_BY_THE_FUNCTION,
+        ),
+    ),
+    "transparency_artifacts.payload.shap_summary.dependence_blob": (
+        OwnerWriter(
+            "backend/src/app/platform/transparency.py",
+            "record_transparency",
+            "read by the function",
+            reason=_READ_BY_THE_FUNCTION,
+        ),
+    ),
+    "diagnostics.payload.glm.residual_blob": (
+        OwnerWriter(
+            "backend/src/app/platform/modelling.py",
+            "record_fit",
+            "read by the function",
+            reason=_READ_BY_THE_FUNCTION,
+        ),
+    ),
+    "diagnostics.payload.glm.leverage_blob": (
+        OwnerWriter(
+            "backend/src/app/platform/modelling.py",
+            "record_fit",
+            "read by the function",
+            reason=_READ_BY_THE_FUNCTION,
+        ),
+    ),
+    # Edges are written by `record_edges` in the transaction that puts the parent; its callers
+    # put both blobs (registered with the callers' change).
+    "blob_edges.child_digest": (
+        OwnerWriter(
+            "backend/src/app/platform/blobs.py",
+            "record_edges",
+            "read by the function",
+            reason="its callers are registered in the change that adds them",
+        ),
+    ),
+    "blob_pins.sha256": (
+        OwnerWriter(
+            "backend/migrations/versions/d5b9f20c8a14_blob_gc_definer_function.py",
+            "upgrade",
+            "written once by its migration",
+            reason="no application function writes a pin; only a later migration run by the "
+            "owner releases one",
+        ),
     ),
 }
 
