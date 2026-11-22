@@ -477,9 +477,10 @@ _GENERIC_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "BLOB_GC_LOCK_TIMEOUT",
         "BLOB_GC_OWNER_APPEARED",
         "BLOB_GC_CUTOFF_TOO_RECENT",
-        # `BLOB_GC_UNNAMED_BLOB`: the function found a blob created before the cutoff whose count is
-        # above zero and that no owner place, edge or pin names. An internal invariant check (500)
-        # run before any delete; the run is rolled back and nothing is deleted.
+        # `BLOB_GC_UNNAMED_BLOB`: the function held a blob created before the cutoff whose count is
+        # above zero and that no owner place, edge or pin names. An internal invariant check
+        # (500): the function never collects such a blob and the rest of the run is committed;
+        # the collector then ends the run with this code, carrying the digests (ids only).
         "BLOB_GC_UNNAMED_BLOB",
         # #1888 option (d): PostgreSQL aborted this request's transaction as a deadlock victim.
         # A route answers 409 with it and a Job fails with it; the code carries the advice to

@@ -19,8 +19,8 @@ the code by reading the syntax tree of `backend/src`, `backend/migrations`, `scr
 What this does not see: a transaction boundary. `named` says where the naming row commits; the
 function that writes it is checked, the unit of work around it is read by hand at review. The
 database tests hold the other half: an edge is written in its parent's transaction, a blob any
-place names survives a count of zero, and the function refuses to run while an aged blob with a
-count above zero is named by nothing.
+place names survives a count of zero, and the function holds an aged blob with a
+count above zero that nothing names, and the run ends with `BLOB_GC_UNNAMED_BLOB`.
 """
 
 from __future__ import annotations

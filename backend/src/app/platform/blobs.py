@@ -136,6 +136,9 @@ class GarbageCollectionReport(BaseModel):
     #: Digests whose row was deleted but whose object was kept because a `put` re-created the
     #: row before the object step. Set on the returned report only, after the audit event.
     re_put: tuple[str, ...] = ()
+    #: Digests the function held: created before the cutoff, a count above zero, and named by no
+    #: owner place, edge or pin. Never collected; the run ends with `BLOB_GC_UNNAMED_BLOB`.
+    held: tuple[str, ...] = ()
 
 
 class BlobStore:
@@ -695,7 +698,9 @@ class BlobStore:
            after the locks, look again before the commit for an owner row that appeared) — and
            writes the audit event, then commits;
         2. only after that commit are the objects deleted, each under the digest's advisory lock
-           and only if no row has appeared for it since (a concurrent `put` of the same bytes).
+           and only if no row has appeared for it since (a concurrent `put` of the same bytes);
+        3. if the function held any blob (a count above zero, named by no place), the run ends
+           with `BLOB_GC_UNNAMED_BLOB` carrying their digests, after steps 1 and 2.
 
         A failure in step 2 leaves an object with no row (an orphan, cheap); it can never leave a
         row with no object, which is what a delete-then-rollback did. The audit event names the
@@ -739,7 +744,12 @@ class BlobStore:
         ]
         # `re_put` is known only after the audit event committed, so it is on the returned report
         # and in the log, not in the event: the event records the rows deleted.
-        return report.model_copy(update={"re_put": tuple(re_put)}) if re_put else report
+        report = report.model_copy(update={"re_put": tuple(re_put)}) if re_put else report
+        if report.held:
+            # The rest of the run is committed and its objects are deleted above; ending the run
+            # with the code is what makes the Job fail and name what needs a decision.
+            raise _unnamed_blob_error(report.held)
+        return report
 
     async def _run_collection(
         self,
@@ -753,6 +763,7 @@ class BlobStore:
     ) -> GarbageCollectionReport:
         """The collector's first unit of work: delete the rows (or count them) and audit the run."""
         found: list[tuple[str, int]]
+        held: list[str] = []
         async with database.unit_of_work() as session:
             # The FIRST statement: every lock this unit of work takes from here on, the row locks
             # of the delete and the workspace's audit lock, is bounded. A caller that breaks the
@@ -778,13 +789,14 @@ class BlobStore:
                 )
                 found = [(row[0], int(row[1])) for row in counted.all()]
             else:
-                found = await _delete_unreferenced(session, cutoff)
+                found, held = await _delete_unreferenced(session, cutoff)
             report = GarbageCollectionReport(
                 dry_run=dry_run,
                 grace_days=grace,
                 considered=len(found),
                 deleted=() if dry_run else tuple(sha for sha, _ in found),
                 bytes_reclaimed=0 if dry_run else sum(size for _, size in found),
+                held=tuple(held),
             )
             # Audited either way (FR-420): a dry run is evidence about what the platform
             # believes is unreferenced, which is worth as much as the deletion itself. **Under
@@ -1512,10 +1524,11 @@ def render_gc_function_statements(
     """
     rows = " UNION ALL ".join(f"({owner.digests})" for owner in (owners or BLOB_OWNERS))
     unnamed = (
-        "SELECT EXISTS (SELECT 1 FROM blobs WHERE blobs.ref_count > 0 "
+        "SELECT coalesce(array_agg(h.sha256), ARRAY[]::text[]) INTO v_held FROM "
+        "(SELECT blobs.sha256::text AS sha256 FROM blobs WHERE blobs.ref_count > 0 "
         "AND blobs.created_at < p_cutoff "
         f"AND NOT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = blobs.sha256)) "
-        "INTO v_unnamed"
+        "AS h"
     )
     lock = (
         "SELECT coalesce(array_agg(l.sha256), ARRAY[]::text[]) INTO v_locked FROM "
@@ -1542,18 +1555,23 @@ GC_FUNCTION_STATEMENTS: Final = render_gc_function_statements()
 _GC_CALL = text("SELECT deleted_sha256, deleted_bytes FROM blob_gc_delete_unreferenced(:cutoff)")
 
 
-async def _delete_unreferenced(session: AsyncSession, cutoff: datetime) -> list[tuple[str, int]]:
+async def _delete_unreferenced(
+    session: AsyncSession, cutoff: datetime
+) -> tuple[list[tuple[str, int]], list[str]]:
     """Delete every unreferenced blob row by calling the definer function; return
-    `(sha256, bytes)` deleted.
+    `([(sha256, bytes) deleted], [sha256 held])`.
 
     The decision lives in `blob_gc_delete_unreferenced` (#1550 (c)), owned by the owner role, so
     the application role needs no `DELETE` on `blobs` and no caller can skip a check. In one
     transaction it runs four statements (`render_gc_function_statements`):
 
-    0. A look for a blob created before `cutoff` with a count above zero that no owner place, edge
-       or pin names. If one exists the function raises and nothing is deleted
-       (`BLOB_GC_UNNAMED_BLOB`). The count is advisory to the collector: the application role can
-       write it, so it selects the rows below and a place's name decides.
+    0. A look for the blobs created before `cutoff` with a count above zero that no owner place,
+       edge or pin names: these are held. The function never collects one (the statements below
+       select rows with a count of 0) and returns their digests instead of raising, because a
+       raise would roll back the rest of the run; the caller ends the run with
+       `BLOB_GC_UNNAMED_BLOB`. A held row comes back with `deleted_bytes` NULL. The count is
+       advisory to the collector: the application role can write it, so it selects the rows
+       below and a place's name decides.
     1. `SELECT … FOR UPDATE` the rows with count 0 created before `cutoff`. It waits for any
        transaction that holds one of those rows (a `retain` in flight) and, after the wait,
        re-evaluates the row's own `ref_count`: a row that was retained is not returned.
@@ -1579,7 +1597,21 @@ async def _delete_unreferenced(session: AsyncSession, cutoff: datetime) -> list[
     than one day) is refused as `BLOB_GC_CUTOFF_TOO_RECENT`.
     """
     result = await session.execute(_GC_CALL, {"cutoff": cutoff})
-    return [(row[0], int(row[1])) for row in result.all()]
+    rows = result.all()
+    deleted = [(row[0], int(row[1])) for row in rows if row[1] is not None]
+    return deleted, [row[0] for row in rows if row[1] is None]
+
+
+def _unnamed_blob_error(held: tuple[str, ...]) -> PlatformError:
+    """The code that ends a run which held a blob: ids only, so the Job names what needs a
+    decision (to name the blob or to release it: `dev-commands`, "A held blob")."""
+    return PlatformError(
+        "BLOB_GC_UNNAMED_BLOB",
+        "A blob with a count above zero is named by no place",
+        500,
+        f"The run collected everything else and held {len(held)} blob(s) that no owner place, "
+        f"edge or pin names: {', '.join(held)}.",
+    )
 
 
 def _coded_gc_error(exc: DBAPIError) -> PlatformError | None:
@@ -1607,14 +1639,6 @@ def _coded_gc_error(exc: DBAPIError) -> PlatformError | None:
             409,
             "An owner row naming a deleted digest was committed during the run; the run was "
             "rolled back and nothing was deleted.",
-        )
-    if "BLOB_GC_UNNAMED_BLOB" in message:
-        return PlatformError(
-            "BLOB_GC_UNNAMED_BLOB",
-            "A blob with a count above zero is named by no place",
-            500,
-            "A blob created before the cutoff holds a count above zero and no owner place, edge "
-            "or pin names it; the run was rolled back and nothing was deleted.",
         )
     if "BLOB_GC_CUTOFF_TOO_RECENT" in message:
         return PlatformError(

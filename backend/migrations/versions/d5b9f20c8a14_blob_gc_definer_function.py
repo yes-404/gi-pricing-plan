@@ -6,9 +6,11 @@ on `blob_gc_delete_unreferenced(p_cutoff)`, a `SECURITY DEFINER` function owned 
 role (the owner of `blobs` and of every `BLOB_OWNERS` table). The re-checks are inside it, where no
 caller can skip them. **Four statements in one body**, in this order:
 
-0. look for a blob created before the cutoff that has a count above zero and that no owner place,
-   edge or pin names; if one exists the function raises `BLOB_GC_UNNAMED_BLOB` and nothing is
-   deleted (the count only selects rows here; a place's name decides);
+0. look for the blobs created before the cutoff that have a count above zero and that no owner
+   place, edge or pin names: these are held. The function never collects one and returns its
+   digest (a row whose `deleted_bytes` is NULL) instead of raising, so the rest of the run is
+   not rolled back; the caller ends the run with `BLOB_GC_UNNAMED_BLOB` (the count only selects
+   rows below; a place's name decides);
 1. lock the rows with `ref_count = 0` created before the cutoff, `SELECT … FOR UPDATE` (a concurrent
    `retain` is waited for and the count re-read);
 2. a new `DELETE` of those rows that no owner place names, whose snapshot is taken after the locks;
@@ -101,9 +103,11 @@ _OWNER_ROWS = " UNION ALL ".join(f"({owner})" for owner in _OWNERS)
 
 #: The four statements, exactly `app.platform.blobs.GC_FUNCTION_STATEMENTS` at this revision.
 _UNNAMED = (
-    "SELECT EXISTS (SELECT 1 FROM blobs WHERE blobs.ref_count > 0 AND blobs.created_at < p_cutoff "
+    "SELECT coalesce(array_agg(h.sha256), ARRAY[]::text[]) INTO v_held FROM "
+    "(SELECT blobs.sha256::text AS sha256 FROM blobs WHERE blobs.ref_count > 0 "
+    "AND blobs.created_at < p_cutoff "
     f"AND NOT EXISTS (SELECT 1 FROM ({_OWNER_ROWS}) AS owned WHERE owned.sha256 = blobs.sha256)) "
-    "INTO v_unnamed"
+    "AS h"
 )
 _LOCK = (
     "SELECT coalesce(array_agg(l.sha256), ARRAY[]::text[]) INTO v_locked FROM "
@@ -131,17 +135,13 @@ DECLARE
   v_deleted text[];
   v_bytes bigint[];
   v_appeared boolean;
-  v_unnamed boolean;
+  v_held text[];
 BEGIN
   IF p_cutoff IS NULL OR p_cutoff > now() - interval '1 day' THEN
     RAISE EXCEPTION 'BLOB_GC_CUTOFF_TOO_RECENT: cutoff % is inside the 1-day floor', p_cutoff
       USING ERRCODE = 'check_violation';
   END IF;
   {_UNNAMED};
-  IF v_unnamed THEN
-    RAISE EXCEPTION 'BLOB_GC_UNNAMED_BLOB: a blob with a count above zero is named by no place'
-      USING ERRCODE = 'raise_exception';
-  END IF;
   {_LOCK};
   {_DELETE};
   {_RECHECK};
@@ -149,7 +149,10 @@ BEGIN
     RAISE EXCEPTION 'BLOB_GC_OWNER_APPEARED: an owner row names a digest this run deleted'
       USING ERRCODE = 'raise_exception';
   END IF;
-  RETURN QUERY SELECT u.s, u.b FROM unnest(v_deleted, v_bytes) AS u(s, b);
+  RETURN QUERY
+    SELECT u.s, u.b FROM unnest(v_deleted, v_bytes) AS u(s, b)
+    UNION ALL
+    SELECT h.s, NULL::bigint FROM unnest(v_held) AS h(s);
 END
 """
 

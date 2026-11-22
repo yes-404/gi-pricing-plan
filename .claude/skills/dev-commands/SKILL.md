@@ -1090,6 +1090,26 @@ session-scoped autouse fixture `_empty_the_database_after_the_session` (`backend
 The database must therefore already be migrated and created for the worktree; if it is not, the run still exits with
 pytest's code and only prints a "could not empty the test database" warning.
 
+## A held blob — what the collector's `BLOB_GC_UNNAMED_BLOB` names, and the one command that releases it
+
+A collection run that ends with `BLOB_GC_UNNAMED_BLOB` (the Job fails with it; the detail lists digests and nothing
+else) has collected everything else it could. Each digest it lists is a blob created before the cutoff with a count above
+zero that no owner place, edge or pin names (FR-420): the function never collects it, and every later run ends with the
+code until the blob is named or released. A person decides which. To release it, run as the owner role (the application
+role cannot lower a count it did not take), once for each digest the detail lists:
+
+```bash
+docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blobs SET ref_count = 0 WHERE sha256 = '<held digest>' AND ref_count > 0"
+```
+
+The next run finds the row at count 0 and, if no place names it by then, collects it; a place that names it keeps it,
+whatever the count holds. The compose stack's owner role and database are `gipricing`; against another database use its
+owner role and name. The command lowers one count and touches no other column.
+
+Verified: 2026-11-22 against the head of `work/1504-slice3b1-r2` (commit named in the pull request): the command's text is
+the one `win-1901d.sh` runs on a throwaway database copy, where the held digest is returned by the function with a null
+`deleted_bytes`, and returned as deleted by the run after the command. The window's output is added when it has run.
+
 ## A demo STOP is a branch in the command, never a line you read afterwards
 
 A timed stage (the demo, a benchmark) is a measurement, so nothing runs beside it. Put the guard first in every

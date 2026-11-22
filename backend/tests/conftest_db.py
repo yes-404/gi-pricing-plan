@@ -1517,14 +1517,18 @@ async def blob_store() -> AsyncIterator[BlobStore]:
 
 @pytest_asyncio.fixture
 async def no_leftover_unnamed_blobs(database: Database) -> None:
-    """Remove the blobs an earlier test left that the collector's first statement would refuse.
+    """Remove the blobs an earlier test left that the collector would hold.
 
     The database is shared by every test of a run (see `_empty_the_database_after_the_session`),
-    and a collector test backdates its blobs. The function refuses to run while a blob older than
-    its cutoff has a count above zero and no place names it, so one such blob left by one test
-    would end every later collector run. This deletes exactly that set, on the owner's engine
-    (`seed_as_owner`; the login role holds no `DELETE` on `blobs`), before the test starts, so a
-    test sees only the blobs it made. A blob any place names is never touched.
+    and a collector test backdates its blobs. The function holds a blob older than its cutoff
+    that has a count above zero and that no place names, and the run then ends with
+    `BLOB_GC_UNNAMED_BLOB`, so one such blob left by one test would end every later collector run.
+    This deletes exactly that set, on the owner's engine (`seed_as_owner`; the login role holds no
+    `DELETE` on `blobs`), before the test starts, so a test sees only the blobs it made. A blob
+    any place names is never touched.
+
+    It acts at set-up only and never at teardown: a clean after the test would hide a blob the
+    test itself leaked. The tests of the hold do not use it.
     """
     from app.platform.blobs import BLOB_OWNERS
 

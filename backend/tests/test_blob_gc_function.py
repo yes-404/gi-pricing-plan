@@ -66,21 +66,24 @@ async def _collect(
 
 
 @pytest.mark.req("FR-420")
-@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
-async def test_a_counted_blob_that_no_place_names_refuses_the_run_and_deletes_nothing(
+async def test_a_counted_blob_that_no_place_names_is_held_and_the_rest_of_the_run_collects(
     database: Database, blob_store: BlobStore, workspace_id, principal: Principal
 ) -> None:
-    """The function's first statement: an aged blob with a count above zero that no owner place,
-    edge or pin names ends the run with `BLOB_GC_UNNAMED_BLOB`, and an unreferenced blob that
-    the same run would have deleted is still there."""
-    unnamed = await _counted_blob(database, blob_store, days=60)
+    """An aged blob with a count above zero that no owner place, edge or pin names is held: the
+    function never collects it, and collects an unreferenced blob beside it in the same run. The
+    run then ends with `BLOB_GC_UNNAMED_BLOB`, whose detail lists the held digests and no other.
+    This test does not use `no_leftover_unnamed_blobs`: it asserts membership, so a blob an
+    earlier test left is held as well and changes nothing here."""
+    held = await _counted_blob(database, blob_store, days=60)
     deletable = await _aged_unreferenced_blob(database, blob_store)
     with pytest.raises(PlatformError) as raised:
         await _collect(database, blob_store, workspace_id, principal)
     assert raised.value.code == "BLOB_GC_UNNAMED_BLOB"
     async with database.session() as session:
-        assert await session.get(BlobRow, unnamed) is not None
-        assert await session.get(BlobRow, deletable) is not None
+        assert await session.get(BlobRow, deletable) is None
+        assert await session.get(BlobRow, held) is not None
+    assert held in raised.value.detail
+    assert deletable not in raised.value.detail
 
 
 @pytest.mark.req("FR-420")
