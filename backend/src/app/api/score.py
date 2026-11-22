@@ -522,6 +522,7 @@ async def _fetch_bundle(
             workspace_id=workspace_id,
             ref=ref,
             requester=requester,
+            payload_sha256=blob_sha256,
         )
     slot.put(ref, compiled, blob_sha256)
     return compiled

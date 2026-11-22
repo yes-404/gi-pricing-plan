@@ -311,6 +311,72 @@ def test_the_census_sees_a_planted_second_caller(tmp_path: Path) -> None:
     assert ("app/planted.py", "sneaky") in _callers(copy, "put", "slot")
 
 
+#: The one caller of `hydrate` that holds no payload digest, with its reason: it compiles the
+#: bundle in memory, so there are no stored bytes to digest (`03` `rating_version.load_refused`).
+_HYDRATE_WITHOUT_DIGEST = {
+    (
+        "app/worker/dislocation_handlers.py",
+        "_exact_twin",
+    ): "an in-memory compile has no stored bytes",
+}
+
+
+def _hydrate_calls(root: Path) -> dict[tuple[str, str], list[bool]]:
+    """(file, enclosing function) -> for each call of `hydrate`, whether it passes the digest."""
+    found: dict[tuple[str, str], list[bool]] = {}
+    for path in sorted(root.rglob("*.py")):
+
+        def visit(node: ast.AST, function: str, path: Path = path) -> None:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                function = node.name
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "hydrate"
+            ):
+                passes = any(k.arg == "payload_sha256" for k in node.keywords)
+                found.setdefault((str(path.relative_to(root)), function), []).append(passes)
+            for child in ast.iter_child_nodes(node):
+                visit(child, function, path)
+
+        visit(ast.parse(path.read_text()), "<module>")
+    return found
+
+
+def _hydrate_without_a_reason(root: Path) -> list[tuple[str, str]]:
+    return [
+        site
+        for site, calls in _hydrate_calls(root).items()
+        if not all(calls) and site not in _HYDRATE_WITHOUT_DIGEST
+    ]
+
+
+@pytest.mark.req("FR-243")
+def test_every_hydrate_caller_passes_the_payload_digest_or_is_listed_with_its_reason() -> None:
+    calls = _hydrate_calls(SRC)
+    assert _hydrate_without_a_reason(SRC) == []
+    # A listed caller is real and is the one that does not pass it.
+    for site in _HYDRATE_WITHOUT_DIGEST:
+        assert calls[site] == [False], site
+    assert {site for site, calls_ in calls.items() if all(calls_)} == {
+        ("app/api/score.py", "_fetch_bundle"),
+        ("app/platform/bundle_hydration.py", "revalidate"),
+        ("app/worker/dislocation_handlers.py", "_compiled"),
+        ("app/worker/rating_handlers.py", "prepare"),
+    }
+
+
+@pytest.mark.req("FR-243")
+def test_the_hydrate_census_sees_a_planted_caller_without_the_digest(tmp_path: Path) -> None:
+    """Instrument proof: one planted `hydrate(` with no keyword is found."""
+    copy = tmp_path / "src"
+    shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    (copy / "app" / "planted.py").write_text(
+        "async def sneaky(bundle, slot):\n    return await hydrate(bundle, slot=slot)\n"
+    )
+    assert ("app/planted.py", "sneaky") in _hydrate_without_a_reason(copy)
+
+
 @pytest.mark.req("FR-88")
 @pytest.mark.req("FR-240")
 @pytest.mark.req("NFR-498")

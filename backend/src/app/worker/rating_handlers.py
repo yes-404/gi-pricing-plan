@@ -192,6 +192,7 @@ def _rating_regression(parameters: dict[str, Any], callback: ProgressCallback) -
             database=progress.database,
             workspace_id=workspace_id,
             ref=ref,
+            payload_sha256=blob_sha256,
         )
         return compiled, suite, ref
 
