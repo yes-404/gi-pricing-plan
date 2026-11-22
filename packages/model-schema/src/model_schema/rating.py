@@ -124,6 +124,39 @@ class BundleMetadata(BaseModel):
     blob_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
 
 
+class GroupingAncestry(BaseModel):
+    """One chained Grouping's ancestors, as the compile recorded them (`03` FR-239, `02` FR-109).
+
+    `grouping` is the chained Grouping's `ArtifactRef` string (`grouping:<slug>@<version>`),
+    the key its payload is carried under. `ancestors` are the `ArtifactRef` strings of its
+    ancestors, parent first. A Bundle reads whether a value is at an ancestor's level from
+    this record and from nothing else.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    grouping: str
+    ancestors: tuple[str, ...] = Field(min_length=1)
+
+    @field_validator("grouping")
+    @classmethod
+    def _grouping_is_a_grouping_ref(cls, value: str) -> str:
+        return _a_grouping_ref(value)
+
+    @field_validator("ancestors")
+    @classmethod
+    def _ancestors_are_grouping_refs(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(_a_grouping_ref(ref) for ref in value)
+
+
+def _a_grouping_ref(value: str) -> str:
+    """`value` when it reads as `grouping:<slug>@<version>`, in its canonical form."""
+    ref = ArtifactRef.model_validate(value)
+    if ref.type != "grouping":
+        raise ValueError("a Grouping's ancestry names Groupings only")
+    return str(ref)
+
+
 class ApproximationCheck(BaseModel):
     """FR-224's record on an `approximation`-mode version: the exact-mode baseline Dislocation
     Run read, the threshold it was held to and the figure it showed (`03` FR-224, RL-1504).
