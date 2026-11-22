@@ -290,3 +290,52 @@ def test_a_stored_structure_that_no_longer_validates_fails_the_compile_job_input
     assert "validation error(s) for PerilStructure" in job.error["message"]
     assert "perils[0].method" in job.error["message"]
     assert sentinel not in str(job.error)
+
+
+@pytest.mark.req("FR-127", "FR-240")
+def test_a_version_pinning_a_treated_model_directly_is_refused_at_compile(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Any, blob_store: Any, principal: Any, workspace_id: UUID,
+) -> None:
+    """ADR-2179: a model that declares a loss treatment is reached only through a Peril
+    Structure that states it. The compile Job refuses a direct pin with its own code, which
+    the platform registers (`app.errors.MODELLING_ERROR_CODES`), naming the model.
+
+    **Authored ahead of a database run**, like the tests above."""
+    from app.db.models import ModelRow
+
+    register_rating_handlers()
+    loop = _LOOP()
+    _, component, model_id, _ = loop.run_until_complete(
+        _structure_over_a_burning_cost_model(database, blob_store, workspace_id)
+    )
+
+    async def _declare() -> None:
+        async with database.unit_of_work() as session:
+            row = await session.get(ModelRow, model_id)
+            assert row is not None
+            row.spec = {
+                **row.spec,
+                "loss_treatment": {
+                    "kind": "capped", "cap_minor": 10000, "restoration_loading": 1.15,
+                },
+            }
+
+    loop.run_until_complete(_declare())
+    body = _glm_algorithm(component, {"area": "area", "exposure_years": "exposure_years"})
+    created = client.post("/api/v1/rating-algorithms", json=body, headers=admin_headers)
+    assert created.status_code == 201, created.text
+    row = loop.run_until_complete(
+        _insert_version(
+            database, workspace_id, principal.id, algorithm_ref="rating_algorithm:glm-score@1",
+            pins={"rate_tables": [], "models": [component], "reference_tables": [],
+                  "custom_objectives": []},
+            slug="direct-treated-rv",
+        )
+    )
+    job = _run_compile_job(client, admin_headers, database, blob_store, row.id)
+    assert job.status is JobStatus.FAILED
+    assert job.error["code"] == "LOSS_TREATMENT_DIRECT_PIN"
+    assert component in job.error["message"]
+    assert "1.15" not in str(job.error)

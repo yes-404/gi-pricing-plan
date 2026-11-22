@@ -23,6 +23,7 @@ from uuid import uuid4
 import polars as pl
 import pytest
 from test_rating_glm_model_call import DATASET, GlmWorld
+from test_rating_purpose_mount_model_call_checks import _Mounting, _pinned, _split
 
 from model_schema import (
     Banding,
@@ -38,6 +39,7 @@ from model_schema.perils import LargeLossTreatment, PerilComponent, PerilMethod
 from model_schema.rating import RatingVersion
 from model_schema.refs import ArtifactRef, BlobRef
 from pricing_core.modelling import fit_glm
+from pricing_core.modelling.loss_treatment import check_loss_treatment_route
 from pricing_core.rating.compile import (
     Bundle,
     ResolvedArtifact,
@@ -45,6 +47,7 @@ from pricing_core.rating.compile import (
     compile_bundle,
 )
 from pricing_core.rating.runtime import MODEL_CALL_ERROR_KEY, load_bundle
+from pricing_core.safe_error import CodedError
 
 FIXTURES = Path(__file__).parent / "fixtures" / "loss_route"
 EVID = {"sha256": "b" * 64, "bytes": 10, "media_type": "application/json"}
@@ -336,3 +339,169 @@ def test_the_fit_gives_the_three_age_25_predictions() -> None:
         None,
     )
     assert freq == pytest.approx(0.4375, abs=1e-9)
+
+
+# --- compile refuses a treated model unless a structure states the same treatment -------------
+
+
+async def refused(algo: dict[str, Any], pins: list[str], st: dict[str, Any] | None = None) -> str:
+    with pytest.raises(CodedError) as caught:
+        await compile_bundle(version(pins), Resolver(algo, st))
+    return str(caught.value)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-240")
+async def test_a_direct_pin_of_a_treated_model_is_refused_by_name() -> None:
+    text = await refused(algorithm(model_ref="model:sev-capped@1"), ["model:sev-capped@1"])
+    assert text.startswith("LOSS_TREATMENT_DIRECT_PIN: ")
+    assert "model:sev-capped@1" in text
+    assert "'s_rp'" in text
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+async def test_a_structure_of_kind_none_over_a_treated_model_is_refused() -> None:
+    st = structure("model:sev-capped@1", large_loss("none"))
+    text = await refused(structure_algorithm(), [STRUCTURE_REF], st)
+    assert text.startswith("LOSS_TREATMENT_MISMATCH: ")
+    assert "'AD'" in text
+    assert STRUCTURE_REF in text
+    assert "model:sev-capped@1" in text
+    assert "(kind differs)" in text
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+async def test_a_structure_with_another_cap_is_refused() -> None:
+    st = structure("model:sev-capped@1", large_loss("capped", 20000, "1.40"))
+    text = await refused(structure_algorithm(), [STRUCTURE_REF], st)
+    assert text.startswith("LOSS_TREATMENT_MISMATCH: ")
+    assert "model:sev-capped@1" in text
+    assert "(cap_minor differs)" in text
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+async def test_a_structure_with_another_loading_is_refused() -> None:
+    st = structure("model:sev-capped@1", large_loss("capped", 10000, "1.40"))
+    text = await refused(structure_algorithm(), [STRUCTURE_REF], st)
+    assert text.startswith("LOSS_TREATMENT_MISMATCH: ")
+    assert "model:sev-capped@1" in text
+    assert "(restoration_loading differs)" in text
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+async def test_a_capped_structure_over_models_that_declare_no_treatment_is_refused() -> None:
+    st = structure("model:sev-uncapped@1", large_loss("capped", 10000, "1.15"))
+    text = await refused(structure_algorithm(), [STRUCTURE_REF], st)
+    assert text.startswith("LOSS_TREATMENT_MISMATCH: ")
+    assert "model:sev-uncapped@1" in text
+    assert "(kind differs)" in text
+
+
+@pytest.mark.req("FR-240")
+@pytest.mark.req("FR-218")
+async def test_a_direct_pin_in_a_purpose_graph_only_is_refused() -> None:
+    base, fragment = _split(algorithm(model_ref="model:sev-capped@1"))
+    resolver = _Mounting(Resolver(base), base, fragment)
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: ") as caught:
+        await compile_bundle(_pinned(version(["model:sev-capped@1"])), resolver)
+    assert "model:sev-capped@1" in str(caught.value)
+
+
+class OffsetResolver(Resolver):
+    """`model:freq@1` takes `source` as its offset model."""
+
+    def __init__(self, algo: dict[str, Any], source: str) -> None:
+        super().__init__(algo)
+        self.source = source
+
+    async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+        resolved = await super().resolve(ref)
+        if str(ref) != "model:freq@1":
+            return resolved
+        payload = json.loads(json.dumps(resolved.payload))
+        payload["spec"]["offset"] = {"kind": "model", "offset_model_ref": self.source}
+        return resolved.model_copy(
+            update={
+                "payload": payload,
+                "offset_source": await super().resolve(ArtifactRef.model_validate(self.source)),
+            }
+        )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-240")
+async def test_a_treated_model_named_as_an_offset_is_refused() -> None:
+    algo = algorithm(exposure=True, model_ref="model:freq@1")
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: ") as caught:
+        await compile_bundle(version(["model:freq@1"]), OffsetResolver(algo, "model:sev-capped@1"))
+    assert "model:freq@1" in str(caught.value)
+    assert "model:sev-capped@1" in str(caught.value)
+
+
+@pytest.mark.req("FR-240")
+async def test_an_untreated_model_named_as_an_offset_compiles() -> None:
+    algo = algorithm(exposure=True, model_ref="model:freq@1")
+    await compile_bundle(version(["model:freq@1"]), OffsetResolver(algo, "model:sev-uncapped@1"))
+
+
+# --- the guard's comparison, on its own ------------------------------------------------------
+
+
+def _treatment(loading: float | None, cap: int = 10000) -> LossTreatment:
+    return LossTreatment(
+        kind="capped",
+        cap_minor=cap,
+        restoration_loading=loading,
+        evidence_blob=BlobRef.model_validate(EVID),
+    )
+
+
+def _check(model_loading: float, structure_loading: str, cap: int = 10000) -> None:
+    check_loss_treatment_route(
+        "peril 'AD' of peril_structure:p@1",
+        large_loss("capped", cap, structure_loading),
+        [("model:m@1", _treatment(model_loading))],
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("model_loading", "structure_loading"),
+    [(1.15, "1.15"), (1.15, "1.150"), (1.0, "1"), (1.0, "1.00"), (1.043, "1.043")],
+)
+def test_loadings_that_are_equal_as_decimals_agree(
+    model_loading: float, structure_loading: str
+) -> None:
+    _check(model_loading, structure_loading)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("model_loading", "structure_loading"),
+    [
+        (1.1500000000000001, "1.15"),
+        (1.15, "1.15000000000000000001"),
+        (1.1 + 0.05, "1.15"),
+        (float("inf"), "1.15"),
+        (0.9, "1"),
+        (1.15, "1.40"),
+    ],
+)
+def test_loadings_that_differ_as_decimals_are_a_mismatch(
+    model_loading: float, structure_loading: str
+) -> None:
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        _check(model_loading, structure_loading)
+    assert "(restoration_loading differs)" in str(caught.value)
+    for shown in ("1.15", "1.40", "1.1500000000000001", "0.9", "inf"):
+        assert shown not in str(caught.value)
+
+
+@pytest.mark.req("FR-127")
+def test_a_model_loading_below_one_is_priced_by_no_route() -> None:
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: "):
+        check_loss_treatment_route("step 's'", None, [("model:m@1", _treatment(0.9))])

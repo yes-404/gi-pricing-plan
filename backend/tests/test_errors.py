@@ -267,3 +267,10 @@ def test_a_malformed_json_body_renders_the_authored_text_and_no_input(
     (error,) = response.json()["errors"]
     assert error["code"] == "JSON_INVALID"
     assert error["message"] == "The request body is not valid JSON."
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize("code", ["LOSS_TREATMENT_DIRECT_PIN", "LOSS_TREATMENT_MISMATCH"])
+def test_the_loss_treatment_route_codes_are_registered(code: str) -> None:
+    assert PlatformError(code, "A loss treatment", 422, "detail").code == code
