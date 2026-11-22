@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only sweep of stored Rating Version bundles for a `control`-intent operand (FD-1495 B1).
+"""Read-only sweep of stored Rating Version bundles for a `control`-intent operand (FD-1495 B1)
+and for a loss treatment that does not agree (ADR-2179).
 
     uv run python scripts/sweep-stored-bundles.py [--dsn DSN] [--workspace UUID]
 
@@ -8,18 +9,22 @@ Run it BEFORE upgrading to the build that refuses such a bundle at load (`load_b
 produce): it names every stored version that build will refuse, so an
 operator knows which versions need a NEW version (a compiled version is never mutated).
 
-Each version with a stored bundle gets both halves of the check:
+Each version with a stored bundle gets three halves of the check:
 
 * **load**: the stored Bundle through `load_bundle`, the exact call that will refuse it;
 * **keys / gbm**: the version's pins re-resolved through `check_rateable_intent`, for the rate
-  table keys and the GBM features a Bundle does not carry.
+  table keys and the GBM features a Bundle does not carry;
+* **loss**: the stored Bundle through `check_bundle_loss_treatments`, the compile check that a
+  model with a loss treatment is reached only through a Peril Structure that states the same
+  treatment (`02` FR-127, FR-189; `03` FR-240). It is not a load guard: a version it lists keeps
+  loading and pricing as it did, and each listed version is reissued as a new version.
 
 Output, in this order (a zero over an empty corpus is vacuous, so the denominators come first):
 
     versions: N            every Rating Version read
     with a bundle: M       those whose row names a bundle (a content hash)
     checked: K             those whose bundle was read and checked (M minus unreadable)
-    OFFENDER <ref> status=<s> hash=<h> half=<load|keys> <refusal text>   (one per offender)
+    OFFENDER <ref> status=<s> hash=<h> half=<load|keys|loss> <refusal text>   (one per offender)
     UNREADABLE <ref> status=<s> hash=<h> <why>                           (one per version)
     unreadable: U
     offenders: J
@@ -37,7 +42,8 @@ import sys
 from collections.abc import Callable
 from typing import Any, TextIO
 
-from pricing_core.rating.compile import Bundle
+from pricing_core.modelling.loss_treatment import ROUTE_CODES
+from pricing_core.rating.compile import Bundle, check_bundle_loss_treatments
 from pricing_core.rating.runtime import load_bundle
 from pricing_core.safe_error import CodedError
 
@@ -92,6 +98,20 @@ def sweep(
                 )
                 continue
             hit = ("load", text)
+        loss_hit = None
+        try:
+            check_bundle_loss_treatments(bundle)
+        except CodedError as exc:
+            code, _, text = str(exc).partition(": ")
+            if code not in ROUTE_CODES:
+                unreadable.append(f"UNREADABLE {where} hash={row_hash} {code}")
+                continue
+            loss_hit = ("loss", f"{code} {text}")
+        except Exception as exc:
+            unreadable.append(
+                f"UNREADABLE {where} hash={row_hash} loss check failed ({type(exc).__name__})"
+            )
+            continue
         if hit is None and intent_check is not None:
             try:
                 text = intent_check(each)
@@ -103,8 +123,9 @@ def sweep(
                 continue
             if text is not None:
                 hit = ("keys", text)
-        if hit is not None:
-            offenders.append(f"OFFENDER {where} hash={row_hash} half={hit[0]} {hit[1]}")
+        for found in (hit, loss_hit):
+            if found is not None:
+                offenders.append(f"OFFENDER {where} hash={row_hash} half={found[0]} {found[1]}")
     print(f"versions: {len(versions)}", file=out)
     print(f"with a bundle: {len(with_bundle)}", file=out)
     print(f"checked: {len(with_bundle) - len(unreadable)}", file=out)

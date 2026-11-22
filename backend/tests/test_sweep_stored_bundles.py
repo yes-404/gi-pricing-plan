@@ -147,3 +147,69 @@ def test_a_glm_level_its_factor_cannot_produce_is_an_offender_not_unreadable() -
     assert offender.count("region_x_yoa[C | 2011]") == 1
     assert "unreadable: 0" in lines
 
+
+
+# -- ADR-2179: the loss half ----------------------------------------------------------------------
+
+LOSS_FIXTURES = ROOT / "packages" / "pricing-core" / "tests" / "fixtures" / "loss_route"
+
+
+def _loss_version(slug: str, fixture: str) -> dict[str, Any]:
+    bundle = json.loads((LOSS_FIXTURES / f"{fixture}.bundle.json").read_text())
+    return {
+        "slug": slug,
+        "version": 1,
+        "status": "approved",
+        "bundle_hash": bundle["content_hash"],
+        "bundle": bundle,
+    }
+
+
+@pytest.mark.req("FR-240")
+def test_a_stored_direct_pin_of_a_treated_model_is_listed_and_exits_one() -> None:
+    rc, lines = _run([_loss_version("pinned-capped", "a_direct_capped")])
+    assert rc == 1
+    hit = [line for line in lines if line.startswith("OFFENDER")]
+    assert len(hit) == 1
+    assert "half=loss" in hit[0]
+    assert "LOSS_TREATMENT_DIRECT_PIN" in hit[0]
+    assert "model:sev-capped@1" in hit[0]
+    assert "'s_rp'" in hit[0]
+    assert "offenders: 1" in lines
+
+
+@pytest.mark.req("FR-240")
+def test_a_stored_structure_that_does_not_state_its_models_treatment_is_listed() -> None:
+    rc, lines = _run([_loss_version("none-structure", "b_none_structure")])
+    assert rc == 1
+    hit = [line for line in lines if line.startswith("OFFENDER")]
+    assert len(hit) == 1
+    assert "half=loss" in hit[0]
+    assert "LOSS_TREATMENT_MISMATCH" in hit[0]
+    assert "(kind differs)" in hit[0]
+
+
+@pytest.mark.req("FR-240")
+def test_stored_bundles_that_state_the_same_treatment_exit_zero_after_a_denominator() -> None:
+    rc, lines = _run(
+        [
+            _loss_version("agreeing", "iii_capped_structure"),
+            _loss_version("untreated", "d_direct_uncapped"),
+        ]
+    )
+    assert rc == 0
+    assert lines[:3] == ["versions: 2", "with a bundle: 2", "checked: 2"]
+    assert lines[-1] == "offenders: 0"
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+def test_a_loss_line_carries_no_cap_loading_or_price() -> None:
+    _, lines = _run(
+        [
+            _loss_version("pinned-capped", "a_direct_capped"),
+            _loss_version("none-structure", "b_none_structure"),
+        ]
+    )
+    for line in (ln for ln in lines if ln.startswith("OFFENDER")):
+        for shown in ("10000", "1.15", "2519", "1102"):
+            assert shown not in line
