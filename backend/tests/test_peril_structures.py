@@ -38,7 +38,7 @@ from backend.tests.test_model_jobs import (
     _validated_version,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.db.models import JobRow, PerilStructureRow
 from app.db.session import Database
@@ -137,6 +137,37 @@ async def _burning_cost_peril(
         burning_cost_model=f"model:{slug}@{version}",
         large_loss=LargeLossTreatment(kind=LargeLossKind.NONE),
     )
+
+
+async def _declare_loss_treatment(database, peril, *, cap_minor: int, loading: float) -> None:
+    """The model the peril scores states the treatment its structure declares (ADR-2179)."""
+    from sqlalchemy import update
+
+    from app.db.models import ModelRow
+
+    family_slug, version = str(peril.burning_cost_model).split(":", 1)[1].rsplit("@", 1)
+    async with database.unit_of_work() as session:
+        row = (
+            await session.execute(
+                select(ModelRow).where(
+                    ModelRow.model_family_slug == family_slug, ModelRow.version == int(version)
+                )
+            )
+        ).scalar_one()
+        await session.execute(
+            update(ModelRow)
+            .where(ModelRow.id == row.id)
+            .values(
+                spec={
+                    **row.spec,
+                    "loss_treatment": {
+                        "kind": "capped",
+                        "cap_minor": cap_minor,
+                        "restoration_loading": loading,
+                    },
+                }
+            )
+        )
 
 
 async def _structure(
@@ -512,6 +543,7 @@ async def test_a_failing_reconciliation_is_recorded_and_blocks_review(
             )
         }
     )
+    await _declare_loss_treatment(database, peril, cap_minor=2_500_000, loading=2.0)
     row = await _structure(database, workspace_id, actor, [doubled])
     structure_id = row.id
 
@@ -780,3 +812,32 @@ async def test_reconciling_a_structure_whose_model_carries_a_model_offset_is_ref
     assert job.status is JobStatus.FAILED
     assert job.error is not None
     assert job.error.code == "MODEL_OFFSET_MISSING"
+
+
+@pytest.mark.req("FR-189")
+async def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_reconcile(
+    database, blob_store, workspace_id
+) -> None:
+    """ADR-2179: the model declares a capped treatment, the structure says `none`: 409
+    `LOSS_TREATMENT_MISMATCH` naming the peril and the field, before any Job is queued.
+
+    **Authored ahead of a database run**; its red-by-cause is owed to the first DB window."""
+    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    peril = await _burning_cost_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    await _declare_loss_treatment(database, peril, cap_minor=2_500_000, loading=1.15)
+    row = await _structure(database, workspace_id, actor, [peril])
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_reconciliation(
+                session,
+                workspace_id=workspace_id,
+                actor=actor,
+                structure_id=row.id,
+                tolerance=Decimal("0.02"),
+            )
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert refused.value.status_code == 409
+    assert "WINDSCREEN" in (refused.value.detail or "")
+    assert "(kind differs)" in (refused.value.detail or "")
