@@ -111,7 +111,7 @@ def test_the_census_finds_the_product_call_sites() -> None:
 
 
 @pytest.mark.req("FR-240")
-def test_a_third_caller_that_passes_false_is_reported() -> None:
+def test_a_third_caller_that_passes_false_is_listed() -> None:
     planted = {
         "backend/src/app/worker/elsewhere.py": (
             "async def run(v, r):\n"
@@ -124,7 +124,7 @@ def test_a_third_caller_that_passes_false_is_reported() -> None:
 
 
 @pytest.mark.req("FR-240")
-def test_a_flag_that_is_not_the_literal_false_is_reported() -> None:
+def test_a_flag_that_is_not_the_literal_false_is_listed() -> None:
     path = "backend/src/app/worker/dislocation_handlers.py"
     planted = {
         path: (
@@ -138,7 +138,7 @@ def test_a_flag_that_is_not_the_literal_false_is_reported() -> None:
 
 
 @pytest.mark.req("FR-240")
-def test_an_allowed_site_without_its_stored_bundle_precondition_is_reported() -> None:
+def test_an_allowed_site_without_its_stored_bundle_precondition_is_listed() -> None:
     path = "backend/src/app/worker/dislocation_handlers.py"
     planted = {
         path: (
