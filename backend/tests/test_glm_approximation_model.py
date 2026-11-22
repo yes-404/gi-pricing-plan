@@ -14,8 +14,16 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
-from backend.tests.test_model_jobs import _actuary, _dataset, _validated_version
-from backend.tests.test_model_jobs_gbm import _fitted_gbm
+from backend.tests.test_model_jobs import (
+    FINE_BOOK,
+    TRAIN_BOOK,
+    _actuary,
+    _chained_grouping_factor,
+    _dataset,
+    _split,
+    _validated_version,
+)
+from backend.tests.test_model_jobs_gbm import _fitted_gbm, _gbm_spec
 from backend.tests.test_prediction import _fitted_glm
 from sqlalchemy import func, select
 
@@ -23,6 +31,7 @@ import pricing_core.modelling as pricing_modelling
 from app.db.models import AuditEventRow, ModelRow, TransparencyArtifactRow
 from app.db.session import Database
 from app.errors import PlatformError
+from app.platform import datasets as dataset_service
 from app.platform import diagnostics as diagnostics_service
 from app.platform import jobs as job_service
 from app.platform import modelling as model_service
@@ -43,6 +52,7 @@ from model_schema import (
     JobStatus,
     ModelStatus,
     Principal,
+    SplitRef,
     TransparencyArtifact,
     TransparencyKind,
     new_uuid7,
@@ -898,3 +908,94 @@ async def test_a_value_at_an_ancestor_level_escaping_the_shap_summary_keeps_its_
         GroupingAncestorLevelError("GROUPING_VALUE_AT_ANCESTOR_LEVEL", "x")
     ).detail
     assert "'area'" not in f"{refusal.title} {refusal.detail}"
+
+
+@pytest.mark.req("FR-109")
+async def test_a_holdout_value_at_an_ancestor_level_fails_the_transparency_job_with_its_code(
+    database: Database, blob_store: BlobStore, workspace_id: UUID
+) -> None:
+    """FR-109, with no function patched: a GBM fitted on clean data on a chained Grouping under
+    `map_to_default`, then attached to a spec whose holdout part carries a value at the parent's
+    source level (`u1`), as `_fitted_gbm_without_a_split` borrows a fit. The approximation is
+    fitted on the stored frames, so the value arrives at `build_glm_approximation` first, and the
+    Job fails with the code and the fixed sentence of `_diagnostics_refusal`, never
+    `JOB_HANDLER_FAILED`, and with no value in the text."""
+    from app.db.models import JobRow
+    from app.worker import model_handlers
+    from pricing_core.modelling.errors import GroupingAncestorLevelError
+
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(database, blob_store, workspace_id, actor, dataset_id)
+    factor = await _chained_grouping_factor(database, workspace_id, actor, dataset_id)
+    clean_split = await _split(database, blob_store, workspace_id, actor, version_id)
+    async with database.unit_of_work() as session:
+        row, _ = await model_service.reserve_model(
+            session, workspace_id=workspace_id, actor=actor,
+            spec=_gbm_spec(version_id, (factor,), split_ref=clean_split),
+        )
+        clean_id = row.id
+        fit_job = await job_service.submit(
+            session, JobKind.MODEL_FIT,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(clean_id)},
+            actor, workspace_id=workspace_id,
+        )
+    assert await execute_job(database, fit_job.id, blob_store) is JobStatus.SUCCEEDED
+
+    train_id = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id, TRAIN_BOOK
+    )
+    fine_id = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id, FINE_BOOK
+    )
+    async with database.session() as session:
+        clean = await model_service.load_model_by_id(
+            session, workspace_id=workspace_id, model_id=clean_id
+        )
+        spec = MODEL_SPEC_ADAPTER.validate_python(clean.spec)
+        result = FIT_RESULT_ADAPTER.validate_python(clean.fit_result)
+        diagnostics = await diagnostics_service.load_diagnostics(
+            session, workspace_id=workspace_id, model_id=clean_id
+        )
+    assert isinstance(spec, GbmSpec)
+    async with database.unit_of_work() as session:
+        split_row = await dataset_service.record_split(
+            session, workspace_id=workspace_id, actor=actor, parent_version_id=version_id,
+            name=f"fine-holdout-{new_uuid7().hex[-6:]}", method="random", seed=20260816,
+            parts={"train": train_id, "test": fine_id},
+        )
+        legacy, _ = await model_service.reserve_model(
+            session, workspace_id=workspace_id, actor=actor,
+            spec=spec.model_copy(
+                update={
+                    "split_ref": SplitRef(
+                        split_artifact_id=split_row.id, train_part="train", holdout_part="test"
+                    ),
+                    "model_family_slug": f"legacy-{new_uuid7().hex[-6:]}",
+                }
+            ),
+        )
+        legacy_id = legacy.id
+        await model_service.record_fit(
+            session, workspace_id=workspace_id, actor=actor, model_id=legacy_id,
+            fit_result=result,
+            diagnostics=diagnostics.model_copy(update={"id": new_uuid7(), "model_id": legacy_id}),
+        )
+        job = await job_service.submit(
+            session, JobKind.MODEL_TRANSPARENCY,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(legacy_id), "sample": 2_000},
+            actor, workspace_id=workspace_id,
+        )
+
+    assert await execute_job(database, job.id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job.id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "GROUPING_VALUE_AT_ANCESTOR_LEVEL"
+    assert job_row.error["message"] == model_handlers._diagnostics_refusal(
+        GroupingAncestorLevelError("GROUPING_VALUE_AT_ANCESTOR_LEVEL", "x")
+    ).detail
+    assert "u1" not in str(job_row.error)

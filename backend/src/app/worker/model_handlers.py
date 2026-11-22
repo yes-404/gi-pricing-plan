@@ -1270,16 +1270,22 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
     surrogate_diagnostics: DiagnosticsResult | None = None
     if stored is None:
         progress.update(0.20, "fitting the GLM approximation")
-        approximation = build_glm_approximation(
-            result, booster, spec, factors, frame,
-            holdout=holdout,
-            source_model_id=model_id,
-            source_model_slug=source_slug,
-            source_model_version=source_version,
-            bandings=transformations.bandings,
-            groupings=transformations.groupings,
-            progress=ScaledProgress(progress, start=0.20, end=0.50),
-        )
+        try:
+            approximation = build_glm_approximation(
+                result, booster, spec, factors, frame,
+                holdout=holdout,
+                source_model_id=model_id,
+                source_model_slug=source_slug,
+                source_model_version=source_version,
+                bandings=transformations.bandings,
+                groupings=transformations.groupings,
+                progress=ScaledProgress(progress, start=0.20, end=0.50),
+            )
+        except (PredictionError, GroupingAncestorLevelError) as exc:
+            # FR-109, FR-2143: the booster is scored on the stored frames to fit its
+            # approximation, so a value at an ancestor's level arrives here first. It keeps its
+            # code, with the fixed sentence (never the exception's text).
+            raise _diagnostics_refusal(exc) from exc
         progress.update(0.50, "diagnostics of the approximation")
         # FR-137(iii): the surrogate reaches `fitted` on diagnostics of itself against
         # the source model's predictions — FR-136's quantity, on both partitions. The
