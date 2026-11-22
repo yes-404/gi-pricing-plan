@@ -14,7 +14,7 @@ relates: [FR-419, FR-420, ADR-2150]   # ids only — the FR-/NFR-/ADR- this deci
 
 # ADR-2156 — Blob collection runs through a pinned definer function with a lock timeout, and its refusals and a deadlock are coded
 
-- **Status:** Accepted (front matter `active`), accepted by the maintainer as written on 2026-11-16 ([comment on #1504](https://github.com/yes-404/gi-pricing-plan/issues/1504#issuecomment-6909140793)). Supersedes nothing.
+- **Status:** Accepted (front matter `active`), accepted by the maintainer as written on 2026-11-16 ([comment on #1504](https://github.com/yes-404/gi-pricing-plan/issues/1504#issuecomment-6909140793)). Supersedes nothing. **Addendum 2026-11-22** (see Addendum): the count is advisory to the collector.
 - **Deciders:** the maintainer, on the decision issues named below.
 - **Decision issues:** #1550 (c) (the definer function), #1855 (v) (the collector's contract), #1888 option (d) (the deadlock), #1895 option (a) (the dry-run action).
 - **Enacted by:** the pull request that adds this record (#1504 slice 3b-1). Part of #1504.
@@ -37,3 +37,23 @@ Slice 3a made the collector delete a blob in two statements under a per-digest a
 - The collector cannot be run inside a caller's open transaction; the next slice's handler runs it outside one.
 - A route or Job that loses a deadlock now says so with a code a client can branch on. The 500 and `JOB_HANDLER_FAILED` for it are gone.
 - The audit trail has a second blob action; a reader of the old name sees only deletions.
+
+---
+
+## Addendum — 2026-11-22: the count is advisory, and what names a blob
+
+**This addendum does not change the decision** and does not supersede the ADR. It states what a blob's reference count is to the collector, and records what was added to the function and its checks before the function is released.
+
+- **The count is advisory to the collector.** The application role can write `blobs.ref_count`. The function therefore does not rely on it: it uses the count to choose the rows it locks and considers, and a place's name decides. The function deletes a blob only if no owner place, no edge (`blob_edges`) and no pin (`blob_pins`) names it, whatever its count holds. What remains of the count is the work a writer does to keep a blob out of the candidate set; it is no longer what keeps a blob that a place names.
+- **The function has four statements, not three.** The first looks for a blob created before the cutoff that holds a count above zero and that no place names. If it finds one, the function raises `BLOB_GC_UNNAMED_BLOB` (500) and nothing is deleted. A blob younger than the cutoff is outside this check, so a blob between its `put` and the row that names it is not a refusal. A refused run stays refused until the blob is named or its reference is released.
+- **A census of the kinds of blob the platform writes** (`BLOB_KINDS`, `test_blob_kind_census.py`) lists each kind with the place that names it. A rate-table cell-diff chunk and a score batch output are named by an edge, because no query can read a name held inside another blob's body.
+- **`EXECUTE` is granted to the application role** (`gip_app`), of which the login role is a member (migration `b7e4c2a91d36`: every grant goes to `gip_app`); Decision 1 says the login role. The start-up check reads every non-system schema and compares the function's body, `search_path`, owner and exact privileges (`EXECUTE` for the owner and the application role only, `PUBLIC` revoked, nothing grantable), and refuses a second function of the name in any schema; a change to any of these needs a migration.
+
+| Residual risk | Now specified as |
+|---|---|
+| The application role can write a count | `07` FR-420, clause 2026-11-22: the count is advisory; a place's name decides |
+| A blob named only from inside another blob | `blob_edges` (`07` FR-420, clause 2026-11-22) and the census `BLOB_KINDS` |
+| A counted blob that nothing names | the function's first statement, `BLOB_GC_UNNAMED_BLOB` |
+| The function's grants, owner or a second copy of it | the start-up check, one test for each: `test_blob_gc_function.py` |
+
+Evidence: `backend/tests/test_blob_kind_census.py`, `backend/tests/test_blob_gc_function.py`, `backend/tests/test_blob_edges.py`.
