@@ -76,7 +76,7 @@ from app.platform import settings as settings_service
 from app.platform import shadow as shadow_service
 from app.platform import traces as traces_service
 from app.platform.blobs import BlobStore, to_ref
-from app.platform.bundle_hydration import hydrate, load_stored_bundle
+from app.platform.bundle_hydration import hydrate, load_stored_bundle, verify_prepare_digest
 from app.platform.bundle_slot import BundleSlot
 from app.platform.deployment_switch import LiveRefs, SwitchMessage
 from app.platform.safe_exception import safe_job_exc_info
@@ -552,15 +552,17 @@ async def hydrate_for_switch(
         )
     # `_fetch_bundle` holds the bundle under the pair the row records, so the digest it was held
     # under is the row's: the process acknowledges only when that is the digest PREPARE names.
-    held = slot.held_for(ArtifactRef.parse(message.rating_version_ref))
-    if held is None or held[1] != message.payload_sha256:
-        raise PlatformError(
-            "BUNDLE_HASH_MISMATCH",
-            "Internal error",
-            500,
-            f"{message.rating_version_ref}: the stored bundle does not match the payload digest "
-            "the Deployment's PREPARE names.",
-        )
+    ref = ArtifactRef.parse(message.rating_version_ref)
+    held = slot.held_for(ref)
+    await verify_prepare_digest(
+        held=None if held is None else held[1],
+        named=message.payload_sha256,
+        content_hash=compiled.content_hash,
+        slot=slot,
+        database=database,
+        workspace_id=message.workspace_id,
+        ref=ref,
+    )
 
 
 async def _compiled_for(

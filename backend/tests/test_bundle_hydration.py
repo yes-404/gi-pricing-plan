@@ -149,6 +149,42 @@ async def test_two_payloads_under_one_hash_are_each_audited_once_per_process(
     assert len(events) == 2
 
 
+@pytest.mark.req("FR-243")
+@pytest.mark.req("FR-268")
+@pytest.mark.asyncio
+async def test_a_prepare_digest_that_disagrees_is_refused_and_audited_once(
+    events: list[dict[str, Any]],
+) -> None:
+    """D-B4: PREPARE's digest against the digest the bundle is held under. A disagreement is
+    `BUNDLE_HASH_MISMATCH` (500) and one audit event naming the held digest; a repeat is refused
+    again and audited no more; an agreeing digest is no refusal."""
+    slot, database = BundleSlot(), _FakeDatabase()
+    content_hash = _bundle("clean.bundle.json").content_hash
+
+    async def verify(held: str | None, named: str) -> None:
+        await bundle_hydration.verify_prepare_digest(
+            held=held,
+            named=named,
+            content_hash=content_hash,
+            slot=slot,
+            database=database,  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+
+    await verify(DIGEST, DIGEST)
+    assert events == []
+    for _ in range(2):
+        with pytest.raises(PlatformError) as refused:
+            await verify(DIGEST, "e" * 64)
+        assert (refused.value.code, refused.value.status_code) == ("BUNDLE_HASH_MISMATCH", 500)
+    assert len(events) == 1, "one refusal per process per pair, as every other load refusal"
+    assert events[0]["action"] == REFUSAL_ACTION
+    assert events[0]["after"]["bundle_hash"] == content_hash
+    assert events[0]["after"]["payload_sha256"] == DIGEST
+    assert "e" * 64 not in str(events[0]["after"])
+
+
 @pytest.mark.req("FR-88")
 @pytest.mark.req("FR-240")
 @pytest.mark.asyncio

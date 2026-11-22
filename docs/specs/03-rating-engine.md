@@ -577,11 +577,11 @@ submit gate (FR-260) and never edited after.
 > **Audit Event `rating_version.load_refused` (added 2026-11-13, WK-2113 S3, SL 2132, NFR-498, FD-1495 B1).**
 > A stored Bundle refused at hydration or at re-validation (FR-243, FR-267, FR-269) records one
 > Audit Event, in its own transaction so that it survives the refusal that raises, once per
-> process per refused hash. Its `entity_ref` is `rating_version:<slug>@<version>`, its actor the
+> process per refused pair (the content hash and the payload digest the version's row records). Its `entity_ref` is `rating_version:<slug>@<version>`, its actor the
 > system principal `bundle-guard` on a scoring or job path (the contract permits one: `Principal.kind` includes `system`, `AuditEvent.actor` is a `Principal`, `06` FR-369's source has `system`), with the requesting principal in `after.requested_by` where the caller has one, and the acting principal on a refused submit, deploy or rollback, which is audited every time; its `before` is `null`,
 > and its `after` is `{bundle_hash, refusal, note}`: the hash the stored Bundle records, the
 > refusal text (it names the model, the feature, the `control`-intent Factor and any interaction
-> it was reached through) and `"first refusal in this worker"`. *(Amended 2026-11-22, #1947, ADR-2178: a refused bundle is identified by the pair of its content hash and the payload digest its row records, so "once per process per refused hash" reads once per process per refused pair, and `after` gains `payload_sha256`, beside `bundle_hash`.)*
+> it was reached through) and `"first refusal in this worker"`. *(Amended 2026-11-22, #1947, ADR-2178: a refused bundle is identified by the pair of its content hash and the payload digest its row records, so "once per process per refused hash" reads once per process per refused pair, and `after` gains `payload_sha256`, beside `bundle_hash`.)* *(Amended 2026-11-22, #1947, ADR-2178: a PREPARE payload digest that disagrees with the digest the process holds the bundle under is refused as `BUNDLE_HASH_MISMATCH` and recorded by this event, once per process per pair. A caller that holds no digest, the in-memory exact-mode compile of a dislocation baseline, which has no stored bytes, keys its refusal by the hash alone and its `after` carries no `payload_sha256`.)*
 
 ### 4.4 `QuoteContext` and `ScoringResult`
 

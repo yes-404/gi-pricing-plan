@@ -200,6 +200,42 @@ async def verify_bundle(
     )
 
 
+async def verify_prepare_digest(
+    *,
+    held: str | None,
+    named: str,
+    content_hash: str,
+    slot: BundleSlot,
+    database: Database,
+    workspace_id: UUID,
+    ref: ArtifactRef,
+) -> None:
+    """A Deployment's PREPARE names the Rating Version row's payload digest (`03` FR-243).
+
+    `held` is the digest the process holds the bundle under (`None` when it holds none) and
+    `named` is the one the PREPARE message carries. A disagreement is `BUNDLE_HASH_MISMATCH`, one
+    refusal through `_refuse`, so it is audited once per process per pair like any other
+    integrity refusal."""
+    if held is not None and held.removeprefix("sha256:") == named.removeprefix("sha256:"):
+        return
+    _log.error(
+        "a PREPARE payload digest does not match the stored bundle",
+        extra={"rating_version_ref": str(ref)},
+    )
+    raise await _refuse(
+        slot,
+        database,
+        workspace_id=workspace_id,
+        ref=ref,
+        content_hash=content_hash,
+        code=MISMATCH_CODE,
+        refusal="hash mismatch (payload digest at PREPARE)",
+        acting=None,
+        requester=None,
+        payload_sha256=held,
+    )
+
+
 async def load_stored_bundle(
     payload: bytes,
     *,
