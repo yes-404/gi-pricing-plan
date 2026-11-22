@@ -18,7 +18,9 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   the levels it did not map and no longer lists them. A Rating Version compiled after this
   release records its Groupings' chain; a draft recompiled after it keeps its hash and can
   refuse a quote it priced (FR-239, ADR-2161). A Bundle stored before it keeps pricing as it
-  did until its version is reissued. A way to list those that do not follows in a later change.
+  did until its version is reissued. A way to list those that do not follows in a later change. A process holds a hydrated
+  bundle under its content hash together with the payload digest its Rating Version records, and a
+  Deployment's PREPARE compares both (FR-243, ADR-2178).
 - **A GLM now refuses a level of a categorical Factor that its fit never saw, unless the Factor
   declares `map_to_base`; it scored such a level as the base level before.** A Factor gains `unseen_level_behaviour` (`error` or `map_to_base`;
   unset refuses), on `POST /api/v1/factors` and in the factor form. The refusal is

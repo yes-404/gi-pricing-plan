@@ -53,3 +53,4 @@ has already been made and needs recording. Otherwise use
 | [ADR-2161](ADR-02161-a-value-at-another-level-of-a-groupings-chain-is-refused-never-mapped.md) | A value at an ancestor's level of a Grouping's chain is refused, never mapped | draft |
 | [ADR-2162](ADR-02162-approved-state-is-reconciled-against-the-audit-chain-by-a-read-only-run.md) | Approved state is reconciled against the audit chain by a read-only run, and the check is detective | active |
 | [ADR-2170](ADR-02170-a-parent-the-reference-form-cannot-name-is-reported-and-never-fails-a-read.md) | A governed parent the reference form cannot name is reported in the provenance, and never fails a read | active |
+| [ADR-2178](ADR-02178-a-held-bundle-is-identified-by-its-content-hash-and-its-payload-digest-together.md) | A held bundle is identified by its content hash and its payload digest together | draft |
