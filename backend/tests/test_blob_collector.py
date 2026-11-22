@@ -695,6 +695,11 @@ async def test_a_writer_that_put_the_blob_and_then_audits_aborts_the_collector_a
     async def _writer() -> None:
         async with database.unit_of_work() as session:
             await blob_store.put(session, content, "text/plain")
+            # the writer names what it put, as a real one does, in the same transaction: the
+            # blob stays aged (the collector selects only aged rows, so it must be one to wait on
+            # the writer's row lock), and once the writer commits it is named, not held
+            parent = await blob_store.put(session, _unique(b"deadlock-referrer"), "text/plain")
+            await blobs.record_edges(session, parent.sha256, [digest])
             put_done.set()
             await asyncio.wait_for(collector_blocked.wait(), timeout=30)
             await audit.record(

@@ -219,9 +219,16 @@ async def test_gc_defaults_to_dry_run_and_deletes_nothing(
 async def test_gc_spares_a_referenced_blob(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
-    """Negative: collecting a referenced blob deletes a dataset someone still points at."""
+    """Negative: collecting a referenced blob deletes a dataset someone still points at.
+
+    The blob is named the way a writer of a blob-in-a-blob names it: its parent is put and the
+    edge is recorded with `record_edges`, in the same transaction. An aged blob that no place
+    names is one the collector holds (`BLOB_GC_UNNAMED_BLOB`), which is not what this test is about.
+    """
     async with database.unit_of_work() as session:
         ref = await blob_store.put(session, unique(b"still referenced"), "text/plain")
+        parent = await blob_store.put(session, unique(b"its referrer"), "text/plain")
+        await blobs.record_edges(session, parent.sha256, [ref.sha256])
     await _age_blob(database, ref.sha256, days=60)
 
     report = await blob_store.collect_garbage(
