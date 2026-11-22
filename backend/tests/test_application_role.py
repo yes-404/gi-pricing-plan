@@ -378,6 +378,8 @@ EXPECTED_GRANTS: dict[str, tuple[set[str], dict[str, set[str]]]] = {
     "audit_events": _A,
     "backtests": _A,
     "bandings": _A,
+    "blob_edges": _A,
+    "blob_pins": _R,
     "blob_uploads": _c("job_id", "sha256"),
     "blobs": _c("ref_count"),
     "custom_metrics": _L,
