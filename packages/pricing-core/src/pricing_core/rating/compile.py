@@ -1021,9 +1021,9 @@ def _carry_glm_inputs(
             for each in ancestors
         )
         if ancestry.setdefault(key, refs) != refs:
-            raise ValueError(
-                f"RATING_VERSION_UNPINNED: {key} resolves to two different ancestor chains: a "
-                "malformed resolution (FR-239)"
+            _raise_named(
+                "RATING_VERSION_UNPINNED",
+                f"{key} resolves to two different ancestor chains: a malformed resolution (FR-239)",
             )
     for kind, items in (
         ("factor", resolved.factors),

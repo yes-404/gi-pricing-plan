@@ -157,6 +157,9 @@ _INPUT_FREE = {
     # mount point, port and value names (WK-1250 Slice 2)
     ("rating/compile.py", "_refuse_mount_port_type_mismatch"): 1,
     ("rating/compile.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)
+    # two Grouping refs (slug@version) and a fixed phrase, authored identifiers at compile time,
+    # never a quote
+    ("rating/compile.py", "_carry_glm_inputs"): 1,
     # WK-1250 Slice 2 (SL-1340), `inline.py`: each at compile and load time over pinned artifacts,
     # never a quote. The text names a mount point, a port or a step id (authored identifiers), an
     # artifact ref, or the first graph-invariant message (step ids and value names).
