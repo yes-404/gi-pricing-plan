@@ -550,6 +550,17 @@ async def hydrate_for_switch(
             f"{message.rating_version_ref} hydrated to {compiled.content_hash}, but the "
             f"Deployment records {message.bundle_hash}.",
         )
+    # `_fetch_bundle` holds the bundle under the pair the row records, so the digest it was held
+    # under is the row's: the process acknowledges only when that is the digest PREPARE names.
+    held = slot.held_for(ArtifactRef.parse(message.rating_version_ref))
+    if held is None or held[1] != message.payload_sha256:
+        raise PlatformError(
+            "BUNDLE_HASH_MISMATCH",
+            "Internal error",
+            500,
+            f"{message.rating_version_ref}: the stored bundle does not match the payload digest "
+            "the Deployment's PREPARE names.",
+        )
 
 
 async def _compiled_for(

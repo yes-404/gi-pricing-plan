@@ -66,6 +66,10 @@ CODE = "BUNDLE_HASH_MISMATCH"
 _ACTOR = Principal(kind=ActorKind.USER, id=new_uuid7(), display="actor")
 
 
+#: The payload digest `_stored` records for the clean fixture: the sha256 of its bytes.
+_CLEAN_DIGEST = hashlib.sha256((FIXTURES / "clean.bundle.json").read_bytes()).hexdigest()
+
+
 def _clean() -> Bundle:
     return Bundle.model_validate_json((FIXTURES / "clean.bundle.json").read_bytes())
 
@@ -283,11 +287,44 @@ async def test_switch_prepare_refuses_a_bundle_the_deployment_does_not_record(
         deployment_id=new_uuid7(),
         rating_version_ref=str(ref),
         bundle_hash="sha256:" + "5" * 64,
+        payload_sha256=_CLEAN_DIGEST,
     )
     with pytest.raises(PlatformError) as refused:
         await hydrate_for_switch(database, blob_store, BundleSlot(), message)
     assert (refused.value.code, refused.value.status_code) == (CODE, 500)
     assert [e.action for e in await refusal_events(database, workspace_id)] == [REFUSAL_ACTION]
+
+
+@pytest.mark.req("FR-268")
+@pytest.mark.parametrize("slot_state", ["empty", "holds_the_right_bundle"])
+async def test_switch_prepare_acknowledges_only_a_message_naming_both_hash_and_digest(
+    database: Database, blob_store: Any, workspace_id: UUID, slot_state: str
+) -> None:
+    """PREPARE compares the content hash and the payload digest. A message whose hash is the
+    version's and whose digest is not the row's is refused, whether the slot is empty or already
+    holds the version's bundle; a message naming both is acknowledged."""
+    clean = _clean()
+    ref = await _stored(database, blob_store, workspace_id, recorded=clean.content_hash)
+
+    def message(digest: str) -> SwitchMessage:
+        return SwitchMessage(
+            switch_id=str(new_uuid7()),
+            phase="prepare",
+            workspace_id=workspace_id,
+            environment="dev",
+            deployment_id=new_uuid7(),
+            rating_version_ref=str(ref),
+            bundle_hash=clean.content_hash,
+            payload_sha256=digest,
+        )
+
+    slot = BundleSlot()
+    if slot_state == "holds_the_right_bundle":
+        await hydrate_for_switch(database, blob_store, slot, message(_CLEAN_DIGEST))
+    with pytest.raises(PlatformError) as refused:
+        await hydrate_for_switch(database, blob_store, slot, message("6" * 64))
+    assert (refused.value.code, refused.value.status_code) == (CODE, 500)
+    await hydrate_for_switch(database, blob_store, slot, message(_CLEAN_DIGEST))
 
 
 # ---------------------------------------------------------------------------------------

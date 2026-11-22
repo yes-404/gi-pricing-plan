@@ -27,6 +27,7 @@ payloads, so **a hash cannot tell a re-validated bundle from an unchecked one**.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import pathlib
 from typing import Any
@@ -265,6 +266,7 @@ async def test_switch_prepare_refuses_a_stored_control_operand_bundle_and_audits
         deployment_id=new_uuid7(),
         rating_version_ref=ref,
         bundle_hash=content_hash,
+        payload_sha256=hashlib.sha256((FIXTURES / "offender.bundle.json").read_bytes()).hexdigest(),
     )
     with pytest.raises(PlatformError) as refused:
         await hydrate_for_switch(database, blob_store, BundleSlot(), message)
