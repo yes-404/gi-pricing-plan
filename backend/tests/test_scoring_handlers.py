@@ -34,8 +34,9 @@ from backend.tests.test_rating_version_compile import (
     _minimal_algorithm,
 )
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
-from app.db.models import DatasetVersionRow
+from app.db.models import DatasetVersionRow, RatingVersionRow
 from app.db.session import Database
 from app.platform import jobs
 from app.platform.blobs import BlobStore
@@ -246,6 +247,20 @@ async def test_a_resumed_run_does_not_re_score_completed_chunks_and_matches_an_u
     scratch_prefix_probe = await blob_store.list_scratch("score-batch/")
     surviving = [k for k in scratch_prefix_probe if f"/{dataset_version_id}/" in k]
     assert len(surviving) == 2, surviving
+    # The bundle a chunk was scored with is named by its content hash and its payload digest,
+    # both as the version's row records them.
+    async with database.session() as session:
+        recorded = (
+            await session.execute(
+                select(RatingVersionRow.bundle).where(
+                    RatingVersionRow.workspace_id == workspace_id,
+                    RatingVersionRow.slug == "minimal-rv",
+                )
+            )
+        ).scalar_one()
+    assert recorded is not None
+    stem = f"score-batch/{recorded['content_hash']}/{recorded['blob_sha256']}/{dataset_version_id}/"
+    assert sorted(surviving) == [f"{stem}0", f"{stem}1"], surviving
 
     # --- The resumed run: a *different* Job id, same parameters. Counting calls into
     # score_batch is (i) — the chunk-invocation count, never the output. ---

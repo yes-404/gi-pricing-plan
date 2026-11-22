@@ -112,8 +112,13 @@ _DEFAULT_CHUNK_ROWS = 100_000
 _MAX_ERROR_SAMPLES = 5
 
 
-def _scratch_key(content_hash: str, dataset_version_id: UUID, chunk_index: int) -> str:
-    return f"score-batch/{content_hash}/{dataset_version_id}/{chunk_index}"
+def _scratch_key(
+    content_hash: str, payload_sha256: str, dataset_version_id: UUID, chunk_index: int
+) -> str:
+    """The scratch key of one chunk: the bundle it was scored with is identified by its content
+    hash and its payload digest together (`03` FR-243, ADR-2178), then the dataset version and
+    the chunk."""
+    return f"score-batch/{content_hash}/{payload_sha256}/{dataset_version_id}/{chunk_index}"
 
 
 class _RefStats:
@@ -211,6 +216,11 @@ def _score_one_ref(
         )
     )
 
+    held = slot.held_for(ref)
+    if held is None:
+        raise RuntimeError(f"{ref} is not held after its fetch")
+    payload_sha256 = held[1]
+
     frame = _dataset_frame(table, ref)
     total_rows = frame.height
     n_chunks = max(1, -(-total_rows // chunk_rows)) if total_rows else 0
@@ -222,7 +232,7 @@ def _score_one_ref(
     start_fraction, end_fraction = fraction_span
     for chunk_index in range(n_chunks):
         progress.check_cancelled()
-        key = _scratch_key(bundle.content_hash, dataset_version_id, chunk_index)
+        key = _scratch_key(bundle.content_hash, payload_sha256, dataset_version_id, chunk_index)
         scratch_keys.append(key)
 
         existing = progress.run_on_loop(progress.blob_store.read_scratch(key))
@@ -265,7 +275,7 @@ def _score_one_ref(
 
     parts: list[pl.DataFrame] = []
     for chunk_index in range(n_chunks):
-        key = _scratch_key(bundle.content_hash, dataset_version_id, chunk_index)
+        key = _scratch_key(bundle.content_hash, payload_sha256, dataset_version_id, chunk_index)
         part_payload = progress.run_on_loop(progress.blob_store.read_scratch(key))
         assert part_payload is not None, f"manifest entry {key!r} vanished mid-run"
         parts.append(pl.read_parquet(io.BytesIO(part_payload)))
