@@ -696,8 +696,8 @@ def test_an_already_served_ref_survives_metadata_storage_failing(
     # from a status: the worker never learned a hash for this ref, so there was nothing it
     # could have served even if the refusal above had been reached some other way.
     slot = client.app.state.bundle_slot  # type: ignore[attr-defined]
-    assert slot.hash_for(unseen_ref) is None
-    assert slot.hash_for(ArtifactRef.model_validate(SCORED_REF)) is not None, (
+    assert slot.held_for(unseen_ref) is None
+    assert slot.held_for(ArtifactRef.model_validate(SCORED_REF)) is not None, (
         "the served ref must still be memoed — otherwise the 200 above proves nothing "
         "about the memo and the degraded read was reached by some other path"
     )

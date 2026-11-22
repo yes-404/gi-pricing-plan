@@ -453,12 +453,13 @@ async def _fetch_bundle(
     would put an un-indexed JSONB lookup inside NFR-489's budget and, worse, decide
     *which* compiled artifact a version is inside a query nobody had to defend.
 
-    **The content hash is read from that same row and checked against the slot before the
-    blob is touched at all.** RL-921 found `compile_rating_version` already writes
-    `content_hash` into `row.bundle` and this function used to discard it, paying the blob
+    **The content hash and the payload digest are read from that same row and checked against
+    the slot, as a pair (FR-243, ADR-2178), before the blob is touched at all.** RL-921 found
+    `compile_rating_version` already writes `content_hash` into `row.bundle` and this function
+    used to discard it, paying the blob
     primary-key lookup, a ~2 MB object-store read and a full `Bundle.model_validate_json`
     on every request even when this worker already holds the exact bundle that hash names.
-    **This carries zero staleness window** — unlike `slot.hash_for(ref)` (used only in
+    **This carries zero staleness window** — unlike `slot.held_for(ref)` (used only in
     `_compiled_for`'s degradation branch below), the hash checked here was re-derived from
     the authoritative row on *this* call, never served from a memo of an earlier one. A
     slot hit still calls `slot.put` to refresh the ref→hash memo `_compiled_for`'s
@@ -486,9 +487,9 @@ async def _fetch_bundle(
             )
 
         if content_hash is not None:
-            compiled = slot.get(content_hash)
+            compiled = slot.get(content_hash, blob_sha256)
             if compiled is not None:
-                slot.put(ref, compiled)
+                slot.put(ref, compiled, blob_sha256)
                 return compiled
 
         blob_row = await session.get(BlobRow, blob_sha256)
@@ -512,7 +513,7 @@ async def _fetch_bundle(
         ref=ref,
         requester=requester,
     )
-    compiled = slot.get(bundle.content_hash)
+    compiled = slot.get(bundle.content_hash, blob_sha256)
     if compiled is None:
         compiled = await hydrate(
             bundle,
@@ -522,7 +523,7 @@ async def _fetch_bundle(
             ref=ref,
             requester=requester,
         )
-    slot.put(ref, compiled)
+    slot.put(ref, compiled, blob_sha256)
     return compiled
 
 
@@ -589,8 +590,8 @@ async def _compiled_for(
     except PlatformError:
         raise
     except Exception:
-        held_hash = slot.hash_for(ref)
-        compiled = slot.get(held_hash) if held_hash is not None else None
+        held = slot.held_for(ref)
+        compiled = slot.get(*held) if held is not None else None
         if compiled is None:
             raise
         return compiled

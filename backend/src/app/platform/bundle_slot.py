@@ -13,13 +13,14 @@ call, and NFR-489 allows 50 ms p99 for a ~200-step structure with one `exact` GB
 
 **Two indices, and the second one is not an optimisation.**
 
-- `content_hash` → `CompiledBundle`, bounded by a **count** and evicted
+- (`content_hash`, `payload_sha256`) → `CompiledBundle`, bounded by a **count** and evicted
   least-recently-used. Capacity is a count rather than a byte budget because nothing in
   this repository measures a hydrated bundle's footprint and NFR-492 permits 500 MB
   including boosters, so a byte bound would be an estimate wearing a number's clothes.
-- `ArtifactRef` → `content_hash`, the resolution **this worker itself performed**. Without
-  it NFR-497's *"degrading to the last-known-good cached bundle if metadata storage is
-  unavailable"* is unreachable: the request carries a `rating_version_ref` (RL-880) and
+- `ArtifactRef` → (`content_hash`, `payload_sha256`), the resolution **this worker itself
+  performed**. Without it NFR-497's *"degrading to the last-known-good cached bundle if
+  metadata storage is unavailable"* is unreachable: the request carries a
+  `rating_version_ref` (RL-880) and
   ref → `Bundle` → hash *is* a metadata read, so with metadata down there would be no hash
   to look up. This is a memo of a resolution already performed, **not** the
   `environment → current hash` pointer RL-876 reserves for WK-674 — nothing about an
@@ -39,17 +40,17 @@ overwrite it, then audits `before`/`after`. The system already treats *"a change
 hash under an unchanged pinned ref"* as a normal, audited event — the sentence above denied
 that this ever happens.
 
-**The memo is safe today for a narrower, real reason: `hash_for(ref)` is read from exactly
+**The memo is safe today for a narrower, real reason: `held_for(ref)` is read from exactly
 one call site, inside the NFR-497 degradation branch** (`backend/src/app/api/score.py`,
 `_compiled_for`'s `except Exception:` clause) — never on the happy path. Serving a
 last-known-good bundle there is the specified behaviour even if the ref has since been
 recompiled to a different hash elsewhere, because the alternative is refusing the request
 outright while metadata storage is down. **This safety does not generalise**: a caller
-that reads `hash_for(ref)` on the happy path, without a fresh metadata read confirming the
+that reads `held_for(ref)` on the happy path, without a fresh metadata read confirming the
 hash still matches, would serve a stale bundle under a window bounded by nothing — exactly
 the shortcut RL-921 refuses. The hot-path shortcut RL-921 §2 does authorise
 (`_compiled_for`) re-reads the version row on every call and checks the *freshly read*
-hash against `get(content_hash)`, never `hash_for(ref)` — see that function's own
+hash against `get(content_hash, payload_sha256)`, never `held_for(ref)` — see that function's own
 docstring.
 
 **Corrected 2026-10-04 (RL-1379):** a compile is now refused unless the version is
@@ -93,9 +94,13 @@ from collections import OrderedDict
 from model_schema.refs import ArtifactRef
 from pricing_core.rating.runtime import CompiledBundle
 
-__all__ = ["BundleSlot"]
+__all__ = ["BundleSlot", "HeldKey"]
 
 _REFUSED_CAPACITY = 256
+
+#: What identifies a held bundle: its content hash and the payload digest its Rating Version's
+#: row records (`blob_sha256`, bare hex), together (`03` FR-243, ADR-2178).
+HeldKey = tuple[str, str]
 
 
 class BundleSlot:
@@ -137,10 +142,10 @@ class BundleSlot:
                 "'the cache is not helping' rather than as a misconfiguration."
             )
         self._capacity = capacity
-        #: hash -> bundle, most-recently-used last.
-        self._held: OrderedDict[str, CompiledBundle] = OrderedDict()
-        #: canonical ref string -> the hash this worker resolved it to. Every entry
-        #: points at a *held* bundle: `_forget` drops a hash's refs when it is evicted,
+        #: (content hash, payload digest) -> bundle, most-recently-used last.
+        self._held: OrderedDict[HeldKey, CompiledBundle] = OrderedDict()
+        #: canonical ref string -> the (hash, digest) this worker resolved it to. Every entry
+        #: points at a *held* bundle: `_forget` drops a key's refs when it is evicted,
         #: so the index cannot accumulate entries that could only ever produce a refusal.
         #:
         #: **Bounded by the refs pointing at held hashes, not by `capacity`.** Identical
@@ -151,7 +156,7 @@ class BundleSlot:
         #: fixing. Capping it separately at `capacity` was rejected: at capacity 1 that
         #: would drop the first caller's degraded read while the bundle was still held
         #: (`test_two_refs_may_memo_the_same_bundle`).
-        self._resolved: OrderedDict[str, str] = OrderedDict()
+        self._resolved: OrderedDict[str, HeldKey] = OrderedDict()
         #: Hashes this worker has already audited a refusal of (DP-1, `03` NFR-498). It exists to
         #: write ONE Audit Event per process per hash and for nothing else: a hash is not a
         #: validation (it covers the pins, not the carried Factor payloads), so no state here is
@@ -163,32 +168,36 @@ class BundleSlot:
     def capacity(self) -> int:
         return self._capacity
 
-    def get(self, content_hash: str) -> CompiledBundle | None:
-        """The bundle held for `content_hash`, or `None`. A hit is a use, so it counts
-        for the recency order."""
-        held = self._held.get(content_hash)
+    def get(self, content_hash: str, payload_sha256: str) -> CompiledBundle | None:
+        """The bundle held for the pair (`content_hash`, `payload_sha256`), or `None`. A hit is
+        a use, so it counts for the recency order."""
+        key = (content_hash, payload_sha256)
+        held = self._held.get(key)
         if held is None:
             return None
-        self._held.move_to_end(content_hash)
+        self._held.move_to_end(key)
         return held
 
-    def put(self, ref: ArtifactRef, compiled: CompiledBundle) -> None:
-        """Hold `compiled` under its own hash, and memo `ref` as resolving to it.
+    def put(self, ref: ArtifactRef, compiled: CompiledBundle, payload_sha256: str) -> None:
+        """Hold `compiled` under its own hash and `payload_sha256`, and memo `ref` as
+        resolving to that pair.
 
         Both indices are written by this one call, and that is the point: the memo exists
         only so the degraded read is reachable, and a caller that could hold a bundle
         without recording the ref it came from would leave NFR-497's path unreachable
         exactly when it is needed.
         """
-        self._held[compiled.content_hash] = compiled
-        self._held.move_to_end(compiled.content_hash)
-        self._resolved[str(ref)] = compiled.content_hash
+        key = (compiled.content_hash, payload_sha256)
+        self._held[key] = compiled
+        self._held.move_to_end(key)
+        self._resolved[str(ref)] = key
         while len(self._held) > self._capacity:
             evicted, _ = self._held.popitem(last=False)
             self._forget(evicted)
 
-    def hash_for(self, ref: ArtifactRef) -> str | None:
-        """The hash this worker resolved `ref` to, or `None` if it never did.
+    def held_for(self, ref: ArtifactRef) -> HeldKey | None:
+        """The (content hash, payload digest) this worker resolved `ref` to, or `None` if it
+        never did.
 
         `None` is the honest answer for a ref this worker has not served, and the caller
         must refuse rather than reach for whatever it happens to be holding: serving a ref
@@ -198,10 +207,12 @@ class BundleSlot:
         return self._resolved.get(str(ref))
 
     def discard(self, content_hash: str) -> None:
-        """Drop `content_hash` and every ref memoed to it. A refused bundle must not stay held
-        under a hash a degraded read could serve it by."""
-        self._held.pop(content_hash, None)
-        self._forget(content_hash)
+        """Drop every held bundle with `content_hash` and every ref memoed to one. A refused
+        bundle must not stay held under a hash a degraded read could serve it by; the refusal
+        knows the hash, and dropping each payload held under it is the safe direction."""
+        for key in [k for k in self._held if k[0] == content_hash]:
+            del self._held[key]
+            self._forget(key)
 
     def first_refusal(self, content_hash: str) -> bool:
         """Record a refusal of `content_hash`; `True` only the first time in this process."""
@@ -216,7 +227,7 @@ class BundleSlot:
         """Undo `first_refusal` when its audit write failed, so the next refusal retries it."""
         self._refused.pop(content_hash, None)
 
-    def _forget(self, content_hash: str) -> None:
-        """Drop every ref memoed to an evicted hash, so `hash_for` and `get` agree."""
-        for ref in [r for r, h in self._resolved.items() if h == content_hash]:
+    def _forget(self, key: HeldKey) -> None:
+        """Drop every ref memoed to an evicted key, so `held_for` and `get` agree."""
+        for ref in [r for r, k in self._resolved.items() if k == key]:
             del self._resolved[ref]

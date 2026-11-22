@@ -921,7 +921,7 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     compiled = SimpleNamespace(content_hash=held)
     slot = BundleSlot()
     ref = ArtifactRef(type="rating_version", slug="slot-hit", version=1)
-    slot.put(ref, compiled)  # type: ignore[arg-type]
+    slot.put(ref, compiled, "b" * 64)  # type: ignore[arg-type]  # the row's own digest
 
     async def fetch(deployment_hash: str | None) -> Any:
         return await _fetch_bundle(
@@ -939,5 +939,11 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     session.get.assert_not_called()  # no blob read on a hit
 
     row.bundle["content_hash"] = "sha256:" + "c" * 64  # the row now records a hash it does not hold
+    with pytest.raises(_BlobReadReachedError):
+        await fetch(None)
+
+    row.bundle["content_hash"] = held  # the hash is held again, under the digest it was held with
+    assert await fetch(None) is compiled
+    row.bundle["blob_sha256"] = "e" * 64  # a payload digest the slot does not hold it under
     with pytest.raises(_BlobReadReachedError):
         await fetch(None)

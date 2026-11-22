@@ -88,6 +88,10 @@ def _compiled(content_hash: str) -> CompiledBundle:
     )
 
 
+#: The payload digest every fixture below is stored under, unless a test gives its own.
+DIGEST = "d" * 64
+
+
 def _ref(version: int) -> ArtifactRef:
     return ArtifactRef.model_validate(f"rating_version:motor-slot-fixture@{version}")
 
@@ -105,11 +109,11 @@ class _Hydrations:
         self.count = 0
 
     def serve(self, ref: ArtifactRef, content_hash: str) -> CompiledBundle:
-        held = self.slot.get(content_hash)
+        held = self.slot.get(content_hash, DIGEST)
         if held is None:
             self.count += 1
             held = _compiled(content_hash)
-        self.slot.put(ref, held)
+        self.slot.put(ref, held, DIGEST)
         return held
 
 
@@ -139,11 +143,11 @@ def test_at_capacity_one_a_second_hash_evicts_the_first() -> None:
     """Bounded by a count, and at the default capacity of 1 that bound is replacement."""
     slot = BundleSlot(capacity=1)
 
-    slot.put(_ref(1), _compiled("hash-a"))
-    slot.put(_ref(2), _compiled("hash-b"))
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(_ref(2), _compiled("hash-b"), DIGEST)
 
-    assert slot.get("hash-b") is not None
-    assert slot.get("hash-a") is None
+    assert slot.get("hash-b", DIGEST) is not None
+    assert slot.get("hash-a", DIGEST) is None
 
 
 @pytest.mark.req("FR-243")
@@ -156,14 +160,14 @@ def test_eviction_is_least_recently_used_not_insertion_order() -> None:
     """
     slot = BundleSlot(capacity=2)
 
-    slot.put(_ref(1), _compiled("hash-a"))
-    slot.put(_ref(2), _compiled("hash-b"))
-    assert slot.get("hash-a") is not None  # A is now the most recently used
-    slot.put(_ref(3), _compiled("hash-c"))
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(_ref(2), _compiled("hash-b"), DIGEST)
+    assert slot.get("hash-a", DIGEST) is not None  # A is now the most recently used
+    slot.put(_ref(3), _compiled("hash-c"), DIGEST)
 
-    assert slot.get("hash-a") is not None
-    assert slot.get("hash-c") is not None
-    assert slot.get("hash-b") is None
+    assert slot.get("hash-a", DIGEST) is not None
+    assert slot.get("hash-c", DIGEST) is not None
+    assert slot.get("hash-b", DIGEST) is None
 
 
 # --------------------------------------------------------------------------------------
@@ -181,10 +185,10 @@ def test_a_served_ref_resolves_to_its_hash_without_a_metadata_read() -> None:
     degraded path needs no database at all.
     """
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-a"))
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
 
-    assert slot.hash_for(_ref(1)) == "hash-a"
-    assert slot.get("hash-a") is not None
+    assert slot.held_for(_ref(1)) == ("hash-a", DIGEST)
+    assert slot.get("hash-a", DIGEST) is not None
 
 
 @pytest.mark.req("NFR-497")
@@ -197,9 +201,9 @@ def test_an_unserved_ref_resolves_to_nothing() -> None:
     though it holds a bundle.
     """
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-a"))
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
 
-    assert slot.hash_for(_ref(2)) is None
+    assert slot.held_for(_ref(2)) is None
 
 
 @pytest.mark.req("NFR-497")
@@ -218,11 +222,11 @@ def test_evicting_a_bundle_forgets_the_refs_that_pointed_at_it() -> None:
     hold — every entry dies with its bundle — not a symmetry that does not.
     """
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-a"))
-    slot.put(_ref(2), _compiled("hash-b"))
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(_ref(2), _compiled("hash-b"), DIGEST)
 
-    assert slot.hash_for(_ref(1)) is None
-    assert slot.hash_for(_ref(2)) == "hash-b"
+    assert slot.held_for(_ref(1)) is None
+    assert slot.held_for(_ref(2)) == ("hash-b", DIGEST)
 
 
 @pytest.mark.req("NFR-497")
@@ -233,17 +237,17 @@ def test_two_refs_may_memo_the_same_bundle() -> None:
     that held only the last ref would silently drop the first caller's degraded read.
     """
     slot = BundleSlot(capacity=2)
-    slot.put(_ref(1), _compiled("hash-a"))
-    slot.put(_ref(2), _compiled("hash-a"))
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(_ref(2), _compiled("hash-a"), DIGEST)
 
-    assert slot.hash_for(_ref(1)) == "hash-a"
-    assert slot.hash_for(_ref(2)) == "hash-a"
+    assert slot.held_for(_ref(1)) == ("hash-a", DIGEST)
+    assert slot.held_for(_ref(2)) == ("hash-a", DIGEST)
 
-    slot.put(_ref(3), _compiled("hash-b"))
-    slot.put(_ref(4), _compiled("hash-c"))
+    slot.put(_ref(3), _compiled("hash-b"), DIGEST)
+    slot.put(_ref(4), _compiled("hash-c"), DIGEST)
 
-    assert slot.hash_for(_ref(1)) is None
-    assert slot.hash_for(_ref(2)) is None
+    assert slot.held_for(_ref(1)) is None
+    assert slot.held_for(_ref(2)) is None
 
 
 # --------------------------------------------------------------------------------------
@@ -348,3 +352,46 @@ def test_the_clause_four_check_fails_on_a_broken_module(statement: str) -> None:
     to the real module's source and requires the assertion to go red.
     """
     assert not _imported_roots(f"{_module_source()}\n{statement}\n") <= _PERMITTED_IMPORT_ROOTS
+
+
+# --------------------------------------------------------------------------------------
+# What identifies a held bundle: the content hash and the payload digest, together (ADR-2178).
+# --------------------------------------------------------------------------------------
+
+_DIGEST_X = "1" * 64
+_DIGEST_Y = "2" * 64
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.parametrize("first", ["x", "y"])
+def test_two_payloads_under_one_content_hash_are_two_held_bundles_in_either_order(
+    first: str,
+) -> None:
+    """Capacity 1, one content hash, two payload digests: the bundle held answers only the pair
+    it was put under, and the ref memo names that pair. Both orders."""
+    digests = {"x": _DIGEST_X, "y": _DIGEST_Y}
+    refs = {"x": _ref(1), "y": _ref(2)}
+    bundles = {"x": _compiled("hash-same"), "y": _compiled("hash-same")}
+    order = [first, "y" if first == "x" else "x"]
+    slot = BundleSlot(capacity=1)
+    for index, name in enumerate(order):
+        other = order[1 - index]
+        slot.put(refs[name], bundles[name], digests[name])
+        assert slot.get("hash-same", digests[other]) is None
+        assert slot.get("hash-same", digests[name]) is bundles[name]
+        assert slot.held_for(refs[name]) == ("hash-same", digests[name])
+        assert slot.held_for(refs[other]) is None  # the first one was evicted with its memo
+
+
+@pytest.mark.req("FR-243")
+def test_a_refused_content_hash_drops_every_payload_held_under_it() -> None:
+    slot = BundleSlot(capacity=3)
+    slot.put(_ref(1), _compiled("hash-same"), _DIGEST_X)
+    slot.put(_ref(2), _compiled("hash-same"), _DIGEST_Y)
+    slot.put(_ref(3), _compiled("hash-other"), _DIGEST_X)
+    assert slot.get("hash-same", _DIGEST_Y) is not None
+    slot.discard("hash-same")
+    assert slot.get("hash-same", _DIGEST_X) is None
+    assert slot.get("hash-same", _DIGEST_Y) is None
+    assert slot.held_for(_ref(2)) is None
+    assert slot.get("hash-other", _DIGEST_X) is not None

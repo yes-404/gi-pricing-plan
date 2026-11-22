@@ -38,6 +38,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "stored_bundles"
 SRC = Path(__file__).resolve().parents[1] / "src"
 CODE = "CONTROL_FACTOR_IN_RATEABLE_PATH"
 REF = ArtifactRef(type="rating_version", slug="rv-offender", version=1)
+DIGEST = "d" * 64
 
 
 def _bundle(name: str) -> Bundle:
@@ -168,12 +169,12 @@ async def test_a_held_refused_bundle_is_evicted_and_not_served_when_the_store_is
     slot, database = BundleSlot(), _FakeDatabase()
     offender = _bundle("offender.bundle.json")
     held = load_bundle(_bundle("clean.bundle.json"))  # same hash: a pre-guard hold, planted
-    slot.put(REF, held)
-    assert slot.hash_for(REF) == offender.content_hash
+    slot.put(REF, held, DIGEST)
+    assert slot.held_for(REF) == (offender.content_hash, DIGEST)
 
     await _refused(slot, database)  # the refusal evicts the hash and its ref memo
-    assert slot.get(offender.content_hash) is None
-    assert slot.hash_for(REF) is None
+    assert slot.get(offender.content_hash, DIGEST) is None
+    assert slot.held_for(REF) is None
 
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
@@ -236,9 +237,9 @@ def test_the_census_sees_a_planted_second_caller(tmp_path: Path) -> None:
     copy = tmp_path / "src"
     shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
     (copy / "app" / "planted.py").write_text(
-        "def sneaky(bundle, slot, ref):\n"
+        "def sneaky(bundle, slot, ref, digest):\n"
         "    compiled = load_bundle(bundle)\n"
-        "    slot.put(ref, compiled)\n"
+        "    slot.put(ref, compiled, digest)\n"
     )
     assert ("app/planted.py", "sneaky") in _callers(copy, "load_bundle", None)
     assert ("app/planted.py", "sneaky") in _callers(copy, "put", "slot")
