@@ -1515,6 +1515,33 @@ async def blob_store() -> AsyncIterator[BlobStore]:
     yield store
 
 
+@pytest_asyncio.fixture
+async def no_leftover_unnamed_blobs(database: Database) -> None:
+    """Remove the blobs an earlier test left that the collector's first statement would refuse.
+
+    The database is shared by every test of a run (see `_empty_the_database_after_the_session`),
+    and a collector test backdates its blobs. The function refuses to run while a blob older than
+    its cutoff has a count above zero and no place names it, so one such blob left by one test
+    would end every later collector run. This deletes exactly that set, on the owner's engine
+    (`seed_as_owner`; the login role holds no `DELETE` on `blobs`), before the test starts, so a
+    test sees only the blobs it made. A blob any place names is never touched.
+    """
+    from app.platform.blobs import BLOB_OWNERS
+
+    rows = " UNION ALL ".join(f"({owner.digests})" for owner in BLOB_OWNERS)
+
+    async def _sweep(session: AsyncSession) -> None:
+        await session.execute(
+            text(
+                "DELETE FROM blobs AS b WHERE b.ref_count > 0 "
+                "AND b.created_at < now() - interval '1 day' "
+                f"AND NOT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = b.sha256)"
+            )
+        )
+
+    await seed_as_owner(_sweep)
+
+
 #: The only (table, trigger) pairs a test may disable (ADR-2157): the two guards whose
 #: refusals the controls prove are their own, and the one an out-of-application edit needs.
 #: `DISABLE TRIGGER` on these two guards is written here and nowhere else in `backend/tests`
@@ -1582,7 +1609,8 @@ async def seed_as_owner[T](seed: Callable[[AsyncSession], Awaitable[T]]) -> T:
     each an `UPDATE` of `blobs.created_at` to age a blob, and the `_pin` step of
     `test_blob_edges.py`, an `INSERT` into `blob_pins`, which only the owner writes. Each is
     committed before this function returns, so the next statement of the login-role connection
-    sees it.
+    sees it. The fixture `no_leftover_unnamed_blobs` is one more use: a `DELETE` of the aged,
+    counted blobs that no place names, before a collector test starts.
 
     **Teardown.** Nothing deletes these rows per test. Isolation is the test's own fresh
     `workspace_id` (the only isolation an append-only table permits), and the session-scoped

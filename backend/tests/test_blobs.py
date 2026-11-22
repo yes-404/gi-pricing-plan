@@ -192,6 +192,7 @@ async def test_retaining_a_missing_blob_is_a_typed_error(database: Database) -> 
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_defaults_to_dry_run_and_deletes_nothing(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
@@ -214,6 +215,7 @@ async def test_gc_defaults_to_dry_run_and_deletes_nothing(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_spares_a_referenced_blob(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
@@ -232,6 +234,7 @@ async def test_gc_spares_a_referenced_blob(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_spares_a_young_unreferenced_blob(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
@@ -250,6 +253,7 @@ async def test_gc_spares_a_young_unreferenced_blob(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_deletes_an_old_unreferenced_blob_and_audits_it(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:

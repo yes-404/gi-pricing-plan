@@ -4,8 +4,11 @@ WK-1251 slice 3b-1 (FR-420; #1504; #1550 option (c), the maintainer's amendment 
 The application role holds no `DELETE` on `blobs` (OQ-1943) and gets none here. It gets `EXECUTE`
 on `blob_gc_delete_unreferenced(p_cutoff)`, a `SECURITY DEFINER` function owned by the migrating
 role (the owner of `blobs` and of every `BLOB_OWNERS` table). The re-checks are inside it, where no
-caller can skip them. **Three statements in one body**, in this order:
+caller can skip them. **Four statements in one body**, in this order:
 
+0. look for a blob created before the cutoff that has a count above zero and that no owner place,
+   edge or pin names; if one exists the function raises `BLOB_GC_UNNAMED_BLOB` and nothing is
+   deleted (the count only selects rows here; a place's name decides);
 1. lock the rows with `ref_count = 0` created before the cutoff, `SELECT … FOR UPDATE` (a concurrent
    `retain` is waited for and the count re-read);
 2. a new `DELETE` of those rows that no owner place names, whose snapshot is taken after the locks;
@@ -96,7 +99,12 @@ _OWNERS: tuple[str, ...] = (
 
 _OWNER_ROWS = " UNION ALL ".join(f"({owner})" for owner in _OWNERS)
 
-#: The three statements, exactly `app.platform.blobs.GC_FUNCTION_STATEMENTS` at this revision.
+#: The four statements, exactly `app.platform.blobs.GC_FUNCTION_STATEMENTS` at this revision.
+_UNNAMED = (
+    "SELECT EXISTS (SELECT 1 FROM blobs WHERE blobs.ref_count > 0 AND blobs.created_at < p_cutoff "
+    f"AND NOT EXISTS (SELECT 1 FROM ({_OWNER_ROWS}) AS owned WHERE owned.sha256 = blobs.sha256)) "
+    "INTO v_unnamed"
+)
 _LOCK = (
     "SELECT coalesce(array_agg(l.sha256), ARRAY[]::text[]) INTO v_locked FROM "
     "(SELECT blobs.sha256::text AS sha256 FROM blobs "
@@ -123,10 +131,16 @@ DECLARE
   v_deleted text[];
   v_bytes bigint[];
   v_appeared boolean;
+  v_unnamed boolean;
 BEGIN
   IF p_cutoff IS NULL OR p_cutoff > now() - interval '1 day' THEN
     RAISE EXCEPTION 'BLOB_GC_CUTOFF_TOO_RECENT: cutoff % is inside the 1-day floor', p_cutoff
       USING ERRCODE = 'check_violation';
+  END IF;
+  {_UNNAMED};
+  IF v_unnamed THEN
+    RAISE EXCEPTION 'BLOB_GC_UNNAMED_BLOB: a blob with a count above zero is named by no place'
+      USING ERRCODE = 'raise_exception';
   END IF;
   {_LOCK};
   {_DELETE};

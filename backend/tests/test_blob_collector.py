@@ -30,6 +30,8 @@ from app.platform import audit, blobs, traces
 from app.platform.blobs import BlobStore, blob_key
 from model_schema import BlobRef, JobSource, Principal, Trace, TraceStep, new_uuid7
 
+pytestmark = pytest.mark.usefixtures("no_leftover_unnamed_blobs")
+
 
 def _unique(label: bytes) -> bytes:
     return label + b" " + str(new_uuid7()).encode()

@@ -27,6 +27,17 @@ _SIGNATURE = "public.blob_gc_delete_unreferenced(timestamptz)"
 _CALL = text("SELECT deleted_sha256, deleted_bytes FROM blob_gc_delete_unreferenced(:cutoff)")
 
 
+async def _age(digest: str, days: int) -> None:
+    async def _backdate(session: AsyncSession) -> None:
+        await session.execute(
+            update(BlobRow)
+            .where(BlobRow.sha256 == digest)
+            .values(created_at=datetime.now(UTC) - timedelta(days=days))
+        )
+
+    await seed_as_owner(_backdate)
+
+
 async def _aged_unreferenced_blob(
     database: Database, blob_store: BlobStore, *, days: int = 60
 ) -> str:
@@ -34,19 +45,86 @@ async def _aged_unreferenced_blob(
         ref = await blob_store.put(session, f"gc-function {new_uuid7()}".encode(), "text/plain")
     async with database.unit_of_work() as session:
         assert await blobs.release(session, ref.sha256) == 0
-
-    async def _backdate(session: AsyncSession) -> None:
-        await session.execute(
-            update(BlobRow)
-            .where(BlobRow.sha256 == ref.sha256)
-            .values(created_at=datetime.now(UTC) - timedelta(days=days))
-        )
-
-    await seed_as_owner(_backdate)
+    await _age(ref.sha256, days)
     return ref.sha256
 
 
+async def _counted_blob(database: Database, blob_store: BlobStore, *, days: int) -> str:
+    """A blob holding the reference its `put` took (count 1), `days` old, that no place names."""
+    async with database.unit_of_work() as session:
+        ref = await blob_store.put(session, f"gc-counted {new_uuid7()}".encode(), "text/plain")
+    await _age(ref.sha256, days)
+    return ref.sha256
+
+
+async def _collect(
+    database: Database, blob_store: BlobStore, workspace_id, principal: Principal
+) -> blobs.GarbageCollectionReport:
+    return await blob_store.collect_garbage(
+        database, actor=principal, workspace_id=workspace_id, dry_run=False, grace_days=30
+    )
+
+
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
+async def test_a_counted_blob_that_no_place_names_refuses_the_run_and_deletes_nothing(
+    database: Database, blob_store: BlobStore, workspace_id, principal: Principal
+) -> None:
+    """The function's first statement: an aged blob with a count above zero that no owner place,
+    edge or pin names ends the run with `BLOB_GC_UNNAMED_BLOB`, and an unreferenced blob that
+    the same run would have deleted is still there."""
+    unnamed = await _counted_blob(database, blob_store, days=60)
+    deletable = await _aged_unreferenced_blob(database, blob_store)
+    with pytest.raises(PlatformError) as raised:
+        await _collect(database, blob_store, workspace_id, principal)
+    assert raised.value.code == "BLOB_GC_UNNAMED_BLOB"
+    async with database.session() as session:
+        assert await session.get(BlobRow, unnamed) is not None
+        assert await session.get(BlobRow, deletable) is not None
+
+
+@pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
+async def test_a_counted_blob_a_place_names_does_not_refuse_the_run(
+    database: Database, blob_store: BlobStore, workspace_id, principal: Principal
+) -> None:
+    """The positive control: a counted blob that a trace row names is no refusal, and the run
+    deletes the unreferenced blob beside it."""
+    named = await _counted_blob(database, blob_store, days=60)
+    async with database.unit_of_work() as session:
+        session.add(
+            ScoringTraceRow(
+                workspace_id=workspace_id,
+                quote_id=f"quote-{new_uuid7()}",
+                rating_version_ref="rating_version:motor-gb@3",
+                bundle_hash="sha256:" + "0" * 64,
+                sample_reason="rate",
+                blob_sha256=named,
+                status="complete",
+            )
+        )
+    deletable = await _aged_unreferenced_blob(database, blob_store)
+    report = await _collect(database, blob_store, workspace_id, principal)
+    assert deletable in report.deleted
+    async with database.session() as session:
+        assert await session.get(BlobRow, named) is not None
+
+
+@pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
+async def test_a_counted_blob_younger_than_the_cutoff_is_outside_the_check(
+    database: Database, blob_store: BlobStore, workspace_id, principal: Principal
+) -> None:
+    """A blob between its `put` and the row that names it is younger than the cutoff, so it is
+    not a refusal."""
+    young = await _counted_blob(database, blob_store, days=0)
+    await _collect(database, blob_store, workspace_id, principal)
+    async with database.session() as session:
+        assert await session.get(BlobRow, young) is not None
+
+
+@pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_a_cutoff_inside_the_one_day_floor_is_refused_and_deletes_nothing(
     database: Database, blob_store: BlobStore
 ) -> None:
@@ -163,6 +241,7 @@ _DELAY_TRIGGER = (
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_an_owner_row_committed_while_the_delete_runs_rolls_the_run_back(
     database: Database,
     owner_database: Database,

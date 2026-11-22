@@ -324,6 +324,7 @@ async def test_deleting_a_trace_outside_the_retention_floor_is_permitted(
 
 
 @pytest.mark.req("NFR-500")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_a_referenced_trace_blob_survives_garbage_collection(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:

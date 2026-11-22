@@ -1318,12 +1318,13 @@ _GC_LOCK_TIMEOUT_MS: Final = GC_LOCK_TIMEOUT_S * 1000
 
 def render_gc_function_statements(
     owners: tuple[BlobOwner, ...] | None = None,
-) -> tuple[str, str, str]:
-    """The three statements of `blob_gc_delete_unreferenced`, as SQL text.
+) -> tuple[str, str, str, str]:
+    """The four statements of `blob_gc_delete_unreferenced`, as SQL text.
 
-    `(lock, delete, recheck)`. This is the specification of the function body: the migration
-    freezes the same text as a literal, a drift test holds the function's `prosrc` equal to it, and
-    a later change to `BLOB_OWNERS` without a migration that replaces the function fails that test.
+    `(unnamed, lock, delete, recheck)`. This is the specification of the function body: the
+    migration freezes the same text as a literal, a drift test holds the function's `prosrc` equal
+    to it, and a later change to `BLOB_OWNERS` without a migration that replaces the function
+    fails that test.
     `NOT EXISTS`, not `NOT IN`: a NULL digest from an owner place (an unpromoted upload, a model
     with no covariance blob) would make `NOT IN` match nothing, and collection would halt silently.
     """
@@ -1345,7 +1346,7 @@ def render_gc_function_statements(
         f"SELECT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = ANY(v_deleted)) "
         "INTO v_appeared"
     )
-    return lock, delete, recheck
+    return unnamed, lock, delete, recheck
 
 
 GC_FUNCTION_STATEMENTS: Final = render_gc_function_statements()
@@ -1359,7 +1360,7 @@ async def _delete_unreferenced(session: AsyncSession, cutoff: datetime) -> list[
 
     The decision lives in `blob_gc_delete_unreferenced` (#1550 (c)), owned by the owner role, so
     the application role needs no `DELETE` on `blobs` and no caller can skip a check. In one
-    transaction it runs three statements (`render_gc_function_statements`):
+    transaction it runs four statements (`render_gc_function_statements`):
 
     1. `SELECT … FOR UPDATE` the rows with count 0 created before `cutoff`. It waits for any
        transaction that holds one of those rows (a `retain` in flight) and, after the wait,
@@ -1490,4 +1491,22 @@ async def require_evidence_readable(
             422,
             f"evidence_blob {sha256} is absent or not readable by this workspace; "
             "upload it, or cite a blob this workspace owns.",
+        )
+    unnamed = (
+        "SELECT EXISTS (SELECT 1 FROM blobs WHERE blobs.ref_count > 0 "
+        "AND blobs.created_at < p_cutoff "
+        f"AND NOT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = blobs.sha256)) "
+        "INTO v_unnamed"
+    )
+    0. A look for a blob created before `cutoff` with a count above zero that no owner place, edge
+       or pin names. If one exists the function raises and nothing is deleted
+       (`BLOB_GC_UNNAMED_BLOB`). The count is advisory to the collector: the application role can
+       write it, so it selects the rows below and a place's name decides.
+    if "BLOB_GC_UNNAMED_BLOB" in message:
+        return PlatformError(
+            "BLOB_GC_UNNAMED_BLOB",
+            "A blob with a count above zero is named by no place",
+            500,
+            "A blob created before the cutoff holds a count above zero and no owner place, edge "
+            "or pin names it; the run was rolled back and nothing was deleted.",
         )

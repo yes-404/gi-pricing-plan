@@ -65,6 +65,7 @@ async def _exists(database: Database, digest: str) -> bool:
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_a_blob_a_visible_owner_names_survives_whatever_its_count_holds(
     database: Database, blob_store: BlobStore, workspace_id
 ) -> None:
@@ -86,6 +87,7 @@ async def test_a_blob_a_visible_owner_names_survives_whatever_its_count_holds(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_a_blob_an_edge_names_survives_whatever_its_count_holds(
     database: Database, blob_store: BlobStore
 ) -> None:
@@ -100,6 +102,7 @@ async def test_a_blob_an_edge_names_survives_whatever_its_count_holds(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_a_blob_a_pin_names_survives_whatever_its_count_holds(
     database: Database, blob_store: BlobStore
 ) -> None:
@@ -116,6 +119,7 @@ async def test_a_blob_a_pin_names_survives_whatever_its_count_holds(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_an_edge_goes_with_its_parent_and_the_child_is_then_collectable(
     database: Database, blob_store: BlobStore
 ) -> None:
@@ -140,6 +144,7 @@ async def test_an_edge_goes_with_its_parent_and_the_child_is_then_collectable(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_the_application_role_can_add_an_edge_and_cannot_change_or_remove_one(
     database: Database,
 ) -> None:
@@ -165,6 +170,7 @@ async def test_the_application_role_can_add_an_edge_and_cannot_change_or_remove_
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_an_edge_is_written_in_the_parents_transaction_and_rolls_back_with_it(
     database: Database, blob_store: BlobStore
 ) -> None:
@@ -195,6 +201,7 @@ async def test_an_edge_is_written_in_the_parents_transaction_and_rolls_back_with
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_an_edge_cannot_exist_without_its_parent_row(database: Database) -> None:
     async def _record() -> None:
         async with database.unit_of_work() as session:
@@ -205,6 +212,7 @@ async def test_an_edge_cannot_exist_without_its_parent_row(database: Database) -
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_recording_the_same_edge_twice_is_idempotent(
     database: Database, blob_store: BlobStore
 ) -> None:

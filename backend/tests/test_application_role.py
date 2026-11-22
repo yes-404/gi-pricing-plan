@@ -565,6 +565,7 @@ _GC_CALL = text(f"SELECT deleted_sha256 FROM {_GC_FUNCTION}(:cutoff)")
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_the_login_role_deletes_through_the_gc_function_and_never_directly(
     database: Database, blob_store: BlobStore
 ) -> None:
