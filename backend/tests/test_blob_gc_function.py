@@ -230,15 +230,17 @@ async def test_an_owner_row_committed_while_the_delete_runs_rolls_the_run_back(
 _PLANTED_BODY = "BEGIN RETURN QUERY SELECT 'x'::text, 1::bigint WHERE false; END"
 
 
-async def _definer_refusal(owner_database: Database, plant: str) -> str:
-    """Apply `plant` as the owner in a transaction that is always rolled back, run the startup
-    check on that connection, and return the refusal's message ('' when it did not refuse)."""
+async def _definer_refusal(owner_database: Database, *plant: str) -> str:
+    """Apply each statement of `plant` as the owner, one execute each (asyncpg takes one statement
+    per prepared call), in a transaction that is always rolled back, run the startup check on that
+    connection, and return the refusal's message ('' when it did not refuse)."""
     from app.db.immutability import LeastPrivilegeError, assert_definer_functions_pinned
 
     async with owner_database.engine.connect() as connection:
         transaction = await connection.begin()
         try:
-            await connection.execute(text(plant))
+            for statement in plant:
+                await connection.execute(text(statement))
             try:
                 await assert_definer_functions_pinned(connection)
             except LeastPrivilegeError as exc:
@@ -330,7 +332,7 @@ async def test_the_startup_check_refuses_a_definer_function_in_any_other_schema(
 ) -> None:
     message = await _definer_refusal(
         owner_database,
-        "CREATE SCHEMA zz_other_schema; "
+        "CREATE SCHEMA zz_other_schema",
         "CREATE FUNCTION zz_other_schema.zz_definer() RETURNS integer LANGUAGE sql "
         "SECURITY DEFINER AS $f$ SELECT 1 $f$",
     )
