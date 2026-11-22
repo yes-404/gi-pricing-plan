@@ -199,12 +199,12 @@ Terms from `00-overview.md` §2.2 are used unchanged. Additional terms owned her
 > (`GROUPING_VALUE_AT_ANCESTOR_LEVEL`). The text names
 > the Factor and Grouping refs and never the value (NFR-499); a value the Grouping maps is
 > untouched, a value no ancestor knows keeps the declared behaviour, and `error` is unchanged.
-> The ancestors are read from the Groupings the caller supplies. What must hold: every path that
+> On stored data the ancestors are the chain `load_groupings` supplies; in a Bundle they are read only from the Bundle's record of them (`03` FR-239), never from which Groupings it carries. What must hold: every path that
 > resolves a Grouping Factor on stored data is given the Grouping's chain as far as the workspace
 > holds it. `load_groupings` (`backend/src/app/platform/transformations.py`) owns that, and a path
 > that reads a stored Grouping for resolution any other way is a defect against this clause. A
 > Rating Version compiled
-> after this clause carries them in its Bundle. A Bundle stored before carries none and keeps its
+> after this clause records them in its Bundle. A Bundle stored before has no record and keeps its
 > behaviour (`03` FR-239). Following the chain to resolve a value is **not built**. The `error`
 > message counts the unmapped levels and no longer lists them.
 >

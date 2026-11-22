@@ -46,7 +46,7 @@ Refuse, and change no price that is right today.
    ancestors travel with the Groupings. What must hold: every path that resolves a Grouping Factor
    on stored data is given the chain as far as the workspace holds it; `load_groupings` owns
    that, and a path that reads a stored Grouping for resolution any other way is a defect against
-   this decision. A Rating Version compiled from now on carries them in its Bundle. `error` behaviour is unchanged,
+   this decision. A Rating Version compiled from now on records them in its Bundle, and scoring reads that record and nothing else. `error` behaviour is unchanged,
    and its message now counts the levels it did not map rather than listing them (NFR-499).
    *(Amended 2026-11-18, the maintainer's ruling.)* The predict route
    (`POST /models/{id}/predict`) answers this refusal 409, as it answers every refusal of a row
@@ -60,9 +60,13 @@ Refuse, and change no price that is right today.
 ## Consequences
 
 - The scoring arithmetic of a level a Grouping maps does not change.
-- A Rating Version's Bundle refuses such a value when it carries the ancestors, which is every
-  Bundle compiled after this change. **A draft recompiled after it keeps its content hash**
-  (the hash covers the graph and the pinned refs, not the carried Groupings) **and can refuse
-  a quote it priced** (FR-239). A Bundle stored before it carries no ancestors, cannot read the
-  chain without a database (NFR-491), and keeps pricing as it did until its version is
-  reissued. A way to list such versions follows in a later change; none exists yet.
+- A Rating Version's Bundle refuses such a value when it records the Grouping's ancestors, which
+  is every Bundle compiled after this change with a chained Grouping on a GLM. The refusal reads
+  that record (`grouping_ancestry`) and nothing else. **A draft recompiled after it keeps its
+  content hash** (the hash covers the graph and the pinned refs, not the record or the carried
+  Groupings; the payload digest covers the record) **and can refuse a quote it priced** (FR-239).
+  A Bundle stored before it has no record and prices exactly as it did, whatever Groupings it
+  carries, until its version is reissued. The stored version was approved with the behaviour it
+  has; its hash, its digest and the load check all pass as before, so no check would record that
+  its quotes had changed, which is what the load-time check of #1929 exists to prevent. A way to
+  list such versions follows in a later change; none exists yet.

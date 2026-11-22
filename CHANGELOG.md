@@ -16,7 +16,7 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   parent to exist and the levels to chain (`GROUPING_PARENT_NOT_FOUND`,
   `GROUPING_CHAIN_LEVELS_MISMATCH`, 422). The `error` message counts
   the levels it did not map and no longer lists them. A Rating Version compiled after this
-  release carries its Groupings' chain; a draft recompiled after it keeps its hash and can
+  release records its Groupings' chain; a draft recompiled after it keeps its hash and can
   refuse a quote it priced (FR-239, ADR-2161). A Bundle stored before it keeps pricing as it
   did until its version is reissued. A way to list those that do not follows in a later change.
 - **A GLM now refuses a level of a categorical Factor that its fit never saw, unless the Factor
