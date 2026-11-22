@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 import polars as pl
@@ -36,7 +36,7 @@ from model_schema import (
 from model_schema.modelling import LossTreatment
 from model_schema.perils import LargeLossTreatment, PerilComponent, PerilMethod
 from model_schema.rating import RatingVersion
-from model_schema.refs import ArtifactRef
+from model_schema.refs import ArtifactRef, BlobRef
 from pricing_core.modelling import fit_glm
 from pricing_core.rating.compile import (
     Bundle,
@@ -62,7 +62,8 @@ HASH_CAPPED_STRUCTURE = "sha256:fcf53adab344dca221458f365b87098cf16e2450de756db9
 
 
 def _models() -> dict[str, dict[str, Any]]:
-    return json.loads((FIXTURES / "models.json").read_text())
+    models: dict[str, dict[str, Any]] = json.loads((FIXTURES / "models.json").read_text())
+    return models
 
 
 class Resolver:
@@ -171,7 +172,7 @@ def version(models: list[str]) -> RatingVersion:
 
 def large_loss(kind: str, cap: int | None = None, loading: str | None = None) -> LargeLossTreatment:
     if kind == "none":
-        return LargeLossTreatment(kind="none")
+        return LargeLossTreatment.model_validate({"kind": "none"})
     return LargeLossTreatment.model_validate(
         {"kind": kind, "cap_minor": cap, "restoration_loading": loading, "evidence_blob": EVID}
     )
@@ -268,7 +269,11 @@ def _book() -> pl.DataFrame:
 
 
 def _fit(
-    slug: str, response: str, family: str, offset: OffsetSpec, lt: LossTreatment | None
+    slug: str,
+    response: str,
+    family: Literal["poisson", "gamma"],
+    offset: OffsetSpec,
+    lt: LossTreatment | None,
 ) -> float:
     banding = Banding(
         id=uuid4(),
@@ -312,13 +317,15 @@ def predict_glm_row(world: GlmWorld) -> float:
 @pytest.mark.req("FR-127")
 def test_the_fit_gives_the_three_age_25_predictions() -> None:
     capped = LossTreatment(
-        kind="capped", cap_minor=10000, restoration_loading=1.15, evidence_blob=EVID
+        kind="capped",
+        cap_minor=10000,
+        restoration_loading=1.15,
+        evidence_blob=BlobRef.model_validate(EVID),
     )
-    gamma = "gamma"
-    assert _fit("sev-capped", "severity_minor", gamma, OffsetSpec(), capped) == pytest.approx(
+    assert _fit("sev-capped", "severity_minor", "gamma", OffsetSpec(), capped) == pytest.approx(
         2519.375, abs=1e-9
     )
-    assert _fit("sev-uncapped", "severity_minor", gamma, OffsetSpec(), None) == pytest.approx(
+    assert _fit("sev-uncapped", "severity_minor", "gamma", OffsetSpec(), None) == pytest.approx(
         2992.375, abs=1e-9
     )
     freq = _fit(
