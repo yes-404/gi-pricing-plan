@@ -8,7 +8,8 @@ caller can skip them. **Four statements in one body**, in this order:
 
 0. look for the blobs created before the cutoff that have a count above zero and that no owner
    place, edge or pin names: these are held. The function never collects one and returns its
-   digest (a row whose `deleted_bytes` is NULL) instead of raising, so the rest of the run is
+   digest instead of raising (a row whose byte count is null is a held blob; the byte count is never
+   null for a deleted one, since `blobs.bytes` is NOT NULL; `split_gc_rows` reads it), so the rest of the run is
    not rolled back; the caller ends the run with `BLOB_GC_UNNAMED_BLOB` (the count only selects
    rows below; a place's name decides);
 1. lock the rows with `ref_count = 0` created before the cutoff, `SELECT … FOR UPDATE` (a concurrent

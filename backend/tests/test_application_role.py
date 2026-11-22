@@ -59,7 +59,7 @@ from app.db.immutability import (
 from app.db.models import BlobRow
 from app.db.session import Database
 from app.main import create_app
-from app.platform.blobs import BlobStore, release
+from app.platform.blobs import BlobStore, release, split_gc_rows
 from model_schema import new_uuid7
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -561,7 +561,7 @@ async def test_the_pinned_guard_function_hashes_match_the_head(database: Databas
 # ----------------------------------------------- #1550 (c), slice 3b: the blob GC definer function
 
 _GC_FUNCTION = "blob_gc_delete_unreferenced"
-_GC_CALL = text(f"SELECT deleted_sha256 FROM {_GC_FUNCTION}(:cutoff)")
+_GC_CALL = text(f"SELECT deleted_sha256, deleted_bytes FROM {_GC_FUNCTION}(:cutoff)")
 
 
 @pytest.mark.req("FR-420")
@@ -591,10 +591,11 @@ async def test_the_login_role_deletes_through_the_gc_function_and_never_directly
             await session.execute(text("DELETE FROM blobs WHERE sha256 = :d"), {"d": ref.sha256})
 
     async with database.unit_of_work() as session:
-        deleted = (
+        rows = (
             await session.execute(_GC_CALL, {"cutoff": datetime.now(UTC) - timedelta(days=2)})
-        ).scalars().all()
-    assert ref.sha256 in deleted
+        ).all()
+    deleted, _held = split_gc_rows(rows)
+    assert ref.sha256 in [sha for sha, _ in deleted]
     async with database.session() as session:
         assert await session.get(BlobRow, ref.sha256) is None
 

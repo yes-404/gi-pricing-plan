@@ -20,7 +20,7 @@ from app.db.models import BlobRow, ScoringTraceRow
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import blobs
-from app.platform.blobs import BLOB_OWNERS, BlobOwner, BlobStore
+from app.platform.blobs import BLOB_OWNERS, BlobOwner, BlobStore, blob_key, split_gc_rows
 from model_schema import Principal, new_uuid7
 
 _SIGNATURE = "public.blob_gc_delete_unreferenced(timestamptz)"
@@ -57,6 +57,10 @@ async def _counted_blob(database: Database, blob_store: BlobStore, *, days: int)
     return ref.sha256
 
 
+async def _object_exists(blob_store: BlobStore, digest: str) -> bool:
+    return await asyncio.to_thread(blob_store._object_exists, blob_key(digest))
+
+
 async def _collect(
     database: Database, blob_store: BlobStore, workspace_id, principal: Principal
 ) -> blobs.GarbageCollectionReport:
@@ -84,6 +88,19 @@ async def test_a_counted_blob_that_no_place_names_is_held_and_the_rest_of_the_ru
         assert await session.get(BlobRow, held) is not None
     assert held in raised.value.detail
     assert deletable not in raised.value.detail
+    # The object, not only the row: the held blob's object is still in the blob store after the
+    # run, and the collected blob's object is gone.
+    assert await _object_exists(blob_store, held)
+    assert not await _object_exists(blob_store, deletable)
+
+
+@pytest.mark.req("FR-420")
+def test_split_gc_rows_reads_a_null_byte_count_as_held() -> None:
+    """A row whose byte count is null is a held blob; a row with a byte count is a deleted one."""
+    deleted, held = split_gc_rows([("a" * 64, 7), ("b" * 64, None), ("c" * 64, 0)])
+    assert deleted == [("a" * 64, 7), ("c" * 64, 0)]
+    assert held == ["b" * 64]
+    assert split_gc_rows([]) == ([], [])
 
 
 @pytest.mark.req("FR-420")

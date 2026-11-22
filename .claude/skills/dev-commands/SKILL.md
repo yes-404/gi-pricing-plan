@@ -1105,9 +1105,10 @@ docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blob
 The next run finds the row at count 0 and, if no place names it by then, collects it; a place that names it keeps it,
 whatever the count holds. The compose stack's owner role and database are `gipricing`; against another database use its
 owner role and name. The command lowers one count and touches no other column.
+The command is an operator's act outside the audit trail: it writes no audit event. An audited release is a later Work.
 
 Verified: 2026-11-22 against the head of `work/1504-slice3b1-r2` (commit named in the pull request): the command's text is
-the one `win-1901d.sh` runs on a throwaway database copy, where the held digest is returned by the function with a null
+the one `win-1901e.sh` runs on a throwaway database copy, where the held digest is returned by the function with a null
 `deleted_bytes`, and returned as deleted by the run after the command. The window's output is added when it has run.
 
 ## A demo STOP is a branch in the command, never a line you read afterwards

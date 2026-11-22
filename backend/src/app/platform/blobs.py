@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, cast
@@ -1555,6 +1555,20 @@ GC_FUNCTION_STATEMENTS: Final = render_gc_function_statements()
 _GC_CALL = text("SELECT deleted_sha256, deleted_bytes FROM blob_gc_delete_unreferenced(:cutoff)")
 
 
+def split_gc_rows(
+    rows: Sequence[Sequence[Any]],
+) -> tuple[list[tuple[str, int]], list[str]]:
+    """Split the rows `blob_gc_delete_unreferenced` returned into `([(sha256, bytes) deleted],
+    [sha256 held])`. The one place that reads the function's two columns: every reader of its
+    result goes through this function.
+
+    A row whose byte count is null is a held blob; the byte count is never null for a deleted
+    one, since `blobs.bytes` is NOT NULL (the migration `df69eba49586` and `BlobRow.bytes_`).
+    """
+    deleted = [(row[0], int(row[1])) for row in rows if row[1] is not None]
+    return deleted, [row[0] for row in rows if row[1] is None]
+
+
 async def _delete_unreferenced(
     session: AsyncSession, cutoff: datetime
 ) -> tuple[list[tuple[str, int]], list[str]]:
@@ -1569,9 +1583,9 @@ async def _delete_unreferenced(
        edge or pin names: these are held. The function never collects one (the statements below
        select rows with a count of 0) and returns their digests instead of raising, because a
        raise would roll back the rest of the run; the caller ends the run with
-       `BLOB_GC_UNNAMED_BLOB`. A held row comes back with `deleted_bytes` NULL. The count is
-       advisory to the collector: the application role can write it, so it selects the rows
-       below and a place's name decides.
+       `BLOB_GC_UNNAMED_BLOB`. A row whose byte count is null is a held blob (`split_gc_rows`).
+       The count is advisory to the collector: the application role can write it, so it selects
+       the rows below and a place's name decides.
     1. `SELECT … FOR UPDATE` the rows with count 0 created before `cutoff`. It waits for any
        transaction that holds one of those rows (a `retain` in flight) and, after the wait,
        re-evaluates the row's own `ref_count`: a row that was retained is not returned.
@@ -1597,9 +1611,7 @@ async def _delete_unreferenced(
     than one day) is refused as `BLOB_GC_CUTOFF_TOO_RECENT`.
     """
     result = await session.execute(_GC_CALL, {"cutoff": cutoff})
-    rows = result.all()
-    deleted = [(row[0], int(row[1])) for row in rows if row[1] is not None]
-    return deleted, [row[0] for row in rows if row[1] is None]
+    return split_gc_rows(result.all())
 
 
 def _unnamed_blob_error(held: tuple[str, ...]) -> PlatformError:

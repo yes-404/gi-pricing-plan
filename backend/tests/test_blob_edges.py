@@ -24,10 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import BlobEdgeRow, BlobPinRow, BlobRow, TransparencyArtifactRow
 from app.db.session import Database
 from app.platform import blobs
-from app.platform.blobs import BlobStore, record_edges
+from app.platform.blobs import BlobStore, record_edges, split_gc_rows
 from model_schema import new_uuid7
 
-_CALL = text("SELECT deleted_sha256 FROM blob_gc_delete_unreferenced(:cutoff)")
+_CALL = text("SELECT deleted_sha256, deleted_bytes FROM blob_gc_delete_unreferenced(:cutoff)")
 
 
 async def _put(database: Database, blob_store: BlobStore, label: str) -> str:
@@ -56,7 +56,8 @@ async def _make_it_look_unreferenced_and_old(database: Database, *digests: str) 
 async def _run(database: Database) -> list[str]:
     async with database.unit_of_work() as session:
         rows = await session.execute(_CALL, {"cutoff": datetime.now(UTC) - timedelta(days=2)})
-        return [row[0] for row in rows.all()]
+        deleted, _held = split_gc_rows(rows.all())
+        return [sha for sha, _ in deleted]
 
 
 async def _exists(database: Database, digest: str) -> bool:
