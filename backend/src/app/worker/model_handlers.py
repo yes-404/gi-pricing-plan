@@ -174,10 +174,11 @@ def _backtest_refusal(exc: Any) -> PlatformError:
 class _Transformations:
     """The banding and grouping artifacts a spec's factors pin, keyed by id.
 
-    `chain_parents` are the groupings a pinned grouping's chain runs through
-    (`parent_grouping_id`, followed to the grouping with no parent), loaded only where the fit's
-    diagnostics read FR-109's finer levels. They are kept apart from `groupings`, which is what
-    the factors pin and what the fit and scoring resolve against.
+    `groupings` is what `load_groupings` returns: the groupings the factors pin and the chain
+    above each of them (`parent_grouping_id`, followed to the grouping with no parent), which the
+    fit and scoring resolve against. `chain_parents` are the groupings of those chains that
+    `groupings` does not hold, loaded where the fit's diagnostics read FR-109's finer levels;
+    `with_chains()` is `groupings` and `chain_parents` together.
     """
 
     bandings: dict[UUID, Banding]
