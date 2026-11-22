@@ -62,7 +62,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from app.db.session import Database
 
 __all__ = [
+    "BLOB_KINDS",
     "BLOB_OWNERS",
+    "CITED_ONLY_PLACES",
     "GC_FUNCTION_STATEMENTS",
     "GC_LOCK_TIMEOUT_S",
     "INSIDE_BLOB_OWNERS",
@@ -70,6 +72,7 @@ __all__ = [
     "QUOTE_INPUT_BLOB_COLUMNS",
     "STAGING_EXPIRY_DAYS",
     "UPLOAD_COMPLETE_WITHIN",
+    "BlobKind",
     "BlobOwner",
     "BlobStore",
     "GarbageCollectionReport",
@@ -1102,6 +1105,185 @@ INSIDE_BLOB_OWNERS: dict[str, str] = {
 
 
 @dataclass(frozen=True)
+class BlobKind:
+    """One kind of blob the platform writes, and the place that names it (#1901, FR-420's census).
+
+    `writers` are the functions (`file::function`) that call `put` or `promote_upload` on the blob
+    store for this kind. `named_by` lists the `BlobOwner` names of the places that name it, an
+    edge (`blob_edges.child_digest`) or a pin (`blob_pins.sha256`) among them; `named_in` lists the
+    functions that write that naming row. `named` says when the naming row commits: in the same
+    transaction as the blob, or later (the handler's next unit of work, or the Job's transition),
+    and a blob is younger than the one-day floor until it does. A kind with no `named_by` holds no
+    reference when its writer finishes: the writer releases the one `put` took.
+    """
+
+    kind: str
+    writers: tuple[str, ...]
+    named_by: tuple[str, ...]
+    named_in: tuple[str, ...] = ()
+    named: str = "same transaction"
+
+
+_SRC = "backend/src/app/"
+_LATER_JOB = "the Job's transition, in a later transaction"
+_LATER_BATCH = "the handler's last unit of work, a later transaction"
+
+#: Every kind of blob the platform writes, each with the place that names it.
+#: `test_blob_kind_census` reads `backend/src`, `backend/migrations`, `scripts` and `examples` and
+#: holds this list against the functions that call `put` or `promote_upload`.
+BLOB_KINDS: tuple[BlobKind, ...] = (
+    BlobKind(
+        "dataset table (parquet)",
+        (
+            f"{_SRC}data/ingestion.py::_store_table",
+            f"{_SRC}data/ingestion.py::correct_schema",
+            f"{_SRC}worker/data_handlers.py::_materialise_split",
+            "scripts/bench-score-batch.py::_dataset_version",
+        ),
+        ("dataset_versions.tables[*].blob",),
+        (
+            f"{_SRC}data/ingestion.py::ingest_upload",
+            f"{_SRC}data/ingestion.py::correct_schema",
+            f"{_SRC}worker/data_handlers.py::_derive.work",
+            "scripts/bench-score-batch.py::_dataset_version",
+        ),
+    ),
+    BlobKind(
+        "promoted upload",
+        (f"{_SRC}worker/data_handlers.py::_promote.work",),
+        ("blob_uploads.sha256",),
+        (f"{_SRC}platform/blobs.py::BlobStore.promote_upload",),
+        "by the upload record, which exists before the promotion",
+    ),
+    BlobKind(
+        "ingest source file written by a script",
+        ("examples/fremtpl2/seed.py::run.ingest", "scripts/measure-p2-nfr-sweep.py::_ingest"),
+        (),
+        (),
+        "released by the script when the ingest Job ends",
+    ),
+    BlobKind(
+        "rate-table version cells (parquet)",
+        (f"{_SRC}platform/rate_tables.py::_persist_new_version",),
+        ("rate_table_versions.cells",),
+        (f"{_SRC}platform/rate_tables.py::_persist_new_version",),
+    ),
+    BlobKind(
+        "rate-table diff document",
+        (f"{_SRC}worker/rate_table_handlers.py::_rate_table_diff.work",),
+        ("jobs.result (kind = blob)",),
+        (f"{_SRC}platform/jobs.py::transition",),
+        _LATER_JOB,
+    ),
+    BlobKind(
+        "rate-table cell-diff manifest",
+        (f"{_SRC}platform/rate_tables.py::build_cells_artifact",),
+        ("jobs.result (kind = blob)",),
+        (f"{_SRC}platform/jobs.py::transition",),
+        _LATER_JOB,
+    ),
+    BlobKind(
+        "rate-table cell-diff chunk",
+        (f"{_SRC}platform/rate_tables.py::build_cells_artifact",),
+        ("blob_edges.child_digest",),
+        (f"{_SRC}platform/rate_tables.py::build_cells_artifact",),
+    ),
+    BlobKind(
+        "compiled rating bundle",
+        (
+            f"{_SRC}worker/rating_handlers.py::_rating_compile.work",
+            "scripts/bench-compiled-for.py::_setup",
+            "scripts/bench-score-batch.py::_setup",
+            "scripts/bench-rating.py::_seed",
+        ),
+        ("rating_versions.bundle.blob_sha256",),
+        (
+            f"{_SRC}worker/rating_handlers.py::_rating_compile.work",
+            "scripts/bench-compiled-for.py::_setup",
+            "scripts/bench-score-batch.py::_setup",
+            "scripts/bench-rating.py::_seed",
+        ),
+    ),
+    BlobKind(
+        "structural diff",
+        (f"{_SRC}platform/rating_versions.py::_structural_diff_gate",),
+        ("rating_versions.evidence.structural_diff_blob",),
+        (f"{_SRC}platform/rating_versions.py::submit_for_review",),
+    ),
+    BlobKind(
+        "regression case log",
+        (f"{_SRC}worker/rating_handlers.py::_rating_regression.persist",),
+        ("regression_runs.cases_blob_sha256",),
+        (f"{_SRC}worker/rating_handlers.py::_rating_regression.persist",),
+    ),
+    BlobKind(
+        "dislocation movers (parquet)",
+        (f"{_SRC}worker/dislocation_handlers.py::_dislocation_run.persist",),
+        ("dislocation_runs.movers_blob_sha256",),
+        (f"{_SRC}worker/dislocation_handlers.py::_dislocation_run.persist",),
+    ),
+    BlobKind(
+        "scoring trace body",
+        (
+            f"{_SRC}platform/traces.py::write_trace",
+            f"{_SRC}platform/traces.py::complete_pending_trace",
+        ),
+        ("scoring_traces.blob_sha256",),
+        (
+            f"{_SRC}platform/traces.py::write_trace",
+            f"{_SRC}platform/traces.py::complete_pending_trace",
+        ),
+    ),
+    BlobKind(
+        "fitted model booster and covariance",
+        (f"{_SRC}worker/model_handlers.py::_fit.store",),
+        ("models.fit_result.booster_blob", "models.fit_result.covariance_blob"),
+        (f"{_SRC}worker/model_handlers.py::_fit.store",),
+    ),
+    BlobKind(
+        "score batch output (parquet)",
+        (f"{_SRC}worker/scoring_handlers.py::_score_one_ref._store_output",),
+        ("blob_edges.child_digest",),
+        (f"{_SRC}worker/scoring_handlers.py::_score_batch_handler._store_summary",),
+        _LATER_BATCH,
+    ),
+    BlobKind(
+        "score batch summary",
+        (f"{_SRC}worker/scoring_handlers.py::_score_batch_handler._store_summary",),
+        ("jobs.result (kind = blob)",),
+        (f"{_SRC}platform/jobs.py::transition",),
+        _LATER_JOB,
+    ),
+    BlobKind(
+        "blob pinned by the migration that created the pin table",
+        (),
+        ("blob_pins.sha256",),
+        (),
+        "by `d5b9f20c8a14`, once; no function writes a pin",
+    ),
+)
+
+#: Owner places that no function in the tree puts a blob for: the payload or spec cites a digest
+#: its caller already holds (an uploaded blob, named by `blob_uploads.sha256`). `{place: reason}`.
+CITED_ONLY_PLACES: dict[str, str] = {
+    "models.spec.loss_treatment.evidence_blob": "an uploaded blob the caller cites",
+    "peril_structures.perils[*].large_loss.evidence_blob": "an uploaded blob the caller cites",
+    "transparency_artifacts.payload.glm_approximation.relativity_table_blob": (
+        "a digest the payload cites; nothing in the tree puts a blob of this kind"
+    ),
+    "transparency_artifacts.payload.shap_summary.dependence_blob": (
+        "a digest the payload cites; nothing in the tree puts a blob of this kind"
+    ),
+    "diagnostics.payload.glm.residual_blob": (
+        "a digest the payload cites; nothing in the tree puts a blob of this kind"
+    ),
+    "diagnostics.payload.glm.leverage_blob": (
+        "a digest the payload cites; nothing in the tree puts a blob of this kind"
+    ),
+}
+
+
+@dataclass(frozen=True)
 class OwnerWriter:
     """One function that writes an owner place, and how it takes its reference (#1855 (iv)).
 
@@ -1329,6 +1511,12 @@ def render_gc_function_statements(
     with no covariance blob) would make `NOT IN` match nothing, and collection would halt silently.
     """
     rows = " UNION ALL ".join(f"({owner.digests})" for owner in (owners or BLOB_OWNERS))
+    unnamed = (
+        "SELECT EXISTS (SELECT 1 FROM blobs WHERE blobs.ref_count > 0 "
+        "AND blobs.created_at < p_cutoff "
+        f"AND NOT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = blobs.sha256)) "
+        "INTO v_unnamed"
+    )
     lock = (
         "SELECT coalesce(array_agg(l.sha256), ARRAY[]::text[]) INTO v_locked FROM "
         "(SELECT blobs.sha256::text AS sha256 FROM blobs "
@@ -1362,6 +1550,10 @@ async def _delete_unreferenced(session: AsyncSession, cutoff: datetime) -> list[
     the application role needs no `DELETE` on `blobs` and no caller can skip a check. In one
     transaction it runs four statements (`render_gc_function_statements`):
 
+    0. A look for a blob created before `cutoff` with a count above zero that no owner place, edge
+       or pin names. If one exists the function raises and nothing is deleted
+       (`BLOB_GC_UNNAMED_BLOB`). The count is advisory to the collector: the application role can
+       write it, so it selects the rows below and a place's name decides.
     1. `SELECT … FOR UPDATE` the rows with count 0 created before `cutoff`. It waits for any
        transaction that holds one of those rows (a `retain` in flight) and, after the wait,
        re-evaluates the row's own `ref_count`: a row that was retained is not returned.
@@ -1415,6 +1607,14 @@ def _coded_gc_error(exc: DBAPIError) -> PlatformError | None:
             409,
             "An owner row naming a deleted digest was committed during the run; the run was "
             "rolled back and nothing was deleted.",
+        )
+    if "BLOB_GC_UNNAMED_BLOB" in message:
+        return PlatformError(
+            "BLOB_GC_UNNAMED_BLOB",
+            "A blob with a count above zero is named by no place",
+            500,
+            "A blob created before the cutoff holds a count above zero and no owner place, edge "
+            "or pin names it; the run was rolled back and nothing was deleted.",
         )
     if "BLOB_GC_CUTOFF_TOO_RECENT" in message:
         return PlatformError(
@@ -1491,22 +1691,4 @@ async def require_evidence_readable(
             422,
             f"evidence_blob {sha256} is absent or not readable by this workspace; "
             "upload it, or cite a blob this workspace owns.",
-        )
-    unnamed = (
-        "SELECT EXISTS (SELECT 1 FROM blobs WHERE blobs.ref_count > 0 "
-        "AND blobs.created_at < p_cutoff "
-        f"AND NOT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = blobs.sha256)) "
-        "INTO v_unnamed"
-    )
-    0. A look for a blob created before `cutoff` with a count above zero that no owner place, edge
-       or pin names. If one exists the function raises and nothing is deleted
-       (`BLOB_GC_UNNAMED_BLOB`). The count is advisory to the collector: the application role can
-       write it, so it selects the rows below and a place's name decides.
-    if "BLOB_GC_UNNAMED_BLOB" in message:
-        return PlatformError(
-            "BLOB_GC_UNNAMED_BLOB",
-            "A blob with a count above zero is named by no place",
-            500,
-            "A blob created before the cutoff holds a count above zero and no owner place, edge "
-            "or pin names it; the run was rolled back and nothing was deleted.",
         )
