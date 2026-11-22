@@ -68,7 +68,12 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return recorded
 
 
-async def _refused(slot: BundleSlot, database: _FakeDatabase, name: str = "offender.bundle.json"):
+async def _refused(
+    slot: BundleSlot,
+    database: _FakeDatabase,
+    name: str = "offender.bundle.json",
+    payload_sha256: str | None = None,
+):
     with pytest.raises(PlatformError) as refused:
         await hydrate(
             _bundle(name),
@@ -76,6 +81,7 @@ async def _refused(slot: BundleSlot, database: _FakeDatabase, name: str = "offen
             database=database,  # type: ignore[arg-type]
             workspace_id=uuid4(),
             ref=REF,
+            payload_sha256=payload_sha256,
         )
     return refused.value
 
@@ -122,6 +128,29 @@ async def test_a_repeat_is_refused_again_but_audited_once_per_process(
 
 @pytest.mark.req("FR-88")
 @pytest.mark.req("FR-240")
+@pytest.mark.req("NFR-498")
+@pytest.mark.asyncio
+async def test_two_payloads_under_one_hash_are_each_audited_once_per_process(
+    events: list[dict[str, Any]],
+) -> None:
+    """D-B3: a held bundle is identified by (content hash, payload digest), so each payload's
+    refusal is one event, and the event names its own digest beside the hash."""
+    slot, database = BundleSlot(), _FakeDatabase()
+    first_digest, second_digest = "a" * 64, "b" * 64
+    await _refused(slot, database, payload_sha256=first_digest)
+    await _refused(slot, database, payload_sha256=second_digest)
+    assert [e["after"]["payload_sha256"] for e in events] == [first_digest, second_digest]
+    assert {e["after"]["bundle_hash"] for e in events} == {
+        _bundle("offender.bundle.json").content_hash
+    }
+    # A repeat of either payload is refused again and audited no more.
+    await _refused(slot, database, payload_sha256=first_digest)
+    await _refused(slot, database, payload_sha256=second_digest)
+    assert len(events) == 2
+
+
+@pytest.mark.req("FR-88")
+@pytest.mark.req("FR-240")
 @pytest.mark.asyncio
 async def test_the_memo_never_makes_a_hash_clean(events: list[dict[str, Any]]) -> None:
     """A hash covers the pins, not the carried payloads: the clean twin shares the offender's
@@ -154,7 +183,8 @@ async def test_an_audit_write_that_fails_is_retried_not_swallowed(
     slot, database = BundleSlot(), _FakeDatabase()
     with pytest.raises(RuntimeError, match="audit store down"):
         await _refused(slot, database)
-    assert slot.first_refusal(_bundle("offender.bundle.json").content_hash) is True
+    key = bundle_hydration.refusal_key(_bundle("offender.bundle.json").content_hash, None)
+    assert slot.first_refusal(key) is True
 
 
 @pytest.mark.req("FR-88")
@@ -290,8 +320,13 @@ def _unproducible_bundle() -> Bundle:
     payloads = raw["resolved_payloads"]
     region = payloads["factor:region@1"]
     grouping = Grouping(
-        id=uuid4(), slug="region-ab", dataset_id=region["dataset_id"], version=1,
-        column="region", method=GroupingMethod.MANUAL, mapping={"A": "A", "B": "B"},
+        id=uuid4(),
+        slug="region-ab",
+        dataset_id=region["dataset_id"],
+        version=1,
+        column="region",
+        method=GroupingMethod.MANUAL,
+        mapping={"A": "A", "B": "B"},
         unseen_level_behaviour=UnseenLevelBehaviour.ERROR,
     )
     region.update(type="grouping", grouping_id=str(grouping.id))

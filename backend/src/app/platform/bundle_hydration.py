@@ -63,6 +63,14 @@ _log = logging.getLogger(__name__)
 _ACTOR = Principal(kind=ActorKind.SYSTEM, display="bundle-guard")
 
 
+def refusal_key(content_hash: str, payload_sha256: str | None) -> str:
+    """The once-per-process memo key of a refused bundle: the pair that identifies a held bundle.
+
+    Two stored payloads under one content hash are two bundles, so each one's refusal is audited
+    once per process. A caller with no digest in hand keys by the hash alone."""
+    return f"{content_hash}:{payload_sha256 or ''}"
+
+
 def unreadable_bundle(ref: ArtifactRef | str, why: str) -> PlatformError:
     """A version whose bundle cannot be read to be re-validated: refused, never served."""
     return PlatformError(
@@ -84,6 +92,7 @@ async def _refuse(
     refusal: str,
     acting: Principal | None,
     requester: Principal | None,
+    payload_sha256: str | None = None,
 ) -> PlatformError:
     """The refusal as a decided answer: evict the hash, audit it, return the 409.
 
@@ -93,12 +102,16 @@ async def _refuse(
     is the system principal (the audit contract permits one: `Principal.kind` includes `system`,
     `model_schema/jobs.py`; `AuditEvent.actor` is a `Principal`; `06` FR-369's source has
     `system`), with the requesting principal recorded in `after` where the caller has one, and the
-    event is written once per process per hash (DP-1).
+    event is written once per process per (content hash, payload digest) pair (DP-1, D-B3), and
+    its `after` names both.
     """
+    memo = refusal_key(content_hash, payload_sha256)
     slot.discard(content_hash)
-    first = acting is not None or slot.first_refusal(content_hash)
+    first = acting is not None or slot.first_refusal(memo)
     if first:
         after: dict[str, str] = {"bundle_hash": content_hash, "refusal": refusal}
+        if payload_sha256 is not None:
+            after["payload_sha256"] = payload_sha256
         if acting is None:
             after["note"] = "first refusal in this worker"
             if requester is not None and requester.id is not None:
@@ -117,7 +130,7 @@ async def _refuse(
                 )
         except BaseException:
             if acting is None:
-                slot.unrecord_refusal(content_hash)
+                slot.unrecord_refusal(memo)
             raise
     if code == MISMATCH_CODE:
         return PlatformError(
@@ -143,6 +156,7 @@ async def verify_bundle(
     ref: ArtifactRef,
     requester: Principal | None = None,
     acting: Principal | None = None,
+    payload_sha256: str | None = None,
 ) -> None:
     """The one comparison made wherever a stored bundle is loaded (`03` FR-240, FR-267).
 
@@ -182,6 +196,7 @@ async def verify_bundle(
         refusal=f"hash mismatch ({disagreeing or 'recorded hash absent'})",
         acting=acting,
         requester=requester,
+        payload_sha256=payload_sha256,
     )
 
 
@@ -226,6 +241,7 @@ async def load_stored_bundle(
             refusal="hash mismatch (payload digest)",
             acting=acting,
             requester=requester,
+            payload_sha256=payload_sha256,
         )
     bundle = Bundle.model_validate_json(payload)
     await verify_bundle(
@@ -238,6 +254,7 @@ async def load_stored_bundle(
         ref=ref,
         requester=requester,
         acting=acting,
+        payload_sha256=payload_sha256,
     )
     return bundle
 
@@ -257,6 +274,7 @@ async def hydrate(
     ref: ArtifactRef,
     requester: Principal | None = None,
     acting: Principal | None = None,
+    payload_sha256: str | None = None,
 ) -> CompiledBundle:
     """`load_bundle`, with its `control`-intent refusal mapped to a 409 and audited.
 
@@ -278,6 +296,7 @@ async def hydrate(
             refusal=guard[1],
             acting=acting,
             requester=requester,
+            payload_sha256=payload_sha256,
         ) from None
 
 
@@ -317,7 +336,13 @@ async def revalidate(
         acting=actor,
     )
     await hydrate(
-        bundle, slot=slot, database=database, workspace_id=workspace_id, ref=ref, acting=actor
+        bundle,
+        slot=slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        acting=actor,
+        payload_sha256=blob_sha256,
     )
     version = rating_versions_service.to_schema(row)
     if version.algorithm_ref is None or version.pins is None:
@@ -342,6 +367,7 @@ async def revalidate(
             refusal=guard[1],
             acting=actor,
             requester=None,
+            payload_sha256=blob_sha256,
         ) from None
 
 
