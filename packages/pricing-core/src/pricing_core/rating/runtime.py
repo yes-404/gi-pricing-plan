@@ -42,7 +42,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
+from uuid import UUID
 
 import polars as pl
 import zen
@@ -60,6 +62,7 @@ from model_schema.modelling import (
 )
 from model_schema.perils import LargeLossKind, PerilMethod, PerilStructure
 from model_schema.rating import (
+    GroupingAncestry,
     RatingAlgorithm,
     RatingLookupStep,
     RatingModelCallStep,
@@ -953,11 +956,14 @@ class _GlmScorer:
     #: The one-row path's per-scorer derivation (`GlmRowPlan`): the behaviours map, the parsed dummy
     #: terms and the producible-level verdicts, built once at hydrate (FR-2143).
     plan: GlmRowPlan | None = None
+    #: Each chained Grouping's ancestors, from the Bundle's record (`grouping_ancestry`) and from
+    #: nothing else: a Grouping the record omits has none (FR-239). Built once at hydrate.
+    ancestry: Mapping[UUID, tuple[Grouping, ...]] = field(default_factory=dict)
 
     def linear_predictor_row(self, row: Mapping[str, Any]) -> Any:
         return linear_predictor_row(
             self.fit, row, self.factors, self.spec, bandings=self.bandings,
-            groupings=self.groupings, seen=self.seen, plan=self.plan,
+            groupings=self.groupings, seen=self.seen, plan=self.plan, ancestors=self.ancestry,
         )
 
     def predict(self, feature_row: Mapping[str, Any]) -> float:
@@ -983,6 +989,7 @@ class _GlmScorer:
         return predict_glm_row(
             self.fit, row, self.factors, self.spec, model_offset=model_offset,
             bandings=self.bandings, groupings=self.groupings, seen=self.seen, plan=self.plan,
+            ancestors=self.ancestry,
         )
 
 
@@ -997,7 +1004,44 @@ def _carried(payloads: Mapping[str, Any], kind: str, model: type[Any]) -> dict[A
     }
 
 
-def _glm_scorer(ref: str, payloads: Mapping[str, Any]) -> _GlmScorer:
+def _grouping_ancestry(
+    record: Sequence[GroupingAncestry], payloads: Mapping[str, Any]
+) -> dict[UUID, tuple[Grouping, ...]]:
+    """The Bundle's record of each chained Grouping's ancestors, checked once at hydrate.
+
+    Every ref the record names is carried, and each ancestor is the previous link's
+    `parent_grouping_id`, starting from the Grouping itself (FR-239, NFR-491: nothing per quote).
+    """
+    by_ref = {
+        key: Grouping.model_validate(raw)
+        for key, raw in payloads.items()
+        if key.startswith("grouping:")
+    }
+    ancestry: dict[UUID, tuple[Grouping, ...]] = {}
+    for entry in record:
+        chain = [entry.grouping, *entry.ancestors]
+        absent = [ref for ref in chain if ref not in by_ref]
+        if absent:
+            raise ValueError(
+                f"RATING_VERSION_UNPINNED: the ancestry record names {absent}, which the bundle "
+                "does not carry (FR-239)"
+            )
+        links = [by_ref[ref] for ref in chain]
+        for child, parent in pairwise(links):
+            if child.parent_grouping_id != parent.id:
+                raise ValueError(
+                    f"RATING_VERSION_UNPINNED: the ancestry record of {entry.grouping} lists "
+                    f"{parent.slug!r} where {child.slug!r} has a different parent (FR-239)"
+                )
+        ancestry[links[0].id] = tuple(links[1:])
+    return ancestry
+
+
+def _glm_scorer(
+    ref: str,
+    payloads: Mapping[str, Any],
+    ancestry: Mapping[UUID, tuple[Grouping, ...]] | None = None,
+) -> _GlmScorer:
     payload = payloads[ref]
     fit = FIT_RESULT_ADAPTER.validate_python(payload["fit_result"])
     spec = MODEL_SPEC_ADAPTER.validate_python(payload["spec"])
@@ -1037,18 +1081,20 @@ def _glm_scorer(ref: str, payloads: Mapping[str, Any]) -> _GlmScorer:
                 f"RATING_VERSION_UNPINNED: {ref}'s offset model {offset_ref} is not in the "
                 "bundle (FR-116, FR-239)"
             )
-        source = _glm_scorer(offset_ref, payloads)
+        source = _glm_scorer(offset_ref, payloads, ancestry)
     columns = {f.slug: f.source_columns[0] for f in factors if len(f.source_columns) == 1}
     if source is not None:
         columns = {**source.columns, **columns}
     return _GlmScorer(
         fit, spec, factors, bandings, groupings, columns, source, fitted_levels(fit),
-        GlmRowPlan(fit, factors),
+        GlmRowPlan(fit, factors), dict(ancestry or {}),
     )
 
 
 def _load_glm_scorers(
-    algorithms: Sequence[RatingAlgorithm], payloads: Mapping[str, Any]
+    algorithms: Sequence[RatingAlgorithm],
+    payloads: Mapping[str, Any],
+    ancestry: Mapping[UUID, tuple[Grouping, ...]] | None = None,
 ) -> dict[str, _GlmScorer]:
     """Rebuild every pinned GLM once per loaded bundle (the `_load_boosters` of the GLM arm),
     over the base algorithm and every purpose's: a ref pinned in two graphs is built once."""
@@ -1063,7 +1109,7 @@ def _load_glm_scorers(
             if ref in scorers or ref not in payloads:
                 continue
             if (payloads[ref].get("fit_result") or {}).get("model_type") == "glm":
-                scorers[ref] = _glm_scorer(ref, payloads)
+                scorers[ref] = _glm_scorer(ref, payloads, ancestry)
     return scorers
 
 
@@ -1241,7 +1287,8 @@ def load_bundle(bundle: Bundle) -> CompiledBundle:
     for each in every:
         check_step_refs_pinned(each, bundle.pins)
     boosters = _load_boosters(every, bundle.resolved_payloads)
-    scorers = _load_glm_scorers(every, bundle.resolved_payloads)
+    ancestry = _grouping_ancestry(bundle.grouping_ancestry, bundle.resolved_payloads)
+    scorers = _load_glm_scorers(every, bundle.resolved_payloads, ancestry)
     refuse_control_in_bundle(bundle.resolved_payloads, scorers)
 
     def evaluation(graph: JdmGraph, inlined: RatingAlgorithm) -> PurposeEvaluation:

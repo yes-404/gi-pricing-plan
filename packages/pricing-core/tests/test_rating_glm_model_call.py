@@ -36,7 +36,7 @@ from model_schema import (
     OffsetSpec,
     UnseenLevelBehaviour,
 )
-from model_schema.rating import RatingAlgorithm, RatingVersion
+from model_schema.rating import GroupingAncestry, RatingAlgorithm, RatingVersion
 from model_schema.refs import ArtifactRef
 from pricing_core.modelling import fit_glm
 from pricing_core.modelling.predict import predict_glm
@@ -882,6 +882,9 @@ async def test_a_compile_carries_the_ancestor_and_the_quote_at_its_level_is_refu
     refused = (await _value(compiled, **FINE_QUOTE))[MODEL_CALL_ERROR_KEY]
     assert "GROUPING_VALUE_AT_ANCESTOR_LEVEL" in refused
     assert "N1x" not in refused
+    assert [(a.grouping, a.ancestors) for a in bundle.grouping_ancestry] == [
+        (str(_ref_of(world.groupings[0])), ("grouping:fine@1",))
+    ]
 
 
 @pytest.mark.req("FR-109", "FR-239")
@@ -904,3 +907,160 @@ async def test_a_bundle_without_its_ancestors_prices_as_it_did_and_mapped_levels
         quote = {**FINE_QUOTE, "region": region}
         assert await _value(stored, **quote) == await _value(fresh, **quote)
     assert default_level == await _value(fresh, **{**FINE_QUOTE, "region": "N2"})
+
+
+# --- the Bundle's own record of a Grouping's ancestors (FR-239, FR-109 (3)) ----------------
+
+FINE_MODEL_REF = "model:motor-fine-glm@1"
+
+
+def _ref_of(item: Grouping) -> ArtifactRef:
+    return ArtifactRef(type="grouping", slug=item.slug, version=item.version)
+
+
+def _fine_world(parent: Grouping) -> GlmWorld:
+    """A second GLM, on the parent Grouping `fine` itself (its Factor reads `region`)."""
+    rng = np.random.default_rng(31)
+    region = rng.choice(["N1x", "N2x", "S1x", "S2x"], 1_200)
+    book = pl.DataFrame(
+        {
+            "region": region,
+            "exposure_years": np.ones(1_200),
+            "claim_count": rng.poisson(0.1 + 0.1 * np.isin(region, ["S1x", "S2x"])).astype(float),
+        }
+    )
+    factor = Factor(
+        id=uuid4(), slug="fine_group", dataset_id=DATASET, version=1,
+        type=FactorType.GROUPING, source_columns=("region",), grouping_id=parent.id,
+    )
+    spec = GlmSpec(
+        model_family_slug="motor-fine-glm", dataset_version_id=DATASET,
+        response_column="claim_count",
+        offset=OffsetSpec(kind="log_column", column="exposure_years"),
+        factors=(factor.id,), family="poisson", link="log",
+    )
+    fit = fit_glm(book, spec, [factor], groupings={parent.id: parent})
+    return GlmWorld(spec, fit.result, (factor,), (), (parent,))
+
+
+def _two_model_algorithm() -> dict[str, Any]:
+    """`region` feeds GLM A (the chained Grouping); `region_fine` feeds GLM B (its parent)."""
+    payload = _string_region_algorithm()
+    payload["input_contract"].append({"name": "region_fine", "type": "string", "nullable": False})
+    payload["steps"].insert(
+        3, {"step_id": "s_fine", "type": "input", "label": "Fine", "input_name": "region_fine",
+            "on_missing": "error", "produces": "region_fine"},
+    )
+    payload["steps"].insert(
+        -1, {"step_id": "s_risk_b", "type": "model_call", "label": "Risk B",
+             "model_ref": FINE_MODEL_REF, "mode": "exact",
+             "feature_map": {"region_fine": "fine_group", "exposure_years": "exposure_years"},
+             "consumes": ["region_fine", "exposure_years"], "produces": ["risk_b"],
+             "result_type": "decimal"},
+    )
+    payload["outputs"].append({"name": "risk_b_out", "type": "decimal", "required": True})
+    payload["steps"].append(
+        {"step_id": "s_out_b", "type": "output", "label": "Risk B", "output_name": "risk_b_out",
+         "rounding": {"mode": "half_even", "dp": 6}, "consumes": ["risk_b"]}
+    )
+    return payload
+
+
+class _TwoModelResolver:
+    """Serves GLM A and GLM B as the backend does: each pin gets the Groupings its own Factors
+    pin, and with them `a_groupings` (A's chain as `load_groupings` gives it)."""
+
+    def __init__(self, a: GlmWorld, b: GlmWorld, a_groupings: tuple[Grouping, ...]) -> None:
+        self._a, self._b, self._a_groupings = a, b, a_groupings
+
+    async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+        if ref.type == "rating_algorithm":
+            return ResolvedArtifact(
+                status="no_maturity_concept", payload=_two_model_algorithm()
+            )
+        world, groupings = (
+            (self._a, self._a_groupings) if str(ref) == MODEL_REF else (self._b, self._b.groupings)
+        )
+        assert str(ref) in {MODEL_REF, FINE_MODEL_REF}, ref
+        return ResolvedArtifact(
+            status="approved", payload=world.model_payload(), factors=world.factors,
+            bandings=world.bandings, groupings=groupings,
+        )
+
+
+def _two_model_version() -> RatingVersion:
+    base = version()
+    return base.model_copy(
+        update={
+            "pins": base.pins.model_copy(update={
+                "models": [ArtifactRef.model_validate(r) for r in (MODEL_REF, FINE_MODEL_REF)]
+            }),
+        }
+    )
+
+
+async def _two_model_bundle(*, a_sees_parent: bool) -> Bundle:
+    a = _chained_world(glm_world(), carry_ancestor=False)
+    fine = _chained_world(glm_world(), carry_ancestor=True).groupings[1]
+    a = GlmWorld(a.spec, a.fit, a.factors, a.bandings, (a.groupings[0].model_copy(
+        update={"parent_grouping_id": fine.id}),))
+    b = _fine_world(fine)
+    a_groupings = (*a.groupings, fine) if a_sees_parent else a.groupings
+    return await compile_bundle(_two_model_version(), _TwoModelResolver(a, b, a_groupings))
+
+
+TWO_MODEL_QUOTE = {
+    "driver_age": 45, "region": "N1x", "region_fine": "N1x", "exposure_years": 1.0,
+}
+
+
+@pytest.mark.req("FR-109", "FR-239")
+async def test_a_parent_carried_for_another_model_does_not_refuse_a_value_at_its_level() -> None:
+    compiled = load_bundle(await _two_model_bundle(a_sees_parent=False))
+    priced = await _value(compiled, **TWO_MODEL_QUOTE)
+    assert MODEL_CALL_ERROR_KEY not in priced
+    assert priced["risk"] == (await _value(compiled, **{**TWO_MODEL_QUOTE, "region": "N2"}))["risk"]
+
+
+@pytest.mark.req("FR-109", "FR-239")
+async def test_a_bundle_that_records_the_parent_refuses_a_value_at_its_level() -> None:
+    bundle = await _two_model_bundle(a_sees_parent=True)
+    assert [a.ancestors for a in bundle.grouping_ancestry] == [("grouping:fine@1",)]
+    refused = (await _value(load_bundle(bundle), **TWO_MODEL_QUOTE))[MODEL_CALL_ERROR_KEY]
+    assert "GROUPING_VALUE_AT_ANCESTOR_LEVEL" in refused
+    assert "N1x" not in refused
+
+
+@pytest.mark.req("FR-239")
+async def test_the_record_is_outside_the_hash_and_absent_from_the_bytes_when_empty() -> None:
+    plain = await compiled_bundle(glm_world())
+    assert plain.grouping_ancestry == ()
+    assert "grouping_ancestry" not in plain.model_dump(mode="json")
+    chained = await _two_model_bundle(a_sees_parent=True)
+    dumped = chained.model_dump(mode="json")
+    assert dumped["grouping_ancestry"][0]["ancestors"] == ["grouping:fine@1"]
+    assert Bundle.model_validate_json(chained.model_dump_json()) == chained
+    without = await _two_model_bundle(a_sees_parent=False)
+    assert chained.content_hash == without.content_hash
+
+
+def _with_record(bundle: Bundle, *records: GroupingAncestry) -> Bundle:
+    return bundle.model_copy(update={"grouping_ancestry": records})
+
+
+@pytest.mark.req("FR-239")
+async def test_a_record_naming_an_ancestor_the_bundle_does_not_carry_is_refused_at_load() -> None:
+    bundle = await _two_model_bundle(a_sees_parent=True)
+    (record,) = bundle.grouping_ancestry
+    missing = GroupingAncestry(grouping=record.grouping, ancestors=("grouping:absent@1",))
+    with pytest.raises(ValueError, match="RATING_VERSION_UNPINNED"):
+        load_bundle(_with_record(bundle, missing))
+
+
+@pytest.mark.req("FR-239")
+async def test_a_record_whose_ancestor_is_not_the_parent_of_the_chain_is_refused_at_load() -> None:
+    bundle = await _two_model_bundle(a_sees_parent=True)
+    (record,) = bundle.grouping_ancestry
+    carried_other = GroupingAncestry(grouping=record.ancestors[0], ancestors=(record.grouping,))
+    with pytest.raises(ValueError, match="RATING_VERSION_UNPINNED"):
+        load_bundle(_with_record(bundle, carried_other))

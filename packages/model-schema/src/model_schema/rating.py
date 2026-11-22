@@ -153,7 +153,7 @@ def _a_grouping_ref(value: str) -> str:
     """`value` when it reads as `grouping:<slug>@<version>`, in its canonical form."""
     ref = ArtifactRef.model_validate(value)
     if ref.type != "grouping":
-        raise ValueError("a Grouping's ancestry names Groupings only")
+        raise InputFreeError("a Grouping's ancestry names Groupings only")
     return str(ref)
 
 

@@ -555,8 +555,9 @@ def grouping_ancestors(
     """`grouping`'s ancestors that `groupings` holds, parent first (FR-109).
 
     The walk follows `parent_grouping_id` through the map and stops at a link the map lacks, at
-    one it has already met, and at `MAX_CHAIN_DEPTH`: a caller that supplies no ancestors (a
-    stored Bundle carries none) gets `()`, and so today's behaviour. It collects Groupings to
+    one it has already met, and at `MAX_CHAIN_DEPTH`: a caller that supplies no ancestors gets
+    `()`. The rating runtime does not call it: it passes the Bundle's record of each Grouping's
+    ancestors to resolution (`03` FR-239). It collects Groupings to
     read their source levels; it never maps a value through one (FR-109, 2026-11-17).
     """
     found: list[Grouping] = []
