@@ -929,7 +929,7 @@ required this since Phase 0, and the response was the only documented `01` respo
 | `POST` | `/api/v1/validation-rules/{id}/submit` | Submit for approval | `dataset:write` |
 | `POST` | `/api/v1/validation-rules/{id}/approve` | Approve a rule in review — never its author (§4.5 step 3) | `approval:decide` |
 | `GET` | `/api/v1/datasets/{slug}/rule-set` | Read the Rule Set | `dataset:read` |
-| `PUT` | `/api/v1/datasets/{slug}/rule-set` | Replace the Rule Set (creates a new rule-set version) | `dataset:write` |
+| `PUT` | `/api/v1/datasets/{slug}/rule-set` | Replace the Rule Set (creates a new rule-set version); a named reference version is checked (FR-57) | `dataset:write`; and, when `reference_dataset_version_id` is given, `dataset:read` on the Dataset the referenced Dataset Version belongs to (FR-57, *added 2026-11-24*) |
 | `POST` | `/api/v1/reference-tables` | Declare a Reference Table (`admin:manage_settings`) | `admin:manage_settings` |
 | `GET` | `/api/v1/reference-tables` | List declared Reference Tables | `dataset:read` |
 | `POST` | `/api/v1/reference-tables/{slug}/versions` | Load a new Reference Table Version (FR-69) | `admin:manage_settings` |
