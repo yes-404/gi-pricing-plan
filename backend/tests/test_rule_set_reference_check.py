@@ -170,13 +170,17 @@ async def test_a_reference_the_caller_cannot_read_gets_one_404_whatever_the_caus
     client: TestClient, database: Database, world: World
 ) -> None:
     other_workspace = _put(client, world, "x", "scoped", world.version["z"])
+    # A workspace-wide grant covers any resource, so for this caller only the workspace limb
+    # separates the workspaces.
+    other_workspace_wide = _put(client, world, "x", "workspace", world.version["z"])
     unreadable_dataset = _put(client, world, "x", "scoped", world.version["y"])
     absent = _put(client, world, "x", "scoped", uuid4())
-    for refused in (other_workspace, unreadable_dataset, absent):
+    for refused in (other_workspace, other_workspace_wide, unreadable_dataset, absent):
         assert refused.status_code == 404, refused.text
         assert refused.json()["code"] == "NOT_FOUND"
     assert _without_trace(other_workspace) == _without_trace(unreadable_dataset)
     assert _without_trace(absent) == _without_trace(unreadable_dataset)
+    assert _without_trace(other_workspace_wide) == _without_trace(unreadable_dataset)
     assert other_workspace.headers["content-type"] == unreadable_dataset.headers["content-type"]
     assert await _rule_set_rows(database, world.dataset_id["x"]) == []
 
@@ -230,6 +234,28 @@ async def test_the_worker_treats_a_reference_in_another_workspace_as_absent(
     assert str(world.version["z"]) in text
     assert "4321" not in text
     assert "row_count" not in text
+
+
+@pytest.mark.req("FR-57")
+@pytest.mark.asyncio
+async def test_the_worker_treats_a_reference_without_a_profile_as_no_reference_profile(
+    database: Database,
+    world: World,
+    caplog: pytest.LogCaptureFixture,
+    workspace_id: UUID,
+    principal: Principal,
+) -> None:
+    """A pinned reference in the workspace that has no profile yet: no profile, no warning."""
+    async with database.unit_of_work() as session:
+        unprofiled = await dataset_service.new_version(
+            session,
+            workspace_id=workspace_id,
+            actor=principal,
+            dataset_id=world.dataset_id["x"],
+        )
+    with caplog.at_level(logging.WARNING, logger="app.worker.data"):
+        assert await _worker_reference(database, workspace_id, unprofiled.id) is None
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
 
 
 @pytest.mark.req("FR-57")
