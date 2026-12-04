@@ -175,3 +175,16 @@ async def test_a_row_that_names_the_held_pair_is_answered_without_reading_the_by
     _row(monkeypatch, content_hash=HELD_HASH, digest=HELD_DIGEST)
     slot, held = _held_slot()
     assert await _held_for(slot, _Blobs(RuntimeError("must not be read"))) == (held, HELD_DIGEST)
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.asyncio
+async def test_an_absent_object_of_a_row_that_names_another_pair_is_refused_not_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _row(monkeypatch, content_hash=NEW_HASH, digest="f" * 64)
+    absent = PlatformError("BLOB_NOT_FOUND", "Blob not found", 404, "No object stored.")
+    slot, _ = _held_slot()
+    with pytest.raises(PlatformError) as refused:
+        await _held_for(slot, _Blobs(absent))
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
