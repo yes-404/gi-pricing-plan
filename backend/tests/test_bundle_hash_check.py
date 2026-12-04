@@ -415,7 +415,10 @@ def test_a_replaced_bundle_is_held_by_the_database_and_refused_by_the_loader(
     Hold 2, the loader: with the database's hold removed (an owner edit that skips triggers),
     a fresh application refuses the replaced bundle, both when only the blob key moved (the
     row's recorded hash disagrees) and when the whole bundle moved (the Deployment's hash does).
-    A process that already holds the bundle keeps serving it until it loads again.
+    A process that already holds the bundle refuses it at its next request: it holds the bundle
+    under the pair of the content hash and the payload digest, so a row that now records another
+    digest is a miss, the replaced bytes are loaded, and their hash disagrees with the row's
+    (#1947, `07` section 5.1; before the slot was keyed by the pair it kept serving the held one).
     """
     register_rating_handlers()
     alg_a, alg_b = _minimal_algorithm(), _minimal_algorithm()
@@ -494,7 +497,10 @@ def test_a_replaced_bundle_is_held_by_the_database_and_refused_by_the_loader(
     try:
         run(_replace_as_owner(only_the_key, d=b2["blob_sha256"], id=v1.id))
         warm = client.post(SCORE_URL, json=_quote({}), headers=key)
-        assert warm.json().get("outputs") == live, "a process holding the bundle keeps it"
+        assert (warm.status_code, warm.json().get("code")) == (500, CODE), (
+            "a process holding the replaced bundle refuses it at once: its slot is keyed by the "
+            "pair, and the row now records another digest (ADR-2178)"
+        )
         status, body = _quote_through(api_settings, key)
         assert (status, body.get("code")) == (500, CODE)
         run(_replace_as_owner(restore, b=json.dumps(b1), id=v1.id))
