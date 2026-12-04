@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from backend.tests.approved_rows import add_approved
-from backend.tests.test_score import SCORE_URL, client, scoring_headers  # noqa: F401
+from backend.tests.test_score import SCORE_URL, admin_headers, client, scoring_headers  # noqa: F401
 from backend.tests.test_stored_bundle_revalidation import FIXTURES
 from fastapi.testclient import TestClient
 
