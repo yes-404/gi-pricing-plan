@@ -1,7 +1,7 @@
 ---
 id: ADR-2180
 family: decision
-title: A code-owned pull request, in a period with no cross-review, is merged on an independent audit, the maintainer's read and the workflows green on its landing tree
+title: A high-risk pull request, in a period with no cross-review, is merged on an independent audit, the maintainer's read and the workflows green on its landing tree
 status: active               # draft → active → superseded | retired (§1.2a)
 created: 2026-11-24
 owner: decision-maker          # creates via adr-write; maintainer accepts draft → active
@@ -12,7 +12,7 @@ corrected_by: []
 relates: [ADR-2136, ADR-2154]   # ids only — the FR-/NFR-/ADR- this decision touches
 ---
 
-# ADR-2180 — A code-owned pull request, in a period with no cross-review, is merged on an independent audit, the maintainer's read and the workflows green on its landing tree
+# ADR-2180 — A high-risk pull request, in a period with no cross-review, is merged on an independent audit, the maintainer's read and the workflows green on its landing tree
 
 - **Status:** Accepted (front matter `active`).
 - **Date:** 2026-11-24
@@ -31,7 +31,7 @@ The present rule has no answer for a period of that length. The three-working-da
 Options considered:
 
 - **Three checks in place of the cross-review, accepted.** The work continues, and each high-risk pull request still gets a reader who is not its author, the maintainer's read, and a run of its workflows on the tree it lands as.
-- **Pause the merge of code-owned pull requests for the period.** Not taken: the high-risk areas hold the rating path, money, the contracts, authentication, the audit trail, migrations and the project's own rules, so a pause of several weeks would stop most of the product's work.
+- **Pause the merge of high-risk pull requests for the period.** Not taken: the high-risk areas hold the rating path, money, the contracts, authentication, the audit trail, migrations and the project's own rules, so a pause of several weeks would stop most of the product's work.
 - **Merge on the maintainer's read alone.** Not taken: it removes the independent reader, and the independent audit is the check that starts from the range and the specification and not from the author's conclusions.
 
 ## Decision
@@ -44,8 +44,9 @@ Options considered:
 - **How it reads against the rest of `CONTRIBUTING.md`.** In the period, the cross-review is replaced by the maintainer's read and the green workflows on the landing tree, together with the independent audit `CONTRIBUTING.md` "Review" already requires of every pull request; `CONTRIBUTING.md` "Review"'s sentence that the audit and the cross-review are different checks and neither replaces the other is not changed: the audit is not reduced, and nothing claims it is a cross-review. In the period, "cross-review" in rule 4 of the AI-use section of `CONTRIBUTING.md` is read as this rule.
 - **The stricter tier.** A pull request that can move a price or open access takes a stricter tier: the rating path and compile, money, loss treatments and anything that changes a fitted or scored number; authentication, permissions and tenancy; a migration, or the immutability and content guards; the audit trail; and every fix for a private report. In addition to the three checks above, it has a second independent audit by a separately briefed reader, given only the range and the specification, the two auditors not seeing each other's findings before both are in; and a reproduction by run: the defect or the behaviour shown on the unfixed tree and gone on the fixed one, with the figures, and for a pricing change the prices before and after to the digit on fixtures frozen before the change. A disagreement between the two audits is decided by the maintainer and stated in the description.
 - **The collaborator's standing changes-requested reviews.** The maintainer may dismiss one of the collaborator's standing changes-requested reviews when all four hold: every point of the review is answered by a commit or by a stated decision; the answer is pushed; the audits of the tier have read the answer against the review's own text; and the description lists the review's points one by one with what was done. The dismissal carries one sentence of reason: "answered point by point in the description; no cross-review is available in this period; listed for a later read". The review's threads are then resolved. The core lead never dismisses a review: it asks the maintainer.
-- **What does not change.** Nobody merges their own pull request: the core lead merges, one at a time, on the maintainer's MERGE-ACK naming the head, and nobody merges their own work in any other way. In the period no cross-review is requested or re-requested, and the three-working-day fallback of tier 3 does not apply. A dependency-bot update keeps its own rule (no independent audit); in the period it merges on the maintainer's read and its workflows green on the exact landing tree (checks 2 and 3), on the maintainer's MERGE-ACK naming its head. Every other rule of "Review" stands.
-- **The record.** A pull request merged under this rule says so in one line of its description that names the tier (standard or stricter), and carries the label `no-cross-review`. One running issue, "Pull requests merged in the period with no cross-review", lists them in merge order: number, merge sha, tier, the audits' findings and decisions, and any dismissed review. When the period ends, the collaborator is asked to read those pull requests. That read is a request and gates nothing already merged. A finding from it is a finding like any other.
+- **What does not change.** Nobody merges their own pull request: the core lead merges, one at a time, on the maintainer's MERGE-ACK naming the head, and nobody merges their own work in any other way. Every other rule of "Review" stands.
+- **Other pull requests in the period.** In the period no cross-review is requested or re-requested, and the three-working-day fallback of tier 3 does not apply; the automatic review request that `.github/CODEOWNERS` makes is not waited for (nobody makes a request, and GitHub's automatic one is left as it is). The stricter tier governs whatever the path and whoever the author. A dependency-bot update that can change a fitted or scored number (a package on the fit, score, rating or numeric path) takes the additions of the stricter tier or is held; every other dependency-bot update keeps its own rule (no independent audit) and merges in the period on the maintainer's read and its workflows green on the exact landing tree (checks 2 and 3), on the maintainer's MERGE-ACK naming its head.
+- **The record.** A pull request merged under this rule says so in one line of its description that names the tier (standard or stricter), and carries the label `no-cross-review`. A dependency update merged under this rule carries the label and one line naming its tier ("Tier: dependency update" or "Tier: stricter"). One running issue, "Pull requests merged in the period with no cross-review", lists them in merge order: number, merge sha, tier, the audits' findings and decisions, and any dismissed review. When the period ends, the collaborator is asked to read those pull requests. That read is a request and gates nothing already merged. A finding from it is a finding like any other.
 - **The collaborator's Works.** In the period, a Work of the collaborator may be completed by the core team on the maintainer's word, each one named; #1507 and #1496 are named.
 - **In force.** In force from the maintainer's decision of 4 December 2026; this pull request (#2000) was merged on that decision without a cross-review, none being available.
 
