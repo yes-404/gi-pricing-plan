@@ -484,9 +484,10 @@ _GENERIC_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # the collector then ends the run with this code, carrying the digests (ids only).
         "BLOB_GC_UNNAMED_BLOB",
         # #1888 option (d): PostgreSQL aborted this request's transaction as a deadlock victim.
-        # A route answers 409 with it and a Job fails with it; the code carries the advice to
-        # send the request or submit the Job again. Nothing is retried automatically, and a
-        # Job's `retryable` stays False (it says whether the platform will try again).
+        # A route answers 409 with it and a Job fails with it; a Job's message says what to check
+        # (an earlier step may have committed) before the Job is submitted again. Nothing is
+        # retried automatically, and a Job's `retryable` stays False (it says whether the
+        # platform will try again).
         "CONCURRENT_WRITE_RETRY",
         # `03` FR-240's bundle comparison at load (#1907): the bundle a Rating Version names does
         # not match the hash recorded for it. An internal integrity error (500), recorded in
