@@ -55,7 +55,12 @@ import ast
 import pytest
 from backend.tests.test_blob_owner_writers import _calls_including_nested, _takes_a_reference, _walk
 
-from app.platform.blobs import BLOB_OWNERS, OWNER_WRITERS, reference_owners
+from app.platform.blobs import (
+    BLOB_OWNERS,
+    OWNER_WRITERS,
+    reference_owner_rows_sql,
+    reference_owners,
+)
 
 #: Declared ways a body cannot show.
 _UNREADABLE_WAYS = frozenset({"callers", "earlier unit of work", "written once by its migration"})
@@ -214,6 +219,20 @@ def test_the_release_guards_real_list_is_the_true_entries_of_the_literal() -> No
     assert guarded == sorted(place for place, flag in PINNED_FLAGS.items() if flag), (
         "the places the release guard reads differ from the True entries of PINNED_FLAGS"
     )
+
+
+@pytest.mark.req("FR-420")
+def test_the_sql_the_release_guard_runs_holds_each_true_place_and_no_false_one() -> None:
+    """`reference_owner_rows_sql()` is what `release()` runs: one parenthesised digest query per
+    place (`BlobOwner.digests`, the same helper the function reads), True places only."""
+    parts = reference_owner_rows_sql().split(" UNION ALL ")
+    for owner in BLOB_OWNERS:
+        piece = f"({owner.digests})"
+        if PINNED_FLAGS[owner.name]:
+            assert piece in parts, f"the guard's SQL lacks the True place {owner.name}"
+        else:
+            assert piece not in parts, f"the guard's SQL holds the False place {owner.name}"
+    assert len(parts) == sum(PINNED_FLAGS.values()), "one query per True place, none twice"
 
 
 @pytest.mark.req("FR-420")
