@@ -2,7 +2,7 @@
 id: ADR-2178
 family: decision
 title: A held bundle is identified by its content hash and its payload digest together
-status: draft                 # draft → active → superseded | retired (§1.2a)
+status: active                 # draft → active → superseded | retired (§1.2a)
 created: 2026-11-22
 owner: decision-maker          # creates via adr-write; maintainer accepts draft → active
 tree: cb18d0c9ea82dfcae290fd65acf8b0c1aa6b4d1e
@@ -14,7 +14,7 @@ relates: [FR-239, FR-240, FR-243, FR-268]   # ids only — the FR-/NFR-/ADR- thi
 
 # ADR-2178 — A held bundle is identified by its content hash and its payload digest together
 
-- **Status:** draft (the maintainer accepts it to `active`).
+- **Status:** Accepted (2026-12-04; front matter `active`).
 - **Deciders:** the maintainer, 22 Nov 2026, on pull request #1947.
 
 ## Context
