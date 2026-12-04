@@ -208,15 +208,15 @@ def test_an_unserved_ref_resolves_to_nothing() -> None:
 
 @pytest.mark.req("NFR-497")
 def test_evicting_a_bundle_forgets_the_refs_that_pointed_at_it() -> None:
-    """A resolvable ref always has its bundle: `hash_for` and `get` never disagree.
+    """A resolvable ref always has its bundle: `held_for` and `get` never disagree.
 
     A memo outliving its bundle would be an entry that can only ever produce a refusal.
     That is what this forbids, and it is *all* it forbids.
 
     **The two indices are not bounded the same way, and an earlier version of this
     docstring claimed they were.** `_held` is capped at `capacity`; `_resolved` is not.
-    Several refs can point at one held hash — identical content compiles to one hash
-    (FR-239) — so at capacity 1 the memo can hold many entries at once: 50,000
+    Several refs can point at one held bundle — several refs to one stored row, which is
+    held once under its pair — so at capacity 1 the memo can hold many entries at once: 50,000
     distinct refs resolving to one held bundle keeps 50,000 memo entries, every one of
     them valid and none of them capped. What this test pins is the property that does
     hold — every entry dies with its bundle — not a symmetry that does not.
@@ -231,7 +231,7 @@ def test_evicting_a_bundle_forgets_the_refs_that_pointed_at_it() -> None:
 
 @pytest.mark.req("NFR-497")
 def test_two_refs_may_memo_the_same_bundle() -> None:
-    """Two Rating Versions with identical content compile to one hash (FR-239).
+    """Two refs to one stored row resolve to one held bundle (the pair is held once).
 
     Both refs must resolve, and evicting the bundle must forget both — a per-hash memo
     that held only the last ref would silently drop the first caller's degraded read.
@@ -457,3 +457,40 @@ def test_a_lookup_of_a_held_hash_under_another_digest_is_a_miss() -> None:
     assert (slot.hits, slot.misses) == (0, 1)
     assert slot.get("hash-same", _DIGEST_X) is not None
     assert (slot.hits, slot.misses) == (1, 1)
+
+
+@pytest.mark.req("NFR-497")
+async def test_evicting_one_of_two_pairs_under_one_hash_keeps_the_others_memo_and_degraded_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two stored rows with one content hash and two payload digests are two held entries
+    (ADR-2178). Evicting one forgets its memo only: the other's `held_for`, `get` and degraded
+    read (the store down) are untouched."""
+    from uuid import uuid4
+
+    from app.api import score
+
+    slot = BundleSlot(capacity=2)
+    held_x, held_y = _compiled("hash-same"), _compiled("hash-same")
+    slot.put(_ref(1), held_x, _DIGEST_X)
+    slot.put(_ref(2), held_y, _DIGEST_Y)
+    slot.put(_ref(3), _compiled("hash-other"), DIGEST)  # evicts the oldest: ("hash-same", X)
+
+    assert slot.held_for(_ref(1)) is None
+    assert slot.held_for(_ref(2)) == ("hash-same", _DIGEST_Y)
+    assert slot.get("hash-same", _DIGEST_X) is None
+    assert slot.get("hash-same", _DIGEST_Y) is held_y
+
+    async def store_down(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("metadata store down")
+
+    monkeypatch.setattr(score, "_fetch_held", store_down)
+    served = await score._compiled_held_for(
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        slot,
+        database=None,  # type: ignore[arg-type]
+        workspace_id=uuid4(),
+        ref=_ref(2),
+    )
+    assert served == (held_y, _DIGEST_Y)

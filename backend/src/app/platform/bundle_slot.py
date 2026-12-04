@@ -148,10 +148,9 @@ class BundleSlot:
         #: points at a *held* bundle: `_forget` drops a key's refs when it is evicted,
         #: so the index cannot accumulate entries that could only ever produce a refusal.
         #:
-        #: **Bounded by the refs pointing at held hashes, not by `capacity`.** Identical
-        #: rating-version content compiles to one `Bundle` hash (FR-239), so several
-        #: refs can share one held entry — a reader who sees `capacity` and assumes it
-        #: caps this index too would be wrong. Each entry is two short strings and dies
+        #: **Bounded by the refs pointing at held hashes, not by `capacity`.** Several
+        #: refs to one stored row can share one held entry — a reader who sees `capacity` and
+        #: assumes it caps this index too would be wrong. Each entry is two short strings and dies
         #: with its bundle, so this is a bound worth stating rather than a leak worth
         #: fixing. Capping it separately at `capacity` was rejected: at capacity 1 that
         #: would drop the first caller's degraded read while the bundle was still held
