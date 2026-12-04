@@ -1101,11 +1101,21 @@ its grants; FR-420's 2026-11-22 clause), and a place that no query can read can 
 
 **Never release these two kinds by hand**, whatever the checks print: a rate-table cell-diff chunk (named from inside the
 manifest blob's `chunks`) and a score batch's output blob (named from inside the summary blob's `output_blob_sha256`).
-Both are named only by a `blob_edges` row the writer records, and a body that names a blob is not readable from SQL. If the
-digest might be one of them, or that cannot be told, stop: it stays held.
+Both are named only by a `blob_edges` row the writer records, and a body that names a blob is not readable from SQL. They
+are told apart by the media type the code stores them under: a cell-diff chunk is `application/x-ndjson`
+(`backend/src/app/platform/rate_tables.py:853`, in `build_cells_artifact`) and a score batch's output is
+`application/x-parquet` (`backend/src/app/worker/scoring_handlers.py:282`, in `_score_one_ref._store_output`). Check 6
+below reads the blob's media type: a row means stop, the blob stays held. (A benchmark script,
+`scripts/bench-score-batch.py:159`, stores an input blob under `application/x-parquet` too; it is stopped for as well, because
+the media type cannot tell it from an output.) If the digest might be one of them, or that cannot be told, stop: it stays held.
 
-**Before any release, run every check below for the digest, as the owner role; all are read-only, and every one must
-print no row (or a count of 0 for every place).** Set `D` to the held digest first.
+**Release is a sequence, in this order: (A) stop every worker and check none runs (below), (B) run the six checks, (C) a
+person decides, (D) release, (E) start the workers again.** A job that runs while the checks run can write a place that
+names the blob after a check read it: a `rate_table.diff_cells` job in flight can take a reference to a chunk, or a score
+batch can record an edge, between a check and the release. The checks are read-only and are run as the owner role, after
+step (A). **Each has its own expected result, and release goes ahead only if every one is met**: check 1 prints one row
+per place and every `n` is 0; checks 2, 3, 4 and 6 print no row; check 5 prints exactly one row (the blob's own: its
+`ref_count` above 0 and its `created_at` older than the collector's cutoff). Set `D` to the held digest first.
 
 ```bash
 D=<held digest, 64 lowercase hex digits>
@@ -1126,22 +1136,34 @@ echo "SELECT id, kind, status FROM jobs WHERE parameters::text LIKE '%' || :'d' 
 #    digests) names the blob in every run that held it, so its two actions, as `blobs.py` names them, are excluded.
 echo "SELECT id, action FROM audit_events WHERE action NOT IN ('blob.garbage_collected', 'blob.garbage_collection_previewed') AND (before::text LIKE '%' || :'d' || '%' OR after::text LIKE '%' || :'d' || '%');" \
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
-# 5. What the blob is (media type, size, age): read it, and stop if it could be one of the two kinds above.
+# 5. The blob's own row (it must be exactly one row): its size, count and age, for the person who decides.
 echo "SELECT sha256, media_type, bytes, ref_count, created_at FROM blobs WHERE sha256 = :'d';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 6. Is it one of the two never-release kinds? Prints no row if its media type is neither; a row means STOP.
+echo "SELECT sha256, media_type FROM blobs WHERE sha256 = :'d' AND media_type IN ('application/x-ndjson', 'application/x-parquet');" \
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
 ```
 
-**Stop every worker of the old release before the migration that installs the collector's function runs, and check that
-none is running.** Every `worker-*` service of `deploy/docker-compose.yml` is stopped (`worker-compute`, `worker-scoring`,
-`worker-io`, `worker-default`): the services are those the file defines, and each runs the queue it names, which together
-are the queues of the job-to-queue map in `backend/src/app/platform/jobs.py` (a rate-table cell-diff job runs on
-`compute`, a score batch on `scoring`, a blob promotion and the collector on `io`, a rating compile on `default`). A
-service added to the file is added here. `docker compose -f deploy/docker-compose.yml stop worker-compute worker-scoring worker-io worker-default`, then
-`docker compose -f deploy/docker-compose.yml ps --status running worker-compute worker-scoring worker-io worker-default`
-prints no row. A worker of the old release writes places without the rules this release adds, and the migration's pin population reads the
-state it finds.
+**Step (A): stop every worker, and check that none is running.** The same step is taken before the migration that
+installs the collector's function runs, for a worker of the old release writes places without the rules this release adds,
+and the migration's pin population reads the state it finds. Every `worker-*` service of `deploy/docker-compose.yml` is
+stopped (`worker-compute`, `worker-scoring`, `worker-io`, `worker-default`): the services are those the file defines, and
+each runs the queue it names, which together are the queues of the job-to-queue map in
+`backend/src/app/platform/jobs.py` (a rate-table cell-diff job runs on `compute`, a score batch on `scoring`, a blob
+promotion and the collector on `io`, a rating compile on `default`). A service added to the file is added here.
 
-Only after every check above is clean, and a person has decided, release by lowering the count, as the owner role (the
+```bash
+docker compose -f deploy/docker-compose.yml stop worker-compute worker-scoring worker-io worker-default
+docker compose -f deploy/docker-compose.yml ps --status running worker-compute worker-scoring worker-io worker-default
+```
+
+The second command must print no service row. A worker stops by Celery's warm shutdown (the compose file's comment at line
+149) with a stop grace period of 20 s (`stop_grace_period`, `deploy/docker-compose.yml:172`, the workers' anchor): a job
+that does not finish in that time is killed with its worker, and what its units of work already committed stays committed.
+Without this step a `rate_table.diff` or `rate_table.diff_cells` job in flight could hold a reference to a blob the checks found
+unnamed, and write its naming row after them.
+
+Step (D): only after every check above meets its expected result, and a person has decided, release by lowering the count, as the owner role (the
 compose stack's owner role and database are `gipricing`; against another database use its own), once for each digest:
 
 ```bash
@@ -1149,10 +1171,11 @@ docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blob
 ```
 
 The next run finds the row at count 0 and collects it if no place names it by then; a place that names it keeps it,
-whatever the count holds. The command lowers one count and touches no other column. It is an operator's act outside
+whatever the count holds. Step (E): start the workers again, `docker compose -f deploy/docker-compose.yml start worker-compute
+worker-scoring worker-io worker-default`, and read `ps --status running` for the four services. The command lowers one count and touches no other column. It is an operator's act outside
 the audit trail: it writes no audit event. An audited release is a later Work.
 
-Not verified by a run: the five checks and the worker step were not run against a database; the release command's text
+Not verified by a run: the six checks and the worker steps were not run against a database; the release command's text
 is the one a throwaway database copy was given in an earlier window.
 
 ## A demo STOP is a branch in the command, never a line you read afterwards
