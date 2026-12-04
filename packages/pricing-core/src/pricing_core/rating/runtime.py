@@ -1022,14 +1022,14 @@ def _grouping_ancestry(
         chain = [entry.grouping, *entry.ancestors]
         absent = [ref for ref in chain if ref not in by_ref]
         if absent:
-            raise ValueError(
+            raise CodedError(
                 f"RATING_VERSION_UNPINNED: the ancestry record names {absent}, which the bundle "
                 "does not carry (FR-239)"
             )
         links = [by_ref[ref] for ref in chain]
         for child, parent in pairwise(links):
             if child.parent_grouping_id != parent.id:
-                raise ValueError(
+                raise CodedError(
                     f"RATING_VERSION_UNPINNED: the ancestry record of {entry.grouping} lists "
                     f"{parent.slug!r} where {child.slug!r} has a different parent (FR-239)"
                 )

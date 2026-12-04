@@ -1053,7 +1053,7 @@ async def test_a_record_naming_an_ancestor_the_bundle_does_not_carry_is_refused_
     bundle = await _two_model_bundle(a_sees_parent=True)
     (record,) = bundle.grouping_ancestry
     missing = GroupingAncestry(grouping=record.grouping, ancestors=("grouping:absent@1",))
-    with pytest.raises(ValueError, match="RATING_VERSION_UNPINNED"):
+    with pytest.raises(CodedError, match="RATING_VERSION_UNPINNED"):
         load_bundle(_with_record(bundle, missing))
 
 
@@ -1062,5 +1062,5 @@ async def test_a_record_whose_ancestor_is_not_the_parent_of_the_chain_is_refused
     bundle = await _two_model_bundle(a_sees_parent=True)
     (record,) = bundle.grouping_ancestry
     carried_other = GroupingAncestry(grouping=record.ancestors[0], ancestors=(record.grouping,))
-    with pytest.raises(ValueError, match="RATING_VERSION_UNPINNED"):
+    with pytest.raises(CodedError, match="RATING_VERSION_UNPINNED"):
         load_bundle(_with_record(bundle, carried_other))
