@@ -38,7 +38,7 @@ from backend.tests.test_model_jobs import (
     _validated_version,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from app.db.models import JobRow, PerilStructureRow
 from app.db.session import Database
@@ -53,6 +53,7 @@ from model_schema import (
     JobStatus,
     LargeLossKind,
     LargeLossTreatment,
+    LossTreatment,
     OffsetSpec,
     PerilComponent,
     PerilMethod,
@@ -116,9 +117,11 @@ async def _book(
 
 
 async def _burning_cost_peril(
-    database, blob_store, workspace_id, actor, version_id, area, split
+    database, blob_store, workspace_id, actor, version_id, area, split,
+    loss_treatment: LossTreatment | None = None,
 ) -> PerilComponent:
-    """One `burning_cost` peril over the seeded book's incurred cost column."""
+    """One `burning_cost` peril over the seeded book's incurred cost column. A
+    `loss_treatment` is fitted into the model: a fitted Model's spec cannot be updated."""
     _, slug, version = await _fitted_model(
         database,
         blob_store,
@@ -130,6 +133,7 @@ async def _burning_cost_peril(
         response_column="claim_amount_minor",
         family="tweedie",
         family_params={"power": 1.5},
+        **({"loss_treatment": loss_treatment} if loss_treatment else {}),
     )
     return PerilComponent(
         peril="WINDSCREEN",
@@ -499,8 +503,10 @@ async def test_a_failing_reconciliation_is_recorded_and_blocks_review(
     platform path and shows it moving the ratio, which a `none` treatment cannot.
     """
     actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    # The model states the treatment the structure declares (ADR-2179).
     peril = await _burning_cost_peril(
-        database, blob_store, workspace_id, actor, version_id, area, split
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        loss_treatment=LossTreatment(kind="capped", cap_minor=2_500_000, restoration_loading=2.0),
     )
     doubled = peril.model_copy(
         update={
@@ -780,3 +786,57 @@ async def test_reconciling_a_structure_whose_model_carries_a_model_offset_is_ref
     assert job.status is JobStatus.FAILED
     assert job.error is not None
     assert job.error.code == "MODEL_OFFSET_MISSING"
+
+
+@pytest.mark.req("FR-189")
+def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_reconcile(
+    api_client: TestClient, actuary: dict[str, str], database, blob_store, workspace_id
+) -> None:
+    """ADR-2179: the model declares a capped treatment, the structure says `none`: the reconcile
+    route answers 409 `LOSS_TREATMENT_MISMATCH` naming the peril and the field, and queues no
+    Job. The Job is queued by the route, after the check, so the route is what is driven.
+
+    **Authored ahead of a database run**; its red-by-cause is owed to the first DB window."""
+    loop = asyncio.get_event_loop()
+
+    async def _structure_over_a_capped_model() -> UUID:
+        actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+        peril = await _burning_cost_peril(
+            database, blob_store, workspace_id, actor, version_id, area, split,
+            loss_treatment=LossTreatment(
+                kind="capped", cap_minor=2_500_000, restoration_loading=1.15
+            ),
+        )
+        return (await _structure(database, workspace_id, actor, [peril])).id
+
+    async def _reconcile_jobs() -> int:
+        async with database.session() as session:
+            return (
+                await session.execute(
+                    select(func.count())
+                    .select_from(JobRow)
+                    .where(
+                        JobRow.workspace_id == workspace_id,
+                        JobRow.kind == JobKind.PERIL_STRUCTURE_RECONCILE,
+                    )
+                )
+            ).scalar_one()
+
+    structure_id = loop.run_until_complete(_structure_over_a_capped_model())
+    response = api_client.post(
+        f"/api/v1/peril-structures/{structure_id}/reconcile",
+        json={
+            "tolerance": "0.02",
+            "observed_column": "claim_amount_minor",
+            "exposure_column": "exposure_years",
+        },
+        headers=actuary,
+    )
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "LOSS_TREATMENT_MISMATCH"
+    assert "WINDSCREEN" in body["detail"]
+    assert "(kind differs)" in body["detail"]
+    # The route queued nothing. The workspace is this test's own (a fresh one per test), so
+    # the Jobs other tests of this file queued cannot decide the count.
+    assert loop.run_until_complete(_reconcile_jobs()) == 0

@@ -354,6 +354,16 @@ def _scoring_algorithm(result_type: str | None = "decimal") -> dict[str, Any]:
     }
 
 
+def _model_treatment(large_loss: dict[str, Any]) -> dict[str, Any]:
+    """A model's `loss_treatment` stating what a structure's capped `large_loss` states."""
+    return {
+        "kind": "capped",
+        "cap_minor": large_loss["cap_minor"],
+        "restoration_loading": float(large_loss["restoration_loading"]),
+        "evidence_blob": large_loss["evidence_blob"],
+    }
+
+
 class _ScoringResolver:
     """Serves the algorithm, the structure and its components; a GLM component with its Factors."""
 
@@ -372,6 +382,13 @@ class _ScoringResolver:
         }
         if glm is not None:
             self._payloads[AD_SEV] = glm.model_payload()
+        # FR-127, FR-189 (ADR-2179): the structure's capped `AD` states the AD severity model's
+        # own treatment, so a structure that caps declares it on the model it caps.
+        ad = next(p for p in self._payloads[STRUCTURE]["perils"] if p["peril"] == "AD")
+        if ad["large_loss"]["kind"] == "capped":
+            model = self._payloads[AD_SEV]
+            spec = {**model.get("spec", {}), "loss_treatment": _model_treatment(ad["large_loss"])}
+            self._payloads[AD_SEV] = {**model, "spec": spec}
 
     async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
         payload = self._payloads[str(ref)]
