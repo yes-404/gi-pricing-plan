@@ -900,8 +900,9 @@ async def release(session: AsyncSession, sha256: str) -> int:
     delete a blob the owner reads. It raises `BLOB_REFERENCE_INVARIANT_BREACHED` (500), logs the
     digest and the owner count, and the caller's transaction rolls back with the decrement. The
     owner's own row must therefore stop naming the blob (and be flushed) before the release.
-    Owners no query can see (`INSIDE_BLOB_OWNERS`) are outside the check. So are the places whose
-    writers take no reference (`BlobOwner.takes_reference` false): the collector keeps what they
+    Owners no query can see (`INSIDE_BLOB_OWNERS`) are read through their `blob_edges` rows, a
+    place the guard reads. The places whose writers take no reference
+    (`BlobOwner.takes_reference` false) are not read by the guard: the collector keeps what they
     name by reading them, and a release is not a breach of a rule they do not follow.
     """
     count = await _adjust_ref_count(session, sha256, -1)
@@ -1038,7 +1039,8 @@ class BlobOwner:
 
 
 #: Every persisted place that references a blob by digest and is readable from PostgreSQL
-#: (FR-420's precondition: every owner holds a reference). `put` takes the reference for a
+#: (FR-420's precondition: every place whose writers take a reference holds one; the places
+#: whose writers take none are flagged `takes_reference=False`). `put` takes the reference for a
 #: new owner; this list is what a backfill recounts for owners that predate that, and what
 #: the census test holds against the schema. An owner is added here when a table gains a
 #: digest column or a JSONB path that carries one.
@@ -1346,8 +1348,9 @@ class OwnerWriter:
 
 
 #: For each place in `BLOB_OWNERS`, the functions that write it. The rule the collector's safety
-#: rests on: every writer takes a reference to the digest it names, in the same transaction as the
-#: owner row, so the reference count protects the blob and a writer that follows the rule waits on
+#: rests on: every writer of a place that takes a reference takes it to the digest it names, in the
+#: same transaction as the owner row (the places flagged `takes_reference=False` take none and say
+#: why), so the reference count protects the blob and a writer that follows the rule waits on
 #: the row lock the collector holds (#1855 (iv)). Keyed by `BlobOwner.name`.
 _READ_BY_THE_FUNCTION = (
     "a visible owner place: the collector's function reads it directly, so no reference is taken "
@@ -1627,9 +1630,11 @@ async def _delete_unreferenced(
        is deleted (`BLOB_GC_OWNER_APPEARED`).
 
     What this covers and what it does not (#1893 review, #1855 (iv)). The safety rests on the
-    reference count: every owner writer takes a reference with `put`, `retain` or `promote_upload`
-    in its own transaction (a census test holds that), and such a writer's `retain` waits on the
-    row lock of statement 1. Statement 3 is a second line for a writer that breaks the rule: an
+    reference count: every writer of a place that takes a reference takes it with `put`, `retain`
+    or `promote_upload` in its own transaction (a census test holds that; the places flagged
+    `takes_reference=False` take none, and the function reads them directly), and such a
+    writer's `retain` waits on the row lock of statement 1. Statement 3 is a second line for a
+    writer that breaks the rule: an
     owner row that commits without a reference while statement 2 runs is seen by statement 3 and
     refused. **Not covered:** an owner row that commits without a reference after statement 3's
     snapshot and before the commit; no row lock on `blobs` stops that, because such a writer
