@@ -1099,6 +1099,12 @@ async def attribute(
     remainder, with the isolated and cumulative views and the residual line (FR-266, FR-1397,
     FR-1398). Above 6 ungrouped changes: the order-dependent method with R and a bound on S."""
     read_portfolio(portfolio, segments=spec.segments)  # the frame's refusals come first
+    if baseline.bundle is None:
+        # The subsets below are compiled without the loss-treatment check (ADR-2179), which
+        # is only for the analysis of a version that already has a stored Bundle.
+        raise AttributionError(
+            "BUNDLE_COMPILE_FAILED", "the baseline has no stored Bundle to attribute from"
+        )
     columns = portfolio.collect_schema().names()
     derivation = await _derive(baseline, candidate, resolver)
     changes = derivation.changes
@@ -1132,7 +1138,9 @@ async def attribute(
         )
         subset_resolver = _SubsetResolver(resolver, ref, algorithm.model_dump(mode="json"), status)
         try:
-            bundle = await compile_bundle(_subset_version(baseline, ref, pins), subset_resolver)
+            bundle = await compile_bundle(
+                _subset_version(baseline, ref, pins), subset_resolver, check_loss_treatment=False
+            )
         except ValueError as exc:  # `CodedError` and a model validation error are both ValueErrors
             ids = ", ".join(c.id for c in members) or "no changes"
             raise AttributionError(

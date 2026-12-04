@@ -66,6 +66,7 @@ from pricing_core.modelling.factors import (
     required_model_inputs,
 )
 from pricing_core.modelling.groupings import grouping_ancestors
+from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
 from pricing_core.rating.authored import authored_expression_fields
 from pricing_core.rating.inline import inline_mounts, mounted_fragments, selected_purposes
 from pricing_core.rating.ladder import RUNG_ORDER, output_steps_by_name, rung_output_name
@@ -1338,7 +1339,78 @@ async def _inline_pinned(
     return mounted, fragments, inlined, purpose_inlined
 
 
-async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> Bundle:
+def _refuse_loss_treatment_routes(
+    algorithm: RatingAlgorithm, payloads: Mapping[str, Any]
+) -> None:
+    """FR-127, FR-189, FR-240: a model with a loss treatment is reached only through a
+    Peril Structure that states the same treatment (ADR-2179).
+
+    A `model_ref` step is a route with no structure. A `peril_structure_ref` step is checked
+    once per peril, on that peril's own component models, which `payloads` holds beside the
+    pins once compile has resolved them. The one guard and its one comparison are
+    `check_loss_treatment_route`; this only finds the routes. The message names authored
+    identifiers, never a value (NFR-499).
+    """
+    for step in algorithm.steps:
+        if not isinstance(step, RatingModelCallStep):
+            continue
+        if step.model_ref is not None:
+            ref = str(step.model_ref)
+            check_loss_treatment_route(
+                f"step {step.step_id!r}", None, [(ref, loss_treatment_of(payloads[ref]))]
+            )
+            continue
+        assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
+        structure_ref = str(step.peril_structure_ref)
+        structure = PerilStructure.model_validate(payloads[structure_ref])
+        for peril in structure.perils:
+            components = [
+                str(ref)
+                for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model)
+                if ref is not None
+            ]
+            check_loss_treatment_route(
+                f"{structure_ref} peril {peril.peril!r}",
+                peril.large_loss,
+                [(ref, loss_treatment_of(payloads[ref])) for ref in components],
+            )
+
+
+def _refuse_offset_loss_treatment(payloads: Mapping[str, Any]) -> None:
+    """A model a GLM names as its offset is a route with no structure (ADR-2179)."""
+    for consumer, payload in payloads.items():
+        spec = payload.get("spec") if isinstance(payload, Mapping) else None
+        offset = spec.get("offset") if isinstance(spec, Mapping) else None
+        source = offset.get("offset_model_ref") if isinstance(offset, Mapping) else None
+        if source is None:
+            continue
+        check_loss_treatment_route(
+            f"{consumer} (offset)", None, [(str(source), loss_treatment_of(payloads[str(source)]))]
+        )
+
+
+def check_bundle_loss_treatments(bundle: Bundle) -> None:
+    """The compile-time loss-treatment check, run on a stored Bundle (the sweep).
+
+    Re-inlines exactly as `load_bundle` does, then calls the same walkers `compile_bundle`
+    calls, over the payloads the Bundle carries, so compile and sweep share one comparison.
+    Raises the `CodedError` of the first route that is refused. It is not a load guard: a
+    stored version keeps loading and pricing (ADR-2179).
+    """
+    stored = RatingAlgorithm.model_validate(bundle.resolved_payloads[bundle.algorithm_ref])
+    fragments = mounted_fragments(stored, bundle.pins, bundle.resolved_payloads)
+    every = [
+        inline_mounts(stored, fragments),
+        *(inline_mounts(stored, fragments, purpose) for purpose in bundle.purpose_graphs),
+    ]
+    for each in every:
+        _refuse_loss_treatment_routes(each, bundle.resolved_payloads)
+    _refuse_offset_loss_treatment(bundle.resolved_payloads)
+
+
+async def compile_bundle(
+    version: RatingVersion, resolver: ArtifactResolver, *, check_loss_treatment: bool = True
+) -> Bundle:
     """Compile a pinned `RatingVersion` to a self-contained Bundle (FR-239/240).
 
     Validates the whole structure: the algorithm's DAG, references, types, constraints
@@ -1350,7 +1422,10 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
     (FR-237, `check_step_refs_pinned`). Every `model_call` `feature_map` maps each input its
     pinned model requires, per component for a Peril Structure (FR-240,
     `check_model_call_coverage`), and no pinned GBM has a non-IDENTITY Factor (FR-222,
-    `check_model_call_gbm_factors`).
+    `check_model_call_gbm_factors`), and no model with a loss treatment is reached except
+    through a Peril Structure that states the same treatment (FR-127, FR-189, FR-240,
+    ADR-2179). `check_loss_treatment=False` skips that one check, for a recompile for analysis
+    of a version that already has a stored Bundle; a compile that stores a Bundle keeps it on.
     Each sub-graph mount is resolved from the version's pins (`RL-1309` G1) and inlined at its
     mount point (FR-217, `inline_mounts`), and every check above runs over the **inlined**
     algorithm, so a fragment's steps, references and expressions are checked as the parent's.
@@ -1441,6 +1516,10 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
         check_model_call_coverage(each, resolved_pins)
         check_model_call_gbm_factors(each, resolved_pins)
         check_model_call_columns(each, resolved_pins)
+        if check_loss_treatment:
+            _refuse_loss_treatment_routes(each, payloads)
+    if check_loss_treatment:
+        _refuse_offset_loss_treatment(payloads)
 
     graph = to_jdm(inlined)
     purpose_graphs = {p: to_jdm(a) for p, a in purpose_inlined.items()}
@@ -1470,6 +1549,7 @@ __all__ = [
     "ValidationIssue",
     "assert_integer_minor_round_trip",
     "bundle_hash",
+    "check_bundle_loss_treatments",
     "check_model_call_columns",
     "check_model_call_coverage",
     "check_model_call_gbm_factors",

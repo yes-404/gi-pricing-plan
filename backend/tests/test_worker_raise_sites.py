@@ -293,6 +293,18 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         "`AttributionError` is a `CodedError` (FD-1578), so the detail keeps its message, which "
         "names the derived change ids and no quote id or policy figure (NFR-499)",
     ),
+    ("backend/src/app/platform/perils.py", "_refuse_loss_treatment_mismatch", _DYNAMIC): (
+        frozenset({"detail"}),
+        "a `CodedError` from `check_loss_treatment_route` (by class), read through "
+        "`coded_job_error`: its code (a registered one) and its own message, which names a peril, "
+        "model refs and a field (`kind`, `cap_minor`, `restoration_loading`), never a cap, a "
+        "loading or a quote value (NFR-499; ADR-2179). It can also be `loss_treatment_of`'s "
+        "`BUNDLE_COMPILE_FAILED: a model's loss_treatment is not valid: ...` for a stored "
+        "treatment that does not validate; its tail is `safe_error_detail` of the "
+        "`ValidationError` (field paths and the validator's fixed text, never the input; "
+        "the sentinel test in test_peril_loss_treatment_mismatch.py). Any other exception, and "
+        "a code the catalogue does not register, is not turned into this 409",
+    ),
     ("backend/src/app/worker/dislocation_handlers.py", "_dislocation_run", _DYNAMIC): (
         frozenset({"exc.code.replace('_', ' ').title()", "safe_error_text(exc)"}),
         "an `AttributionError` from `attribute` (WK-673 Slice 4, 03 §5.1): the title is its code, "
