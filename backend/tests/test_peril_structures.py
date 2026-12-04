@@ -38,7 +38,7 @@ from backend.tests.test_model_jobs import (
     _validated_version,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from app.db.models import JobRow, PerilStructureRow
 from app.db.session import Database
@@ -53,6 +53,7 @@ from model_schema import (
     JobStatus,
     LargeLossKind,
     LargeLossTreatment,
+    LossTreatment,
     OffsetSpec,
     PerilComponent,
     PerilMethod,
@@ -116,9 +117,11 @@ async def _book(
 
 
 async def _burning_cost_peril(
-    database, blob_store, workspace_id, actor, version_id, area, split
+    database, blob_store, workspace_id, actor, version_id, area, split,
+    loss_treatment: LossTreatment | None = None,
 ) -> PerilComponent:
-    """One `burning_cost` peril over the seeded book's incurred cost column."""
+    """One `burning_cost` peril over the seeded book's incurred cost column. A
+    `loss_treatment` is fitted into the model: a fitted Model's spec cannot be updated."""
     _, slug, version = await _fitted_model(
         database,
         blob_store,
@@ -130,6 +133,7 @@ async def _burning_cost_peril(
         response_column="claim_amount_minor",
         family="tweedie",
         family_params={"power": 1.5},
+        **({"loss_treatment": loss_treatment} if loss_treatment else {}),
     )
     return PerilComponent(
         peril="WINDSCREEN",
@@ -137,37 +141,6 @@ async def _burning_cost_peril(
         burning_cost_model=f"model:{slug}@{version}",
         large_loss=LargeLossTreatment(kind=LargeLossKind.NONE),
     )
-
-
-async def _declare_loss_treatment(database, peril, *, cap_minor: int, loading: float) -> None:
-    """The model the peril scores states the treatment its structure declares (ADR-2179)."""
-    from sqlalchemy import update
-
-    from app.db.models import ModelRow
-
-    family_slug, version = str(peril.burning_cost_model).split(":", 1)[1].rsplit("@", 1)
-    async with database.unit_of_work() as session:
-        row = (
-            await session.execute(
-                select(ModelRow).where(
-                    ModelRow.model_family_slug == family_slug, ModelRow.version == int(version)
-                )
-            )
-        ).scalar_one()
-        await session.execute(
-            update(ModelRow)
-            .where(ModelRow.id == row.id)
-            .values(
-                spec={
-                    **row.spec,
-                    "loss_treatment": {
-                        "kind": "capped",
-                        "cap_minor": cap_minor,
-                        "restoration_loading": loading,
-                    },
-                }
-            )
-        )
 
 
 async def _structure(
@@ -530,8 +503,10 @@ async def test_a_failing_reconciliation_is_recorded_and_blocks_review(
     platform path and shows it moving the ratio, which a `none` treatment cannot.
     """
     actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    # The model states the treatment the structure declares (ADR-2179).
     peril = await _burning_cost_peril(
-        database, blob_store, workspace_id, actor, version_id, area, split
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        loss_treatment=LossTreatment(kind="capped", cap_minor=2_500_000, restoration_loading=2.0),
     )
     doubled = peril.model_copy(
         update={
@@ -543,7 +518,6 @@ async def test_a_failing_reconciliation_is_recorded_and_blocks_review(
             )
         }
     )
-    await _declare_loss_treatment(database, peril, cap_minor=2_500_000, loading=2.0)
     row = await _structure(database, workspace_id, actor, [doubled])
     structure_id = row.id
 
@@ -824,9 +798,9 @@ async def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_
     **Authored ahead of a database run**; its red-by-cause is owed to the first DB window."""
     actor, version_id, area, split = await _book(database, blob_store, workspace_id)
     peril = await _burning_cost_peril(
-        database, blob_store, workspace_id, actor, version_id, area, split
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        loss_treatment=LossTreatment(kind="capped", cap_minor=2_500_000, restoration_loading=1.15),
     )
-    await _declare_loss_treatment(database, peril, cap_minor=2_500_000, loading=1.15)
     row = await _structure(database, workspace_id, actor, [peril])
     async with database.unit_of_work() as session:
         with pytest.raises(PlatformError) as refused:

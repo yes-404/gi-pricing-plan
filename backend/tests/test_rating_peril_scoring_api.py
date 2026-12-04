@@ -45,7 +45,7 @@ from fastapi.testclient import TestClient
 import app.platform.rating_algorithms as algorithms_module
 from app.platform import prediction as prediction_service
 from app.worker.rating_handlers import register_rating_handlers
-from model_schema import JobStatus, ModelStatus
+from model_schema import JobStatus, LossTreatment, ModelStatus
 from pricing_core.rating.compile import Bundle
 
 _LOOP = asyncio.get_event_loop
@@ -303,26 +303,21 @@ def test_a_version_pinning_a_treated_model_directly_is_refused_at_compile(
     the platform registers (`app.errors.MODELLING_ERROR_CODES`), naming the model.
 
     **Authored ahead of a database run**, like the tests above."""
-    from app.db.models import ModelRow
-
     register_rating_handlers()
     loop = _LOOP()
-    _, component, model_id, _ = loop.run_until_complete(
-        _structure_over_a_burning_cost_model(database, blob_store, workspace_id)
-    )
 
-    async def _declare() -> None:
-        async with database.unit_of_work() as session:
-            row = await session.get(ModelRow, model_id)
-            assert row is not None
-            row.spec = {
-                **row.spec,
-                "loss_treatment": {
-                    "kind": "capped", "cap_minor": 10000, "restoration_loading": 1.15,
-                },
-            }
+    async def _approved_treated_model() -> str:
+        # The treatment is fitted into the model: a fitted Model's spec cannot be updated.
+        actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+        peril = await _burning_cost_peril(
+            database, blob_store, workspace_id, actor, version_id, area, split,
+            loss_treatment=LossTreatment(kind="capped", cap_minor=10000, restoration_loading=1.15),
+        )
+        ref = str(peril.burning_cost_model)
+        await _set_model_status(database, await _model_id(database, ref), ModelStatus.APPROVED)
+        return ref
 
-    loop.run_until_complete(_declare())
+    component = loop.run_until_complete(_approved_treated_model())
     body = _glm_algorithm(component, {"area": "area", "exposure_years": "exposure_years"})
     created = client.post("/api/v1/rating-algorithms", json=body, headers=admin_headers)
     assert created.status_code == 201, created.text
