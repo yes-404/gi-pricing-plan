@@ -1140,6 +1140,7 @@ echo "SELECT id, action FROM audit_events WHERE action NOT IN ('blob.garbage_col
 echo "SELECT sha256, media_type, bytes, ref_count, created_at FROM blobs WHERE sha256 = :'d';" \
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
 # 6. Is it one of the two never-release kinds? Prints no row if its media type is neither; a row means STOP.
+#    The media type is the one recorded at the FIRST store of those bytes (a later `put` of the same bytes keeps it).
 echo "SELECT sha256, media_type FROM blobs WHERE sha256 = :'d' AND media_type IN ('application/x-ndjson', 'application/x-parquet');" \
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
 ```
@@ -1157,7 +1158,9 @@ docker compose -f deploy/docker-compose.yml stop worker-compute worker-scoring w
 docker compose -f deploy/docker-compose.yml ps --status running worker-compute worker-scoring worker-io worker-default
 ```
 
-The second command must print no service row. A worker stops by Celery's warm shutdown (the compose file's comment at line
+The second command must print no service row. It sees only compose services: a worker run outside compose, on the host
+or in another container, is not in its list. Check for one by process, `pgrep -af "celery.*app.worker.entrypoint"`, which
+must print no line (and the same on every host that runs a worker). A worker stops by Celery's warm shutdown (the compose file's comment at line
 149) with a stop grace period of 20 s (`stop_grace_period`, `deploy/docker-compose.yml:172`, the workers' anchor): a job
 that does not finish in that time is killed with its worker, and what its units of work already committed stays committed.
 Without this step a `rate_table.diff` or `rate_table.diff_cells` job in flight could hold a reference to a blob the checks found
@@ -1171,9 +1174,13 @@ docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blob
 ```
 
 The next run finds the row at count 0 and collects it if no place names it by then; a place that names it keeps it,
-whatever the count holds. Step (E): start the workers again, `docker compose -f deploy/docker-compose.yml start worker-compute
-worker-scoring worker-io worker-default`, and read `ps --status running` for the four services. The command lowers one count and touches no other column. It is an operator's act outside
+whatever the count holds. The command lowers one count and touches no other column. It is an operator's act outside
 the audit trail: it writes no audit event. An audited release is a later Work.
+
+Step (E): start the workers again, `docker compose -f deploy/docker-compose.yml start worker-compute worker-scoring
+worker-io worker-default`, and read `ps --status running` for the four services. After the migration that installs the
+collector's function (the same step (A) applied before it), start ONLY workers of the new release: an old-release worker
+started again writes places without the rules this release adds.
 
 Not verified by a run: the six checks and the worker steps were not run against a database; the release command's text
 is the one a throwaway database copy was given in an earlier window.
