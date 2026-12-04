@@ -1318,9 +1318,9 @@
         "title": "AuditEventListing",
         "type": "object"
       },
-      "Backtest": {
+      "BacktestRead": {
         "additionalProperties": false,
-        "description": "The persisted artifact (`02` §4.12, FR-187).\n\nImmutable, and enforced at the privilege layer as well as here (FR-43): a backtest\nis what a monitoring review and a re-approval argue from, and evidence that can change\nafter the decision is not evidence.\n\nNo slug and no version of its own, for the reason `Diagnostics` and `ModelComparison`\nhave none — it is always reached by id, from the Job that produced it or the record that\ncites it. Unlike `Diagnostics` it is **not** one-per-model: a model backtested against\nfour quarters has four, which is the point.",
+        "description": "A Backtest (`02` §4.12), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "computed_at": {
             "format": "date-time",
@@ -1354,6 +1354,9 @@
             "title": "Model Id",
             "type": "string"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "summary": {
             "$ref": "#/components/schemas/BacktestSummary"
           }
@@ -1363,9 +1366,10 @@
           "model_id",
           "dataset_version_id",
           "computed_at",
-          "summary"
+          "summary",
+          "provenance"
         ],
-        "title": "Backtest",
+        "title": "BacktestRead",
         "type": "object"
       },
       "BacktestSummary": {
@@ -1856,6 +1860,29 @@
         "title": "BlobRef",
         "type": "object"
       },
+      "BlobStoreUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "description": "Their total size in bytes.",
+            "minimum": 0.0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "objects": {
+            "description": "The number of blobs.",
+            "minimum": 0.0,
+            "title": "Objects",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "objects",
+          "bytes"
+        ],
+        "title": "BlobStoreUsage",
+        "type": "object"
+      },
       "Body_import_rate_table_api_v1_rate_tables__slug___version__import_post": {
         "properties": {
           "confirm": {
@@ -2029,6 +2056,33 @@
           "compiled_at"
         ],
         "title": "BundleMetadata",
+        "type": "object"
+      },
+      "CacheCount": {
+        "additionalProperties": false,
+        "description": "Lookups of one cache since this API process started (`07` §4.6).\n\nA lookup that ended in an error is counted as neither a hit nor a miss.",
+        "properties": {
+          "hits": {
+            "minimum": 0.0,
+            "title": "Hits",
+            "type": "integer"
+          },
+          "misses": {
+            "minimum": 0.0,
+            "title": "Misses",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "hits",
+          "misses"
+        ],
+        "title": "CacheCount",
         "type": "object"
       },
       "CalibrationBin": {
@@ -5024,10 +5078,24 @@
         "title": "DerivedFrom",
         "type": "object"
       },
-      "Diagnostics": {
+      "DiagnosticsRead": {
         "additionalProperties": false,
-        "description": "The persisted artifact (`02` §4, `diagnostics.schema.json`).\n\nImmutable: computed at fit time and read thereafter (FR-170).\n\n`gbm` is populated from the GBM slice on (FR-174) and is `None` for a GLM, which\nis the honest reading of \"GBM-specific\".\n\n`cross_validation` is populated iff the fit's `GlmSpec.select_by == \"cv\"`\n(FR-112, FR-182, the regularisation-and-CV slice, 2026-08-21) and `None`\notherwise — a fixed-alpha GLM or a GBM was never cross-validated, and `None` is the\nhonest reading of that.\n\n**`backtest` was here and is gone (2026-08-18).** It was declared from Phase 0 and typed\n`None`, and nothing could ever have populated it. FR-170 makes these diagnostics\ncomputed once at fit time and read thereafter, while FR-187's backtest runs against\na *later* Dataset Version — after this artifact is written, and again for every period\nafter that, which one field has no room for. It is its own artifact (`backtests.Backtest`,\n`02` §4.12), and FR-187 carries the amendment. The same removal, for the same\nreason, that `PartitionDiagnostics.double_lift` got.",
+        "description": "A model's Diagnostics (`02` FR-170), with its `Provenance` (`00` FR-2159).\n\n`chained_factors` (`02` FR-109, §5.1): the slugs of the model's Factors on a chained\ngrouping, those that have a finer level. The read composes it from the model's definition\nby the rule the fit uses, never from data (FR-170), so a client can tell \"no finer level\"\nfrom \"fitted before the finer level was stored\" without a rule of its own. The route always\nsets it, to an empty tuple when no Factor has a finer level; the `None` default only keeps\nthe field optional in the contract and the generated client, as `finer_level_ae` is.",
         "properties": {
+          "chained_factors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chained Factors"
+          },
           "complexity": {
             "$ref": "#/components/schemas/ComplexityDiagnostic"
           },
@@ -5040,6 +5108,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/CrossValidationDiagnostics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finer_level_ae": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinerLevelDiagnostics"
               },
               {
                 "type": "null"
@@ -5088,6 +5166,9 @@
             "title": "Model Id",
             "type": "string"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "universal": {
             "$ref": "#/components/schemas/UniversalDiagnostics"
           }
@@ -5097,9 +5178,10 @@
           "model_id",
           "computed_at",
           "universal",
-          "complexity"
+          "complexity",
+          "provenance"
         ],
-        "title": "Diagnostics",
+        "title": "DiagnosticsRead",
         "type": "object"
       },
       "DictionaryUpdate": {
@@ -5370,9 +5452,9 @@
         "title": "DislocationOutcomes",
         "type": "object"
       },
-      "DislocationRun": {
+      "DislocationRunRead": {
         "additionalProperties": false,
-        "description": "03 §4.6; the four attribution fields are present together or not at all.",
+        "description": "A Dislocation Run (`03` §4.6), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "abs_change_pct_quantiles": {
             "anyOf": [
@@ -5530,6 +5612,9 @@
             "title": "Portfolio Dataset Version Id",
             "type": "string"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "totals": {
             "$ref": "#/components/schemas/DislocationTotals"
           }
@@ -5542,9 +5627,10 @@
           "exposure_years",
           "totals",
           "outcomes",
-          "distribution"
+          "distribution",
+          "provenance"
         ],
-        "title": "DislocationRun",
+        "title": "DislocationRunRead",
         "type": "object"
       },
       "DislocationSpec": {
@@ -6786,6 +6872,35 @@
         "title": "FactorCreate",
         "type": "object"
       },
+      "FactorFinerLevels": {
+        "additionalProperties": false,
+        "description": "The finer levels of one Factor on a chained grouping, finest first (FR-109).\n\n`factor` is the Factor's slug, as `AeCell.factor` names it; `grouping` is the slug of the\ngrouping the Factor is fitted on, the level each of `levels` is finer than. Only a Factor\nwhose grouping has a parent has an entry: a grouping with no parent has no finer level.",
+        "properties": {
+          "factor": {
+            "title": "Factor",
+            "type": "string"
+          },
+          "grouping": {
+            "title": "Grouping",
+            "type": "string"
+          },
+          "levels": {
+            "items": {
+              "$ref": "#/components/schemas/FinerLevelAe"
+            },
+            "minItems": 1,
+            "title": "Levels",
+            "type": "array"
+          }
+        },
+        "required": [
+          "factor",
+          "grouping",
+          "levels"
+        ],
+        "title": "FactorFinerLevels",
+        "type": "object"
+      },
       "FactorIntent": {
         "description": "What a factor is *for* (FR-88).\n\n`control` is the load-bearing one: a variable present to absorb variance but never to\nbe rated on — year of account is the standard example. `03` refuses a `control` factor\nreaching a rate table, which only works because the intent is declared here rather than\ninferred later from a name.",
         "enum": [
@@ -6911,6 +7026,78 @@
           "message"
         ],
         "title": "FieldError",
+        "type": "object"
+      },
+      "FinerLevelAe": {
+        "additionalProperties": false,
+        "description": "FR-171's actual versus expected at one level finer than a Factor's own grouping (FR-109).\n\n`name` is the level: the deepest grouping's `column` for the finest, then the slug of each\ngrouping of the chain that produces a coarser one (decision #1908, option (B)). `cells` are\nthe values the chain rebuilt, each an `AeCell` computed by the same arithmetic as\n`PartitionDiagnostics.ae_by_factor`.\n\nThe rows the chain could not rebuild (the column absent, a null, or a value a grouping\nrefuses under `error`) are one named row of their own, \"not available\", with their count,\nexposure, actual and expected, so the level's totals equal the partition's (the\nmaintainer's ruling of 2026-11-17 on #1506). They are never dropped, and a level whose\ncolumn is absent is that row and no cells, never an empty table.",
+        "properties": {
+          "cells": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AeCell"
+            },
+            "title": "Cells",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "unavailable_actual": {
+            "description": "The not-available rows' weighted actual, the same quantity as AeCell.actual. A diagnostic figure, not a rating amount, so it is a float as AeCell's are; the money rule (integer minor units, or Decimal in the rating path) does not apply.",
+            "title": "Unavailable Actual",
+            "type": "number"
+          },
+          "unavailable_expected": {
+            "description": "The not-available rows' weighted expected (the model's fitted mean), the same quantity as AeCell.expected. A diagnostic figure, not a rating amount, so a float.",
+            "title": "Unavailable Expected",
+            "type": "number"
+          },
+          "unavailable_exposure": {
+            "description": "Exact decimal as a string; never a binary float (FR-10).",
+            "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+            "title": "Unavailable Exposure",
+            "type": "string"
+          },
+          "unavailable_rows": {
+            "minimum": 0.0,
+            "title": "Unavailable Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "unavailable_rows",
+          "unavailable_exposure",
+          "unavailable_actual",
+          "unavailable_expected"
+        ],
+        "title": "FinerLevelAe",
+        "type": "object"
+      },
+      "FinerLevelDiagnostics": {
+        "additionalProperties": false,
+        "description": "FR-109's finer-level A/E for train and holdout, side by side (FR-183).\n\nEach partition is over the rows and fitted means its `UniversalDiagnostics` partition's\n`ae_by_factor` reads, so it carries that partition's weighting (FR-184). One entry per\nFactor whose grouping has a parent; `()` on both means computed, and no Factor is chained.",
+        "properties": {
+          "holdout": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FactorFinerLevels"
+            },
+            "title": "Holdout",
+            "type": "array"
+          },
+          "train": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FactorFinerLevels"
+            },
+            "title": "Train",
+            "type": "array"
+          }
+        },
+        "title": "FinerLevelDiagnostics",
         "type": "object"
       },
       "FloorAndCapOperation": {
@@ -9467,7 +9654,7 @@
       },
       "JobError": {
         "additionalProperties": false,
-        "description": "A typed failure (FR-403).\n\n`code` is the contract and `retryable` decides whether the platform will try again;\n`detail` carries the field-level cause where the failure is deterministic, which is\nwhat lets the UI point at the offending input instead of showing a stack trace.",
+        "description": "A typed failure (FR-403).\n\n`code` is the contract and `retryable` decides whether the platform will try again;\n`detail` carries the field-level cause where the failure is deterministic, which is\nwhat lets the UI point at the offending input instead of showing a stack trace.\n`location` is the typed form of that pointer (#1917): identifiers of the caller's own\nartifact, never a submitted value.",
         "properties": {
           "code": {
             "pattern": "^[A-Z][A-Z0-9_]*$",
@@ -9476,8 +9663,19 @@
           },
           "detail": {
             "additionalProperties": true,
+            "description": "`detail` never carries the key `_location`; the location is its own field.",
             "title": "Detail",
             "type": "object"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobErrorLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "message": {
             "title": "Message",
@@ -9506,6 +9704,162 @@
           "retryable"
         ],
         "title": "JobError",
+        "type": "object"
+      },
+      "JobErrorLocation": {
+        "additionalProperties": false,
+        "description": "Where in the caller's own artifact a deterministic refusal points (#1917, `07` §4.1).\n\nIdentifiers only: a step id, a path inside that step, a reference, a name the artifact\nitself declares. **Never a submitted value** is what the raise sites guarantee, by filling\nthis only from the caller's own artifact; no pattern can prove it. The model gives `ref` and\n`structure` the wire form of an artifact reference (`REF_PATTERN`), `peril` a `PerilCode`\nand every other key a non-empty `str` of at most `LOCATION_TEXT_MAX` characters that holds no\ncontrol character; it refuses any other key, a JSON number and a location with no key set. A\ndigit string such as `\"42\"` is a valid value and is NOT refused. The key set is the one #1911\naccepted.",
+        "properties": {
+          "factor": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Factor"
+          },
+          "feature": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Feature"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "interaction": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interaction"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "objective": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Objective"
+          },
+          "operand": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operand"
+          },
+          "peril": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z][A-Z0-9_]{0,31}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peril"
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "pattern": "^((banding|custom_metric|custom_objective|dataset|dataset_version|deployment|dossier|gipp_check|grouping|model|monitor|optimisation_run|peril_structure|rate_table|rating_algorithm|rating_version|reference_table|regression_suite|sub_graph|validation_rule|validation_rule_set):[a-z0-9][a-z0-9-]{1,62}|factor:[a-z0-9][a-z0-9_-]{1,62})@[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref"
+          },
+          "step_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+(?![\\s\\S])",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Id"
+          },
+          "structure": {
+            "anyOf": [
+              {
+                "pattern": "^((banding|custom_metric|custom_objective|dataset|dataset_version|deployment|dossier|gipp_check|grouping|model|monitor|optimisation_run|peril_structure|rate_table|rating_algorithm|rating_version|reference_table|regression_suite|sub_graph|validation_rule|validation_rule_set):[a-z0-9][a-z0-9-]{1,62}|factor:[a-z0-9][a-z0-9_-]{1,62})@[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Structure"
+          }
+        },
+        "title": "JobErrorLocation",
         "type": "object"
       },
       "JobKind": {
@@ -10403,9 +10757,9 @@
         "title": "Me",
         "type": "object"
       },
-      "MetricCertificate": {
+      "MetricCertificateRead": {
         "additionalProperties": false,
-        "description": "The identity around `CertificateResult` — the ADR-703 split §4.7 already uses.",
+        "description": "A Custom Metric's certificate (`02` §4.13), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "certified_at": {
             "format": "date-time",
@@ -10439,6 +10793,9 @@
             "title": "Metric Version",
             "type": "integer"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "result": {
             "$ref": "#/components/schemas/CertificateResult"
           }
@@ -10448,9 +10805,10 @@
           "custom_metric_id",
           "metric_version",
           "certified_at",
-          "result"
+          "result",
+          "provenance"
         ],
-        "title": "MetricCertificate",
+        "title": "MetricCertificateRead",
         "type": "object"
       },
       "MetricDirection": {
@@ -10704,9 +11062,9 @@
         "title": "Model",
         "type": "object"
       },
-      "ModelComparison": {
+      "ModelComparisonRead": {
         "additionalProperties": false,
-        "description": "The persisted comparison artifact (`02` §4.11, FR-186).\n\nImmutable, and enforced at the privilege layer as well as here (FR-43): an approval\ncites this, and evidence that can change after the approval is not evidence.\n\nIt has no slug and no version of its own, for the reason `Diagnostics` has none — it is\nalways reached by id, from the Job that produced it or the approval that cites it.",
+        "description": "A Model Comparison (`02` §4.11), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "computed_at": {
             "format": "date-time",
@@ -10730,6 +11088,9 @@
             ],
             "title": "Job Id"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "summary": {
             "$ref": "#/components/schemas/ComparisonSummary"
           }
@@ -10737,9 +11098,10 @@
         "required": [
           "id",
           "computed_at",
-          "summary"
+          "summary",
+          "provenance"
         ],
-        "title": "ModelComparison",
+        "title": "ModelComparisonRead",
         "type": "object"
       },
       "ModelCreate": {
@@ -10996,9 +11358,9 @@
         "title": "ObjectiveBackend",
         "type": "string"
       },
-      "ObjectiveCertificate": {
+      "ObjectiveCertificateRead": {
         "additionalProperties": false,
-        "description": "The persisted certificate (§4.7, FR-146).\n\nImmutable, for the reason `Backtest` is: it is what an approval argues from, and\nevidence that can change after the decision is not evidence. Attached to one objective\n*version* — re-certifying produces another row rather than editing this one, so the\nhistory of what was believed when survives a library upgrade.",
+        "description": "A Custom Objective's certificate (`02` §4.7), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "certified_at": {
             "format": "date-time",
@@ -11032,6 +11394,9 @@
             "title": "Objective Version",
             "type": "integer"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "result": {
             "$ref": "#/components/schemas/CertificateResult"
           }
@@ -11041,9 +11406,10 @@
           "custom_objective_id",
           "objective_version",
           "certified_at",
-          "result"
+          "result",
+          "provenance"
         ],
-        "title": "ObjectiveCertificate",
+        "title": "ObjectiveCertificateRead",
         "type": "object"
       },
       "ObjectiveKind": {
@@ -13229,9 +13595,50 @@
         "title": "ProblemDetail",
         "type": "object"
       },
-      "Profile": {
+      "ProfileComparison": {
         "additionalProperties": false,
-        "description": "The profile artifact for one Dataset Version (`01` §4.7, FR-60/61/62).",
+        "description": "The comparison the distributional validation layer consumes (FR-63).\n\nThe same computation serves an on-demand UI comparison and the `VR-DST-*` rules, so a\nrule's verdict and the screen an actuary is looking at cannot disagree.",
+        "properties": {
+          "columns": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ColumnComparison"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "current_version_id": {
+            "format": "uuid",
+            "title": "Current Version Id",
+            "type": "string"
+          },
+          "reference_version_id": {
+            "format": "uuid",
+            "title": "Reference Version Id",
+            "type": "string"
+          },
+          "row_count_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Count Ratio"
+          }
+        },
+        "required": [
+          "current_version_id",
+          "reference_version_id"
+        ],
+        "title": "ProfileComparison",
+        "type": "object"
+      },
+      "ProfileRead": {
+        "additionalProperties": false,
+        "description": "A Profile (`01` §4.7), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "columns": {
             "default": [],
@@ -13283,6 +13690,9 @@
             "title": "One Ways",
             "type": "array"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "row_count": {
             "minimum": 0.0,
             "title": "Row Count",
@@ -13298,50 +13708,10 @@
           "id",
           "dataset_version_id",
           "computed_at",
-          "row_count"
+          "row_count",
+          "provenance"
         ],
-        "title": "Profile",
-        "type": "object"
-      },
-      "ProfileComparison": {
-        "additionalProperties": false,
-        "description": "The comparison the distributional validation layer consumes (FR-63).\n\nThe same computation serves an on-demand UI comparison and the `VR-DST-*` rules, so a\nrule's verdict and the screen an actuary is looking at cannot disagree.",
-        "properties": {
-          "columns": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/ColumnComparison"
-            },
-            "title": "Columns",
-            "type": "array"
-          },
-          "current_version_id": {
-            "format": "uuid",
-            "title": "Current Version Id",
-            "type": "string"
-          },
-          "reference_version_id": {
-            "format": "uuid",
-            "title": "Reference Version Id",
-            "type": "string"
-          },
-          "row_count_ratio": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Row Count Ratio"
-          }
-        },
-        "required": [
-          "current_version_id",
-          "reference_version_id"
-        ],
-        "title": "ProfileComparison",
+        "title": "ProfileRead",
         "type": "object"
       },
       "Progress": {
@@ -13502,6 +13872,72 @@
         "title": "PropertyResult",
         "type": "object"
       },
+      "Provenance": {
+        "additionalProperties": false,
+        "description": "Where a governed artifact came from: itself, the Job that produced it, and its subjects.\n\nRead-side (`00` FR-2159): composed by the API on every read of the ten shapes, and never\npersisted. `produced_by_job_id` is the artifact's stored `job_id`; null means none was\nrecorded, which a view shows as \"not recorded\". It is required and has no default, so a\ncomposer that forgets it fails rather than silently stating \"not recorded\".\n`subject_refs` is never empty for a shape with a governed parent, and its order is\nFR-2159's: `ModelComparison` in `summary.model_refs` order, `DislocationRun` baseline then\ncandidate, `RegressionRun` suite then rating version.\n\n`unnamed_subjects` counts the governed parents whose stored reference cannot be read, for\nexample a model whose family slug is outside the `refs` grammar (nothing holds family\nslugs to it). Such a parent is left out of `subject_refs` and counted here, so a read that\nworked before provenance never fails on it and never drops it silently. It is null when\nevery parent is named. Decided on #1961 (comment 7060609084, point 2) and recorded as\nADR-2170: #1868's \"never empty\" stands for every parent the reference form can name.",
+        "properties": {
+          "entity_id": {
+            "format": "uuid",
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "entity_type": {
+            "enum": [
+              "validation_report",
+              "profile",
+              "diagnostics",
+              "model_comparison",
+              "backtest",
+              "regression_run",
+              "objective_certificate",
+              "dislocation_run",
+              "metric_certificate",
+              "transparency_artifact"
+            ],
+            "title": "Entity Type",
+            "type": "string"
+          },
+          "produced_by_job_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Produced By Job Id"
+          },
+          "subject_refs": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "title": "Subject Refs",
+            "type": "array"
+          },
+          "unnamed_subjects": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unnamed Subjects"
+          }
+        },
+        "required": [
+          "entity_type",
+          "entity_id",
+          "produced_by_job_id",
+          "subject_refs"
+        ],
+        "title": "Provenance",
+        "type": "object"
+      },
       "QuantileCrossing": {
         "additionalProperties": false,
         "description": "Whether this bound contradicts its counterpart, over the fit population (FR-199).\n\nOn the **second** bound's diagnostics. The first has no counterpart to cross when it is\nfitted, and FR-170 computes diagnostics once at fit time and reads them thereafter\n— so the moment both boosters exist is the moment the second one is fitted, and there is\nno later pass in which to fill this in.\n\n`counterpart_model_id` names the model it was compared against, so a reader is not left\ninferring it from the alpha.\n\n**Crossing is reported, never repaired.** A pair whose lower bound exceeds its upper at\nsome rows does not describe one distribution, and reordering the two would produce an\ninterval that looks well formed and means nothing (OQ-574).\n\n`None` on every model that is not the second bound of a pair.",
@@ -13534,6 +13970,32 @@
           "worst_gap"
         ],
         "title": "QuantileCrossing",
+        "type": "object"
+      },
+      "QueueDepth": {
+        "additionalProperties": false,
+        "description": "Jobs of one kind in one non-terminal status. A kind with none has no entry.",
+        "properties": {
+          "depth": {
+            "minimum": 1.0,
+            "title": "Depth",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "status",
+          "depth"
+        ],
+        "title": "QueueDepth",
         "type": "object"
       },
       "QuoteContext": {
@@ -16019,9 +16481,9 @@
         "title": "RegressionProperty",
         "type": "object"
       },
-      "RegressionRun": {
+      "RegressionRunRead": {
         "additionalProperties": false,
-        "description": "The execution record of a Regression Suite run (03 §4.9, FR-260, FR-261).",
+        "description": "A Regression Run (`03` §4.9), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "bundle_hash": {
             "pattern": "^sha256:[a-f0-9]{64}$",
@@ -16073,6 +16535,9 @@
             "title": "Property Results",
             "type": "array"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "rating_version_ref": {
             "$ref": "#/components/schemas/ArtifactRef"
           },
@@ -16101,9 +16566,10 @@
           "generation",
           "cases_blob",
           "golden_results",
-          "property_results"
+          "property_results",
+          "provenance"
         ],
-        "title": "RegressionRun",
+        "title": "RegressionRunRead",
         "type": "object"
       },
       "RegressionRunSummary": {
@@ -17644,6 +18110,10 @@
           "resolved_from": {
             "$ref": "#/components/schemas/SettingSource"
           },
+          "scope": {
+            "$ref": "#/components/schemas/SettingScope",
+            "description": "The levels this setting may be set at, as the settings registry declares them: `workspace`, `workspace_or_environment` or `environment` (FR-446). A workspace-level write to an `environment` setting is refused. Required on every resolution; the registry is its only source."
+          },
           "type": {
             "$ref": "#/components/schemas/SettingType"
           }
@@ -17653,10 +18123,21 @@
           "effective_value",
           "resolved_from",
           "candidates",
-          "type"
+          "type",
+          "scope"
         ],
         "title": "SettingResolution",
         "type": "object"
+      },
+      "SettingScope": {
+        "description": "The levels a setting may be set at (FR-446, `RL-1311` item 1).",
+        "enum": [
+          "workspace",
+          "workspace_or_environment",
+          "environment"
+        ],
+        "title": "SettingScope",
+        "type": "string"
       },
       "SettingSource": {
         "description": "Which layer supplied a value. Ordered by precedence, highest first.",
@@ -18529,6 +19010,79 @@
         "title": "SwitchWorkspaceRequest",
         "type": "object"
       },
+      "SystemStatus": {
+        "additionalProperties": false,
+        "description": "The response of `GET /api/v1/admin/status` (`07` §4.6).",
+        "properties": {
+          "blob_store": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlobStoreUsage"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Blob count and size. `null` means the database could not be read, never an object of zeros: zeros mean the read succeeded and there are no blobs."
+          },
+          "caches": {
+            "items": {
+              "$ref": "#/components/schemas/CacheCount"
+            },
+            "title": "Caches",
+            "type": "array"
+          },
+          "components": {
+            "description": "One entry per registered readiness probe.",
+            "items": {
+              "$ref": "#/components/schemas/ComponentHealth"
+            },
+            "title": "Components",
+            "type": "array"
+          },
+          "queues": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/QueueDepth"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Jobs per kind and non-terminal status. `null` means the database could not be read, never an empty list: an empty list means the read succeeded and nothing is queued.",
+            "title": "Queues"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The database's migration revision (its `alembic_version` table). `null` means the database could not be read; it is never shown as empty (decision of 2026-11-21 on #1505, comment 7070124577).",
+            "title": "Schema Version"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ComponentStatus",
+            "description": "The readiness verdict over the components as this route reports them, a failed database read included, so it can be `down` while `/readyz`, read at the same moment, is `up`. It is decided by the components that gate readiness, so `redis` can be down while this is up."
+          }
+        },
+        "required": [
+          "status",
+          "components",
+          "schema_version",
+          "queues",
+          "blob_store",
+          "caches"
+        ],
+        "title": "SystemStatus",
+        "type": "object"
+      },
       "TableCreate": {
         "additionalProperties": false,
         "properties": {
@@ -18848,9 +19402,9 @@
         "title": "TransitionRequest",
         "type": "object"
       },
-      "TransparencyArtifact": {
+      "TransparencyArtifactRead": {
         "additionalProperties": false,
-        "description": "The persisted artifact (`02` §4.9, FR-132, FR-133, FR-134, FR-136, FR-140).\n\nImmutable once written, like every other artifact here: it is the evidence a Rating\nVersion's approval was granted against (FR-136), and evidence that can change\nafter the decision is not evidence.",
+        "description": "A Transparency Artifact (`02` §4.9), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -18915,6 +19469,9 @@
             ],
             "title": "Monotonicity Verified"
           },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
           "shap_summary": {
             "anyOf": [
               {
@@ -18930,9 +19487,10 @@
           "id",
           "model_id",
           "created_at",
-          "fidelity_statement"
+          "fidelity_statement",
+          "provenance"
         ],
-        "title": "TransparencyArtifact",
+        "title": "TransparencyArtifactRead",
         "type": "object"
       },
       "TweediePowerFit": {
@@ -19672,9 +20230,9 @@
         "title": "ValidationLayer",
         "type": "string"
       },
-      "ValidationReportView": {
+      "ValidationReportRead": {
         "additionalProperties": false,
-        "description": "A report **as presented** (`01` §4.6): the artifact, plus the outcome derived from it.\n\nNever stored. The stored body is `ValidationReport`, and it stays free of both keys because\nit is the artifact (`ValidationReportRow`); `extra=\"forbid\"` there refuses this shape, so a\nview cannot be read back as a report. `overall` and `counts` are fields so the published\ncontract and the `01` §4.6 example hold them, and checked so neither is ever assigned.",
+        "description": "A Validation Report as presented (`01` §4.6), with its `Provenance` (`00` FR-2159).",
         "properties": {
           "counts": {
             "$ref": "#/components/schemas/ReportCounts"
@@ -19716,6 +20274,9 @@
           },
           "overall": {
             "$ref": "#/components/schemas/OverallOutcome"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
           },
           "reference_dataset_version_id": {
             "anyOf": [
@@ -19760,9 +20321,10 @@
           "started_at",
           "finished_at",
           "overall",
-          "counts"
+          "counts",
+          "provenance"
         ],
-        "title": "ValidationReportView",
+        "title": "ValidationReportRead",
         "type": "object"
       },
       "ValidationRule": {
@@ -19985,6 +20547,10 @@
       "VersionInfo": {
         "additionalProperties": false,
         "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
           "environment": {
             "title": "Environment",
             "type": "string"
@@ -20001,6 +20567,7 @@
         "required": [
           "service",
           "version",
+          "commit",
           "environment"
         ],
         "title": "VersionInfo",
@@ -20216,6 +20783,92 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/status": {
+      "get": {
+        "operationId": "get_system_status_api_v1_admin_status_get",
+        "parameters": [
+          {
+            "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+            "in": "header",
+            "name": "Workspace-Id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+              "title": "Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not permitted"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Rate limited"
+          }
+        },
+        "summary": "System status",
+        "tags": [
+          "platform"
+        ]
+      }
+    },
     "/api/v1/approval-policy": {
       "get": {
         "operationId": "get_policy_api_v1_approval_policy_get",
@@ -23404,6 +24057,7 @@
     },
     "/api/v1/custom-metrics/{metric_id}/certificate": {
       "get": {
+        "description": "The latest certificate (FR-157), with its `provenance` (FR-2159).",
         "operationId": "get_metric_certificate_api_v1_custom_metrics__metric_id__certificate_get",
         "parameters": [
           {
@@ -23440,7 +24094,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MetricCertificate"
+                  "$ref": "#/components/schemas/MetricCertificateRead"
                 }
               }
             },
@@ -24532,7 +25186,7 @@
     },
     "/api/v1/custom-objectives/{objective_id}/certificate": {
       "get": {
-        "description": "**Added to `02` §5.1 with this slice** (FR-166).\n\nWithout it the certificate is produced by a Job and readable nowhere — and it is what\nan approver is asked to read (`06` §4.2 names `objective_certificate` as the evidence).",
+        "description": "**Added to `02` §5.1 with this slice** (FR-166).\n\nWithout it the certificate is produced by a Job and readable nowhere — and it is what\nan approver is asked to read (`06` §4.2 names `objective_certificate` as the evidence).\nIt carries its `provenance` (FR-2159).",
         "operationId": "get_certificate_api_v1_custom_objectives__objective_id__certificate_get",
         "parameters": [
           {
@@ -24569,7 +25223,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ObjectiveCertificate"
+                  "$ref": "#/components/schemas/ObjectiveCertificateRead"
                 }
               }
             },
@@ -25924,7 +26578,7 @@
     },
     "/api/v1/dataset-versions/{version_id}/profile": {
       "get": {
-        "description": "FR-60. Read, never recomputed (FR-62).",
+        "description": "FR-60. Read, never recomputed (FR-62), with its `provenance` (FR-2159).",
         "operationId": "get_profile_api_v1_dataset_versions__version_id__profile_get",
         "parameters": [
           {
@@ -25961,7 +26615,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Profile"
+                  "$ref": "#/components/schemas/ProfileRead"
                 }
               }
             },
@@ -28836,7 +29490,7 @@
     },
     "/api/v1/dislocation-runs/{run_id}": {
       "get": {
-        "description": "**200** with the persisted artifact (FR-265); **404** `NOT_FOUND` for an unknown id or\nanother workspace's.",
+        "description": "**200** with the persisted artifact (FR-265) and its `provenance` (FR-2159); **404**\n`NOT_FOUND` for an unknown id or another workspace's.",
         "operationId": "get_dislocation_run_api_v1_dislocation_runs__run_id__get",
         "parameters": [
           {
@@ -28873,7 +29527,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DislocationRun"
+                  "$ref": "#/components/schemas/DislocationRunRead"
                 }
               }
             },
@@ -33107,7 +33761,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Backtest"
+                  "$ref": "#/components/schemas/BacktestRead"
                 }
               }
             },
@@ -33376,7 +34030,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ModelComparison"
+                  "$ref": "#/components/schemas/ModelComparisonRead"
                 }
               }
             },
@@ -34137,7 +34791,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TransparencyArtifact"
+                  "$ref": "#/components/schemas/TransparencyArtifactRead"
                 }
               }
             },
@@ -34520,7 +35174,7 @@
     },
     "/api/v1/models/{slug}/diagnostics": {
       "get": {
-        "description": "The evidence behind a fitted model (FR-170, `02` §5.1).\n\nRead, never recomputed. FR-170 makes diagnostics a product of the fit, so this\nendpoint returns what that fit recorded — a screen that recalculated them would be\nshowing numbers no approval could cite.\n\n`?version=` selects a model version, like `GET /models/{slug}`; the latest without it.",
+        "description": "The evidence behind a fitted model (FR-170, `02` §5.1), with its `provenance` (FR-2159).\n\nRead, never recomputed. FR-170 makes diagnostics a product of the fit, so this\nendpoint returns what that fit recorded — a screen that recalculated them would be\nshowing numbers no approval could cite.\n\n`?version=` selects a model version, like `GET /models/{slug}`; the latest without it.\n\nFR-109's finer-level A/E is part of what is returned (`finer_level_ae`, train and holdout):\nevery level of every chained Factor without `?level=`, and with it that level only, for\neach chained Factor that has it. A `level` that is not a level of a chain on the model's\ngroupings is `422 VALIDATION_FAILED`. The valid levels are the stored ones, so the\nparameter is a string checked against the artifact, not an enum. It filters what the fit\nstored and computes nothing (FR-170). `null` is a model fitted before the field was\nstored, with or without `level`, and only a refit gives it one (#1870 (b)).",
         "operationId": "get_model_diagnostics_api_v1_models__slug__diagnostics_get",
         "parameters": [
           {
@@ -34550,6 +35204,23 @@
             }
           },
           {
+            "in": "query",
+            "name": "level",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Level"
+            }
+          },
+          {
             "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
             "in": "header",
             "name": "Workspace-Id",
@@ -34573,7 +35244,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Diagnostics"
+                  "$ref": "#/components/schemas/DiagnosticsRead"
                 }
               }
             },
@@ -38458,7 +39129,7 @@
     },
     "/api/v1/rating-versions/{rating_version_id}/regression-runs/{run_id}": {
       "get": {
-        "description": "The run record. A failing property's `counterexample` is a quote-input fragment, so\nthe read is `rating:read` and workspace-scoped (NFR-499, FR-1221).",
+        "description": "The run record, with its `provenance` (FR-2159). A failing property's `counterexample`\nis a quote-input fragment, so the read is `rating:read` and workspace-scoped (NFR-499,\nFR-1221).",
         "operationId": "get_regression_run_api_v1_rating_versions__rating_version_id__regression_runs__run_id__get",
         "parameters": [
           {
@@ -38505,7 +39176,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RegressionRun"
+                  "$ref": "#/components/schemas/RegressionRunRead"
                 }
               }
             },
@@ -42516,7 +43187,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ValidationReportView"
+                  "$ref": "#/components/schemas/ValidationReportRead"
                 }
               }
             },
