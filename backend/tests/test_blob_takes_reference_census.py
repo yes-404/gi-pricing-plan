@@ -51,6 +51,8 @@ No database; it reads source.
 from __future__ import annotations
 
 import ast
+import asyncio
+from typing import Any, cast
 
 import pytest
 from backend.tests.test_blob_owner_writers import _calls_including_nested, _takes_a_reference, _walk
@@ -60,6 +62,7 @@ from app.platform.blobs import (
     OWNER_WRITERS,
     reference_owner_rows_sql,
     reference_owners,
+    release,
 )
 
 #: Declared ways a body cannot show.
@@ -233,6 +236,50 @@ def test_the_sql_the_release_guard_runs_holds_each_true_place_and_no_false_one()
         else:
             assert piece not in parts, f"the guard's SQL holds the False place {owner.name}"
     assert len(parts) == sum(PINNED_FLAGS.values()), "one query per True place, none twice"
+
+
+class _Result:
+    def first(self) -> tuple[int]:
+        return (0,)  # the decrement reaches zero, so release() goes on to the owner count
+
+    def scalar_one(self) -> int:
+        return 0
+
+
+class _RecordingSession:
+    """Stands in for the session `release()` takes: it keeps the SQL text actually sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def execute(self, statement: Any, params: Any = None) -> _Result:
+        text = getattr(statement, "text", None)
+        if text is not None:
+            self.sent.append(text)
+        return _Result()
+
+    async def flush(self) -> None:
+        return None
+
+
+@pytest.mark.req("FR-420")
+def test_release_sends_each_true_places_digest_query_and_no_false_ones() -> None:
+    """`release()` itself runs against a recording session, so a filter anywhere on the way to the
+    SQL it sends (the count function, the rows function, `release()`) shows in the text."""
+    session = _RecordingSession()
+    asyncio.run(release(cast(Any, session), "a" * 64))
+    counts = [sql for sql in session.sent if sql.startswith("SELECT count(*) FROM (")]
+    assert len(counts) == 1, "release() sent no owner count, or more than one"
+    inner = counts[0].removeprefix("SELECT count(*) FROM (")
+    inner = inner.removesuffix(") AS owned WHERE sha256 = :sha")
+    parts = inner.split(" UNION ALL ")
+    for owner in BLOB_OWNERS:
+        piece = f"({owner.digests})"
+        if PINNED_FLAGS[owner.name]:
+            assert piece in parts, f"release() did not send the True place {owner.name}"
+        else:
+            assert piece not in parts, f"release() sent the False place {owner.name}"
+    assert len(parts) == sum(PINNED_FLAGS.values()), "release() sent one query per True place"
 
 
 @pytest.mark.req("FR-420")
