@@ -444,8 +444,33 @@ async def _fetch_bundle(
     requester: Principal | None = None,
     deployment_hash: str | None = None,
 ) -> CompiledBundle:
-    """Resolve a ref to its hydrated `CompiledBundle`: one metadata read, then either a
-    slot hit or the blob store (RL-921,
+    """The hydrated bundle for `ref` (`_fetch_held` without the digest)."""
+    compiled, _digest = await _fetch_held(
+        source,
+        blob_store,
+        slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+        deployment_hash=deployment_hash,
+    )
+    return compiled
+
+
+async def _fetch_held(
+    source: Database | AsyncSession,
+    blob_store: BlobStore,
+    slot: BundleSlot,
+    *,
+    database: Database,
+    workspace_id: UUID,
+    ref: ArtifactRef,
+    requester: Principal | None = None,
+    deployment_hash: str | None = None,
+) -> tuple[CompiledBundle, str]:
+    """Resolve a ref to its hydrated `CompiledBundle` **and the payload digest it is held
+    under**: one metadata read, then either a slot hit or the blob store (RL-921,
     `docs/plans/2026-08-30-w11-reopen-hooks-and-bundle-resolution-rulings.md`).
 
     The blob key lives on the version's own metadata (RL-915), so this is a single
@@ -470,6 +495,11 @@ async def _fetch_bundle(
     `database` is always the `Database`: a refused bundle's Audit Event is written in its own
     transaction there (`bundle_hydration.hydrate`, FD-1495 B1), and the only path that puts a
     bundle into `slot` is this function's, so the slot holds only what passed the guard.
+
+    **The digest is returned with the bundle, from the row this call read.** A caller that
+    needs it (the batch Job's scratch key, PREPARE's comparison) takes it from here and never
+    asks the slot's ref memo afterwards: another request's eviction between the `put` and that
+    question would drop the memo and leave the bundle without its digest (#1947, `07` §5.1).
     """
     async with reading(source) as session:
         row = await rating_versions_service.resolve_rating_version_ref(
@@ -490,7 +520,7 @@ async def _fetch_bundle(
             compiled = slot.get(content_hash, blob_sha256)
             if compiled is not None:
                 slot.put(ref, compiled, blob_sha256)
-                return compiled
+                return compiled, blob_sha256
 
         blob_row = await session.get(BlobRow, blob_sha256)
         if blob_row is None:
@@ -525,7 +555,7 @@ async def _fetch_bundle(
             payload_sha256=blob_sha256,
         )
     slot.put(ref, compiled, blob_sha256)
-    return compiled
+    return compiled, blob_sha256
 
 
 async def hydrate_for_switch(
@@ -534,7 +564,7 @@ async def hydrate_for_switch(
     """PREPARE's hydration (`PL-1766` D5.9): load the bundle a Deployment names into this
     process's slot, and refuse (so the process does not acknowledge) when what was loaded is
     not the bundle the Deployment recorded."""
-    compiled = await _fetch_bundle(
+    compiled, digest = await _fetch_held(
         database,
         blob_store,
         slot,
@@ -551,12 +581,11 @@ async def hydrate_for_switch(
             f"{message.rating_version_ref} hydrated to {compiled.content_hash}, but the "
             f"Deployment records {message.bundle_hash}.",
         )
-    # `_fetch_bundle` holds the bundle under the pair the row records, so the digest it was held
-    # under is the row's: the process acknowledges only when that is the digest PREPARE names.
+    # `_fetch_held` returns the digest the bundle is held under, the row's: the process
+    # acknowledges only when that is the digest PREPARE names.
     ref = ArtifactRef.parse(message.rating_version_ref)
-    held = slot.held_for(ref)
     await verify_prepare_digest(
-        held=None if held is None else held[1],
+        held=digest,
         named=message.payload_sha256,
         content_hash=compiled.content_hash,
         slot=slot,
@@ -577,7 +606,33 @@ async def _compiled_for(
     requester: Principal | None = None,
     deployment_hash: str | None = None,
 ) -> CompiledBundle:
-    """The hydrated bundle for `ref`, degrading to the slot when metadata storage is down.
+    """The hydrated bundle for `ref` (`_compiled_held_for` without the digest)."""
+    compiled, _digest = await _compiled_held_for(
+        source,
+        blob_store,
+        slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+        deployment_hash=deployment_hash,
+    )
+    return compiled
+
+
+async def _compiled_held_for(
+    source: Database | AsyncSession,
+    blob_store: BlobStore,
+    slot: BundleSlot,
+    *,
+    database: Database,
+    workspace_id: UUID,
+    ref: ArtifactRef,
+    requester: Principal | None = None,
+    deployment_hash: str | None = None,
+) -> tuple[CompiledBundle, str]:
+    """The hydrated bundle for `ref` and the payload digest it is held under, degrading to the
+    slot when metadata storage is down.
 
     NFR-497 requires degradation to *"the last-known-good cached bundle if metadata
     storage is unavailable"*, and the slot's ref-to-hash memo is what makes that reachable:
@@ -591,7 +646,7 @@ async def _compiled_for(
     way: serving one would not be degradation, it would be invention.
     """
     try:
-        return await _fetch_bundle(
+        return await _fetch_held(
             source,
             blob_store,
             slot,
@@ -606,9 +661,9 @@ async def _compiled_for(
     except Exception:
         held = slot.held_for(ref)
         compiled = slot.get(*held) if held is not None else None
-        if compiled is None:
+        if held is None or compiled is None:
             raise
-        return compiled
+        return compiled, held[1]
 
 
 def _as_platform_error(exc: ValueError) -> PlatformError | None:

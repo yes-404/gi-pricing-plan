@@ -7,7 +7,7 @@ No database: the audit write is captured, so these run in the small lane. Pins, 
   request is still refused: the refused-hash memo de-duplicates the event and decides nothing;
 * the refused hash is not left in the slot, and `_compiled_for`'s "store down" degradation
   cannot serve it (a HELD refused bundle is planted);
-* the census: `hydrate` is the only caller of `load_bundle` and `_fetch_bundle` the only
+* the census: `hydrate` is the only caller of `load_bundle` and `_fetch_held` the only
   `slot.put` caller under `backend/src` (instrument proven by a planted second caller).
 """
 
@@ -245,7 +245,7 @@ async def test_a_held_refused_bundle_is_evicted_and_not_served_when_the_store_is
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
 
-    monkeypatch.setattr(score, "_fetch_bundle", store_down)
+    monkeypatch.setattr(score, "_fetch_held", store_down)
     with pytest.raises(ConnectionError):
         await score._compiled_for(
             database,
@@ -293,8 +293,9 @@ def _callers(root: Path, name: str, receiver: str | None) -> list[tuple[str, str
 @pytest.mark.req("FR-243")
 def test_hydrate_is_the_only_caller_of_load_bundle_and_fetch_bundle_the_only_slot_put() -> None:
     assert _callers(SRC, "load_bundle", None) == [("app/platform/bundle_hydration.py", "hydrate")]
-    # Two sites, both in `_fetch_bundle`: the slot-hit memo refresh and the post-hydrate put.
-    assert _callers(SRC, "put", "slot") == [("app/api/score.py", "_fetch_bundle")] * 2
+    # Two sites, both in `_fetch_held` (the pair-returning core `_fetch_bundle` calls): the
+    # slot-hit memo refresh and the post-hydrate put.
+    assert _callers(SRC, "put", "slot") == [("app/api/score.py", "_fetch_held")] * 2
 
 
 @pytest.mark.req("FR-243")
@@ -359,7 +360,7 @@ def test_every_hydrate_caller_passes_the_payload_digest_or_is_listed_with_its_re
     for site in _HYDRATE_WITHOUT_DIGEST:
         assert calls[site] == [False], site
     assert {site for site, calls_ in calls.items() if all(calls_)} == {
-        ("app/api/score.py", "_fetch_bundle"),
+        ("app/api/score.py", "_fetch_held"),
         ("app/platform/bundle_hydration.py", "revalidate"),
         ("app/worker/dislocation_handlers.py", "_compiled"),
         ("app/worker/rating_handlers.py", "prepare"),

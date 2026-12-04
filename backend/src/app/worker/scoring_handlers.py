@@ -50,12 +50,13 @@ RL-922
 (`docs/rulings/RL-00922-the-remediation-is-ruled-into-the-reopen-and-nfr-489-s-verdict-is-ruled-out-of-it-they-are-two-different-things-and-the-record-must-not-merge-them.md`)
 put RL-921's NFR-489 remediation here deliberately, because this is the **second**
 caller that needs a `rating_version_ref -> CompiledBundle` resolution, and
-`app.api.score._compiled_for` is the only one in the repository. `CLAUDE.md` §2: *"Nobody
-hand-writes a shape that already exists"* — a second resolver here would be exactly that,
-and in a pricing platform a diverged shape is a mispricing. This handler's own
-`BundleSlot` is local to one Job run (a fresh instance per invocation, capacity 1, unraised
-per RL-921 §4) — it is not the API process's per-worker slot, and holds nothing across
-Jobs.
+`app.api.score._compiled_for` is the only one in the repository (this handler calls its
+pair-returning core, `_compiled_held_for`, to take the payload digest with the bundle).
+`CLAUDE.md` §2: *"Nobody hand-writes a shape that already exists"* — a second resolver here
+would be exactly that, and in a pricing platform a diverged shape is a mispricing. This
+handler's own `BundleSlot` is local to one Job run (a fresh instance per invocation,
+capacity 1, unraised per RL-921 §4) — it is not the API process's per-worker slot, and holds
+nothing across Jobs.
 
 ## Errors are isolated per row by `score_batch` itself; this counts and, above a
 ## threshold, aborts
@@ -82,7 +83,7 @@ from uuid import UUID
 
 import polars as pl
 
-from app.api.score import _compiled_for
+from app.api.score import _compiled_held_for
 from app.config import load_settings
 from app.db.models import BlobRow
 from app.errors import PlatformError
@@ -209,17 +210,12 @@ def _score_one_ref(
     write timeout fired.
     """
     slot = BundleSlot()
-    bundle = progress.run_on_loop(
-        _compiled_for(
+    bundle, payload_sha256 = progress.run_on_loop(
+        _compiled_held_for(
             progress.database, progress.blob_store, slot, database=progress.database,
             workspace_id=workspace_id, ref=ref,
         )
     )
-
-    held = slot.held_for(ref)
-    if held is None:
-        raise RuntimeError(f"{ref} is not held after its fetch")
-    payload_sha256 = held[1]
 
     frame = _dataset_frame(table, ref)
     total_rows = frame.height
