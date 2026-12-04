@@ -1145,22 +1145,27 @@ echo "SELECT sha256, media_type FROM blobs WHERE sha256 = :'d' AND media_type IN
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
 ```
 
-**Step (A): stop every worker, and check that none is running.** The same step is taken before the migration that
+**Step (A): stop every worker and the scheduler, and check that none is running.** The same step is taken before the migration that
 installs the collector's function runs, for a worker of the old release writes places without the rules this release adds,
 and the migration's pin population reads the state it finds. Every `worker-*` service of `deploy/docker-compose.yml` is
 stopped (`worker-compute`, `worker-scoring`, `worker-io`, `worker-default`): the services are those the file defines, and
 each runs the queue it names, which together are the queues of the job-to-queue map in
 `backend/src/app/platform/jobs.py` (a rate-table cell-diff job runs on `compute`, a score batch on `scoring`, a blob
-promotion and the collector on `io`, a rating compile on `default`). A service added to the file is added here.
+promotion and the collector on `io`, a rating compile on `default`). A service added to the file is added here. **The scheduler (`scheduler`, `celery … beat`) is stopped too.**
+Its one schedule entry, `relay-outbox` (`backend/src/app/worker/entrypoint.py:60-66`), publishes every committed Job to
+the broker every second, whatever its kind, so a rate-table cell-diff job submitted during the release would be enqueued by
+it: it is stopped with the workers and started with them. A Job submitted while it is stopped stays `queued` in the outbox
+and runs after step (E).
 
 ```bash
-docker compose -f deploy/docker-compose.yml stop worker-compute worker-scoring worker-io worker-default
-docker compose -f deploy/docker-compose.yml ps --status running worker-compute worker-scoring worker-io worker-default
+docker compose -f deploy/docker-compose.yml stop scheduler worker-compute worker-scoring worker-io worker-default
+docker compose -f deploy/docker-compose.yml ps --status running scheduler worker-compute worker-scoring worker-io worker-default
 ```
 
-The second command must print no service row. It sees only compose services: a worker run outside compose, on the host
+The second command must print no service row. It sees only compose services: a worker or scheduler run outside compose, on the host
 or in another container, is not in its list. Check for one by process, `pgrep -af "celery.*app.worker.entrypoint"`, which
-must print no line (and the same on every host that runs a worker). A worker stops by Celery's warm shutdown (the compose file's comment at line
+matches every celery process of the app (workers and beat) and, with all five stopped, must print no line (and the same on
+every host that runs one). A worker stops by Celery's warm shutdown (the compose file's comment at line
 149) with a stop grace period of 20 s (`stop_grace_period`, `deploy/docker-compose.yml:172`, the workers' anchor): a job
 that does not finish in that time is killed with its worker, and what its units of work already committed stays committed.
 Without this step a `rate_table.diff` or `rate_table.diff_cells` job in flight could hold a reference to a blob the checks found
@@ -1177,8 +1182,8 @@ The next run finds the row at count 0 and collects it if no place names it by th
 whatever the count holds. The command lowers one count and touches no other column. It is an operator's act outside
 the audit trail: it writes no audit event. An audited release is a later Work.
 
-Step (E): start the workers again, `docker compose -f deploy/docker-compose.yml start worker-compute worker-scoring
-worker-io worker-default`, and read `ps --status running` for the four services. After the migration that installs the
+Step (E): start the workers and the scheduler again, `docker compose -f deploy/docker-compose.yml start scheduler
+worker-compute worker-scoring worker-io worker-default`, and read `ps --status running` for the five services. After the migration that installs the
 collector's function (the same step (A) applied before it), start ONLY workers of the new release: an old-release worker
 started again writes places without the rules this release adds.
 
