@@ -184,6 +184,8 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "SCORING_FEATURES_MISMATCH",
         "INTERACTION_FEATURE_UNKNOWN",
         "LOSS_TREATMENT_UNIMPLEMENTED",
+        "LOSS_TREATMENT_DIRECT_PIN",
+        "LOSS_TREATMENT_MISMATCH",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
         # no-op on purpose: a GLM approximating itself reports perfect fidelity, and an
         # artifact that satisfies R3 while carrying no information is worse than none.

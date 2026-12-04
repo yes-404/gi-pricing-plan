@@ -177,9 +177,18 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   `rating_version.load_refused` per process per bundle). **Before upgrading, run the sweep**, a
   read-only script that lists every stored version the new build will refuse:
   `uv run python scripts/sweep-stored-bundles.py [--dsn <read-only URL>] [--workspace <id>]`.
-  It prints its denominators first (`versions`, `with a bundle`, `checked`), one `OFFENDER` line
-  per version (reference, hash, which half found it, the Factor and the interaction), and exits
-  0 (clean), 1 (an offender) or 2 (a bundle could not be read, so it is not shown clean). The
+  It runs three halves on each stored bundle: the load half (the guards above), the keys half
+  (rate table keys and GBM features, re-resolved from the pins) and the loss-treatment half (a model with a loss treatment is reached only through a Peril Structure that
+  states the same treatment, `02` FR-127 and FR-189; `03` FR-240; ADR-2179). The loss half is not a
+  load guard: a version it lists keeps loading and pricing as it did. It prints its denominators
+  first (`versions`, `with a bundle`, `checked`), then one `OFFENDER` line per half that offends
+  (reference, hash, which half found it, the refusal; the keys half runs only when the load half
+  found nothing, so a version has at most two such lines, and a Bundle that cannot be read runs no
+  half), then `unreadable` and `offenders`, which
+  counts versions, each once. A version that offends in one half and cannot be read in another
+  gets both an `OFFENDER` line and an `UNREADABLE` line. It exits 1 while any offender exists
+  (this wins over 2), 2 only when a bundle could not be read and no offender is found (so it is not
+  shown clean), and 0 when every bundle was checked and none offends. The
   remedy for an offender is a **new version** (a compiled version is never mutated: compile is
   draft-only), not an edit. **Do not enable blob garbage collection (FR-420, OQ-1943) before every existing bundle blob is retained**: versions compiled before this build hold their bundle blob at `ref_count` 0, and the compile Job now retains the blob only for new compiles. **Restart every `api` replica and every `worker` after the upgrade:**
   a running process holds the bundles it already hydrated and re-validates nothing it holds
