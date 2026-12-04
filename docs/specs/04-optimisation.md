@@ -241,7 +241,7 @@ Terms from `00-overview.md` §2.4 are used unchanged. Additional terms owned her
     {"tenure_years": 10, "mean_price_over_technical": 1.156}
   ],
   "price_walking_finding": "Margin rises 1.4pp from tenure 1 to 10 — within tolerance but trending; review at next rate change.",
-  "evidence_blob": "blob:sha256:…"
+  "evidence_blob": {"sha256": "…", "bytes": 48211, "media_type": "application/pdf"}
 }
 ```
 

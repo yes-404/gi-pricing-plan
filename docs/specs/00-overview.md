@@ -156,6 +156,12 @@ term must be added here before it is used in any other document.**
 | **Protected Characteristic** | A characteristic the Equality Act 2010 protects (age, disability, gender reassignment, marriage and civil partnership, pregnancy and maternity, race, religion or belief, sex, sexual orientation). The platform never holds one as modelling data (`00` FR-12); a Reference Population is the one place it enters, and only for a Proxy Assessment. |
 | **Peril structure** | The composition rule turning per-peril frequency × severity (or burning cost) predictions into a **Risk Premium**. |
 | **Risk Premium** | Expected claims cost for a risk over the exposure period, before expenses, commission, profit loading, or optimisation. |
+| **Loss treatment** | The way a Model Spec treats large losses in the response it fits: `none`, `capped`, `spliced` or `excess` (`02` FR-127). It is applied to the response at fit time and is part of `spec_hash`; the Dataset Version stays assumption-free. A Peril Structure declares its own per-peril *large-loss treatment* (`02` FR-189). |
+| **Average claim** | A row's amount divided by its claim count. It is the one quantity an attachment or a splice point cuts, on every side of a treatment; never the amount divided by exposure (`02` FR-127). |
+| **Attachment** | The threshold, in integer minor units, above which a loss is in the excess layer; compared with a row's average claim. |
+| **Limit** | The width of the excess layer, in integer minor units and optional; the layer's top is the attachment plus the limit. Absent, the layer has no top. |
+| **Excess layer** | The part of a loss between the attachment and, where a limit is declared, the attachment plus the limit: `min(max(s - a, 0), L)` for an average claim `s`, an attachment `a` and a limit `L`. |
+| **Splice point** | The attachment of a `spliced` treatment. A spliced model is fitted in two parts, the rows at or below the splice point and the excess above it, and the two are combined by the probability that a row's average claim exceeds it (`02` FR-127). |
 | **Diagnostics** | Persisted model quality evidence: deviance/AIC/BIC, dispersion, residual plots, lift/gains, actual-vs-expected by factor, Gini, calibration, cross-validation folds. |
 
 ### 2.3 Rating layer
