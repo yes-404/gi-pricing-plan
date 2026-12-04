@@ -8,11 +8,12 @@ recompile gives a new hash, and the evidence named by the earlier hash is stale 
 that already existed. Each gate is called on its own, because `submit_for_review` stops at the
 first refusal.
 
-**The recompile here is the real `compile_rating_version`, with `compile_bundle` wrapped** to add
-a chained Grouping's record and the hash over it. A real chained compile needs a fitted GLM and a
-Grouping chain in the workspace; that the compile hashes its record is proved where the Bundle is
-built (`pricing-core`, `test_rating_bundle_hash_record.py`, `test_rating_glm_model_call.py`), and
-what this file adds is what the platform does with a hash that changed.
+**The recompile here is SIMULATED.** It runs the real `compile_rating_version`, but wraps
+`compile_bundle` to add a chained Grouping's record and the hash over it. A real chained compile
+needs a fitted GLM and a Grouping chain in the workspace. That the real compile hashes its record
+is proved where the Bundle is built (`pricing-core`, `test_rating_bundle_hash_record.py`,
+`test_rating_glm_model_call.py`); what this file shows is what the platform does with a hash that
+changed. The real-path reproduction runs as a window script, not as a test.
 """
 
 from __future__ import annotations
