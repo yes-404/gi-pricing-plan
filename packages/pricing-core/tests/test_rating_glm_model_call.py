@@ -43,6 +43,7 @@ from pricing_core.modelling.predict import predict_glm
 from pricing_core.rating.compile import (
     Bundle,
     ResolvedArtifact,
+    bundle_hash,
     compile_bundle,
     validate_algorithm,
 )
@@ -1042,6 +1043,18 @@ async def test_the_record_is_in_the_hash_and_absent_from_the_bytes_when_empty() 
     assert Bundle.model_validate_json(chained.model_dump_json()) == chained
     without = await _two_model_bundle(a_sees_parent=False)
     assert chained.content_hash != without.content_hash
+
+
+@pytest.mark.req("FR-239")
+async def test_a_chained_bundles_hash_is_not_the_one_it_had_before_the_record_was_hashed() -> None:
+    """The hash a draft with a chained Grouping had before this change is `bundle_hash` over its
+    graph and pins alone (the fixtures of `test_rating_bundle_hash_record.py` prove that is what
+    was stored). Its recompile now gives a different one, so the evidence recorded against the
+    earlier hash is stale."""
+    chained = await _two_model_bundle(a_sees_parent=True)
+    assert chained.grouping_ancestry
+    before = bundle_hash(chained.graph, chained.pins, chained.purpose_graphs)
+    assert chained.content_hash != before
 
 
 def _with_record(bundle: Bundle, *records: GroupingAncestry) -> Bundle:
