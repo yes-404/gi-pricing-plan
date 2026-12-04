@@ -1090,26 +1090,65 @@ session-scoped autouse fixture `_empty_the_database_after_the_session` (`backend
 The database must therefore already be migrated and created for the worktree; if it is not, the run still exits with
 pytest's code and only prints a "could not empty the test database" warning.
 
-## A held blob — what the collector's `BLOB_GC_UNNAMED_BLOB` names, and the one command that releases it
+## A held blob — what the collector's `BLOB_GC_UNNAMED_BLOB` names, and the checks before any release
 
 A collection run that ends with `BLOB_GC_UNNAMED_BLOB` (the Job fails with it; the detail lists digests and nothing
 else) has collected everything else it could. Each digest it lists is a blob created before the cutoff with a count above
-zero that no owner place, edge or pin names (FR-420): the function never collects it, and every later run ends with the
-code until the blob is named or released. A person decides which. To release it, run as the owner role (the application
-role cannot lower a count it did not take), once for each digest the detail lists:
+zero that no place in `BLOB_OWNERS` names (FR-420). The function never collects it, and every later run ends with the
+code until a place names it or its count is lowered. **The default is to leave it held.** The count is not evidence that
+nothing needs the blob: the application role can write `blobs.ref_count` (migration `b7e4c2a91d36`, the `blobs` entry of
+its grants; FR-420's 2026-11-22 clause), and a place that no query can read can name a blob from inside another blob.
+
+**Never release these two kinds by hand**, whatever the checks print: a rate-table cell-diff chunk (named from inside the
+manifest blob's `chunks`) and a score batch's output blob (named from inside the summary blob's `output_blob_sha256`).
+Both are named only by a `blob_edges` row the writer records, and a body that names a blob is not readable from SQL. If the
+digest might be one of them, or that cannot be told, stop: it stays held.
+
+**Before any release, run every check below for the digest, as the owner role; all are read-only, and every one must
+print no row (or a count of 0 for every place).** Set `D` to the held digest first.
 
 ```bash
-docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blobs SET ref_count = 0 WHERE sha256 = '<held digest>' AND ref_count > 0"
+D=<held digest, 64 lowercase hex digits>
+# 1. The places: every place in BLOB_OWNERS (the owner columns and JSON paths, the edges, the pins, the Job results,
+#    the upload rows), one count per place. Every count must be 0.
+uv run python -c 'import re,sys
+from app.platform.blobs import BLOB_OWNERS
+assert re.fullmatch("[0-9a-f]{64}", sys.argv[1])
+print(" UNION ALL ".join("SELECT %r AS place, count(*) AS n FROM (%s) AS x WHERE sha256 = :\x27d\x27" % (o.name, o.digests) for o in BLOB_OWNERS) + ";")' "$D" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 2. The edges that name it, and the edges it names (a blob that is a manifest or a summary is not released by hand).
+echo "SELECT parent_digest, child_digest FROM blob_edges WHERE child_digest = :'d' OR parent_digest = :'d';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 3. A Job whose parameters or result mention it.
+echo "SELECT id, kind, status FROM jobs WHERE parameters::text LIKE '%' || :'d' || '%' OR result::text LIKE '%' || :'d' || '%';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 4. An audit event that mentions it.
+echo "SELECT id, action FROM audit_events WHERE before::text LIKE '%' || :'d' || '%' OR after::text LIKE '%' || :'d' || '%';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 5. What the blob is (media type, size, age): read it, and stop if it could be one of the two kinds above.
+echo "SELECT sha256, media_type, bytes, ref_count, created_at FROM blobs WHERE sha256 = :'d';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
 ```
 
-The next run finds the row at count 0 and, if no place names it by then, collects it; a place that names it keeps it,
-whatever the count holds. The compose stack's owner role and database are `gipricing`; against another database use its
-owner role and name. The command lowers one count and touches no other column.
-The command is an operator's act outside the audit trail: it writes no audit event. An audited release is a later Work.
+**Stop every worker of the old release before the migration that installs the collector's function runs, and check that
+none is running**: `docker compose -f deploy/docker-compose.yml stop worker-scoring worker-io worker-default`, then
+`docker compose -f deploy/docker-compose.yml ps --status running worker-scoring worker-io worker-default` prints no row. A
+worker of the old release writes places without the rules this release adds, and the migration's pin population reads the
+state it finds.
 
-Verified: 2026-11-22 against the head of `work/1504-slice3b1-r2` (commit named in the pull request): the command's text is
-the one `win-1901e.sh` runs on a throwaway database copy, where the held digest is returned by the function with a null
-`deleted_bytes`, and returned as deleted by the run after the command. The window's output is added when it has run.
+Only after every check above is clean, and a person has decided, release by lowering the count, as the owner role (the
+compose stack's owner role and database are `gipricing`; against another database use its own), once for each digest:
+
+```bash
+docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blobs SET ref_count = 0 WHERE sha256 = '$D' AND ref_count > 0"
+```
+
+The next run finds the row at count 0 and collects it if no place names it by then; a place that names it keeps it,
+whatever the count holds. The command lowers one count and touches no other column. It is an operator's act outside
+the audit trail: it writes no audit event. An audited release is a later Work.
+
+Not verified by a run: the five checks and the worker step were not run against a database; the release command's text
+is the one a throwaway database copy was given in an earlier window.
 
 ## A demo STOP is a branch in the command, never a line you read afterwards
 
