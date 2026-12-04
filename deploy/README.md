@@ -182,7 +182,9 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   states the same treatment, `02` FR-127 and FR-189; `03` FR-240; ADR-2179). The loss half is not a
   load guard: a version it lists keeps loading and pricing as it did. It prints its denominators
   first (`versions`, `with a bundle`, `checked`), then one `OFFENDER` line per half that offends
-  (reference, hash, which half found it, the refusal), then `unreadable` and `offenders`, which
+  (reference, hash, which half found it, the refusal; the keys half runs only when the load half
+  found nothing, so a version has at most two such lines, and a Bundle that cannot be read runs no
+  half), then `unreadable` and `offenders`, which
   counts versions, each once. A version that offends in one half and cannot be read in another
   gets both an `OFFENDER` line and an `UNREADABLE` line. It exits 1 while any offender exists
   (this wins over 2), 2 only when a bundle could not be read and no offender is found (so it is not
