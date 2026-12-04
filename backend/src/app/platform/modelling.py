@@ -155,7 +155,12 @@ __all__ = [
 #: addresses the model it approximates is part of what the surrogate is — two surrogates
 #: of the same family at different versions are different models — and every `v10:` digest
 #: is now stale and findable with `LIKE 'v10:%'`.
-SPEC_HASH_VERSION: Final = 11
+#: `LossTreatment` gained the parameters of `spliced` and `excess` — `attachment_minor`,
+#: `limit_minor`, `claim_count_column`, `excess_model`, `exceed_model` — and moved it `v11`
+#: to `v12` (2026-12-04, FR-127/206, Work #1507): one bump for every new field, none later
+#: (the answers on issue #1507, D6). Every spec dump now carries them, so every `v11:` digest
+#: is stale and findable with `LIKE 'v11:%'`; a referenced model enters by its reference string.
+SPEC_HASH_VERSION: Final = 12
 
 
 def spec_hash(spec: ModelSpec) -> str:

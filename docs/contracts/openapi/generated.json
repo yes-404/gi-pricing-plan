@@ -10324,6 +10324,8 @@
             "anyOf": [
               {
                 "description": "Amount in minor units (pence/cents) of the workspace currency.",
+                "exclusiveMinimum": 0.0,
+                "maximum": 9007199254740991.0,
                 "type": "integer"
               },
               {
@@ -10366,6 +10368,20 @@
           },
           "kind": {
             "$ref": "#/components/schemas/LargeLossKind"
+          },
+          "limit_minor": {
+            "anyOf": [
+              {
+                "description": "Amount in minor units (pence/cents) of the workspace currency.",
+                "exclusiveMinimum": 0.0,
+                "maximum": 9007199254740991.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Minor"
           },
           "loading_factor": {
             "anyOf": [
@@ -10627,6 +10643,20 @@
         "additionalProperties": false,
         "description": "How large losses are treated **as the model is fitted** (FR-127).\n\nA modelling decision, not a property of the data: `01` VR-ACT-10 flags large losses and\nnever removes them, so one validated Dataset Version serves many capping assumptions\nwithout re-ingestion. That is only true while the assumption lives here, inside the\nspec — and therefore inside `spec_hash`, so two models differing only in their cap are\ntwo models rather than a collision (FR-204).\n\n`cap_minor` is **integer minor units** (`CLAUDE.md` §7). A cap is a money threshold\ncompared against a money column, and a float one compares unequal to itself at the\nboundary — which decides whether the largest claim in the book was capped.",
         "properties": {
+          "attachment_minor": {
+            "anyOf": [
+              {
+                "description": "Amount in minor units (pence/cents) of the workspace currency.",
+                "exclusiveMinimum": 0.0,
+                "maximum": 9007199254740991.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Minor"
+          },
           "cap_minor": {
             "anyOf": [
               {
@@ -10639,10 +10669,42 @@
             ],
             "title": "Cap Minor"
           },
+          "claim_count_column": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claim Count Column"
+          },
           "evidence_blob": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/BlobRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "exceed_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excess_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
               },
               {
                 "type": "null"
@@ -10659,6 +10721,20 @@
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "limit_minor": {
+            "anyOf": [
+              {
+                "description": "Amount in minor units (pence/cents) of the workspace currency.",
+                "exclusiveMinimum": 0.0,
+                "maximum": 9007199254740991.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit Minor"
           },
           "restoration_loading": {
             "anyOf": [

@@ -16,6 +16,7 @@ from model_schema import (
     Banding,
     BandingMethod,
     BandingMinimums,
+    BlobRef,
     EbmCategoricalBins,
     EbmFeatureBins,
     EbmFitResult,
@@ -24,6 +25,7 @@ from model_schema import (
     Factor,
     FactorType,
     LossTreatment,
+    ResponseKind,
     SplitRef,
     UnseenLevelBehaviour,
     WeightSpec,
@@ -583,13 +585,22 @@ def test_a_capped_ebm_spec_is_fitted_on_the_capped_response() -> None:
     assert not np.allclose(_scores(treated), _scores(uncapped), rtol=0, atol=1e-6)
 
 
+def _new_kind_treatment(kind: str) -> LossTreatment:
+    """A `spliced` or `excess` treatment in the shape `02` FR-127 (2026-12-04) gives it."""
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    if kind == "excess":
+        return LossTreatment(kind="excess", attachment_minor=3, evidence_blob=evidence)
+    return LossTreatment(kind="spliced", attachment_minor=3, excess_model="model:upper@1",
+                         exceed_model="model:exceed@1", evidence_blob=evidence)
+
+
 @pytest.mark.req("FR-127")
 @pytest.mark.parametrize("kind", ["spliced", "excess"])
 def test_an_ebm_loss_treatment_this_slice_does_not_implement_is_refused_by_name(
     kind: str,
 ) -> None:
     """R4, refusal limb: `EbmFitError`, code `LOSS_TREATMENT_UNIMPLEMENTED`, kind named."""
-    spec = _spec(loss_treatment=LossTreatment(kind=kind, cap_minor=CAP))
+    spec = _spec(response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment(kind))
     with pytest.raises(EbmFitError, match=kind) as refused:
         fit_ebm(_book(), spec, FACTORS, bandings=BANDINGS)
     assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"

@@ -29,8 +29,11 @@ from model_schema import (
     GbmSpec,
     GlmSpec,
     IntervalFor,
+    LossTreatment,
     OffsetSpec,
+    ResponseKind,
 )
+from model_schema.refs import BlobRef
 
 
 def _spec(**over: object) -> GlmSpec:
@@ -204,12 +207,16 @@ def test_the_algorithm_version_moved_with_the_new_field() -> None:
     # it approximates is part of what the surrogate is, and two surrogates of the same
     # family at different versions are different models. Every `v10:` digest is now stale
     # and findable with `LIKE 'v10:%'`.
-    assert SPEC_HASH_VERSION == 11, (
-        "approximates_model joined the payload (FR-169); the tag moves with it"
+    # v11 -> v12 (2026-12-04, FR-127/206, Work #1507): `LossTreatment` gained the parameters
+    # of `spliced` and `excess` — attachment_minor, limit_minor, claim_count_column,
+    # excess_model, exceed_model — so every spec dump carries them and every `v11:` digest
+    # is stale and findable with `LIKE 'v11:%'`.
+    assert SPEC_HASH_VERSION == 12, (
+        "the spliced and excess parameters joined the payload (FR-127); the tag moves with them"
     )
-    assert spec_hash(_bound()).startswith("v11:sha256:")
-    assert spec_hash_is_current("v10:sha256:" + "0" * 64) is False, (
-        "every v10 digest is now stale and must be findable with LIKE 'v10:%'"
+    assert spec_hash(_bound()).startswith("v12:sha256:")
+    assert spec_hash_is_current("v11:sha256:" + "0" * 64) is False, (
+        "every v11 digest is now stale and must be findable with LIKE 'v11:%'"
     )
 
 
@@ -323,3 +330,77 @@ def test_an_ordinary_gbm_and_a_bound_do_not_collide() -> None:
         dataset_version_id=dataset,
     )
     assert spec_hash(plain) != spec_hash(bound)
+
+
+def _treated(**over: object) -> GlmSpec:
+    """One `excess` severity spec; `over` changes one parameter of its loss treatment."""
+    params: dict[str, object] = {
+        "kind": "excess", "attachment_minor": 100_000, "limit_minor": 500_000,
+        "evidence_blob": BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+    }
+    params.update(over)
+    return _spec(
+        dataset_version_id=_DATASET, response=ResponseKind.CLAIM_SEVERITY,
+        response_column="severity", family="gamma", offset=OffsetSpec(kind="none"),
+        loss_treatment=LossTreatment(**params),  # type: ignore[arg-type]
+    )
+
+
+_DATASET = uuid4()
+_EVIDENCE = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-204")
+@pytest.mark.req("FR-206")
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"attachment_minor": 100_001},
+        {"limit_minor": 500_001},
+        {"limit_minor": None},
+        {"evidence_blob": BlobRef(sha256="b" * 64, bytes=10, media_type="application/pdf")},
+    ],
+    ids=["attachment", "limit", "no-limit", "evidence"],
+)
+def test_excess_specs_differing_in_one_parameter_hash_apart(changed: dict[str, object]) -> None:
+    assert spec_hash(_treated(**changed)) != spec_hash(_treated())
+    assert spec_hash(_treated()) == spec_hash(_treated())
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-204")
+@pytest.mark.req("FR-206")
+def test_spliced_specs_differing_in_the_point_or_a_referenced_model_hash_apart() -> None:
+    def spliced(**over: object) -> GlmSpec:
+        params: dict[str, object] = {
+            "kind": "spliced", "attachment_minor": 500, "excess_model": "model:upper@1",
+            "exceed_model": "model:exceed@1", "evidence_blob": _EVIDENCE,
+        }
+        params.update(over)
+        return _spec(
+            dataset_version_id=_DATASET, response=ResponseKind.CLAIM_SEVERITY,
+            response_column="severity", family="gamma", offset=OffsetSpec(kind="none"),
+            loss_treatment=LossTreatment(**params),  # type: ignore[arg-type]
+        )
+
+    base = spec_hash(spliced())
+    assert spec_hash(spliced(attachment_minor=501)) != base
+    assert spec_hash(spliced(excess_model="model:upper@2")) != base
+    assert spec_hash(spliced(exceed_model="model:exceed@2")) != base
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-206")
+def test_the_claim_count_column_is_part_of_a_burning_cost_excess_digest() -> None:
+    def burning(column: str) -> GlmSpec:
+        return _spec(
+            dataset_version_id=_DATASET, response=ResponseKind.BURNING_COST,
+            response_column="burning_cost", family="tweedie", offset=OffsetSpec(kind="none"),
+            loss_treatment=LossTreatment(
+                kind="excess", attachment_minor=500, evidence_blob=_EVIDENCE,
+                claim_count_column=column,
+            ),
+        )
+
+    assert spec_hash(burning("claim_count")) != spec_hash(burning("n_claims"))

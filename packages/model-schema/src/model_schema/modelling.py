@@ -29,7 +29,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from model_schema.input_free import InputFreeError
-from model_schema.money import DecimalStr
+from model_schema.money import MONEY_MINOR_FLOAT_EXACT_MAX, DecimalStr, MoneyMinor
 from model_schema.prediction import UncertaintyBasis
 from model_schema.profiles import OneWayRow
 from model_schema.refs import ArtifactRef, BlobRef, ModelRef, Slug
@@ -882,6 +882,20 @@ class LossTreatment(BaseModel):
     #: the reconciliation reports a modelling error where there was an intended adjustment.
     restoration_loading: float | None = Field(default=None, gt=0.0)
     evidence_blob: BlobRef | None = None
+    #: `excess` and `spliced` (FR-127 as amended 2026-12-04, item 1): the attachment, or the
+    #: splice point, in strict integer minor units; greater than 0 and at most
+    #: `MONEY_MINOR_FLOAT_EXACT_MAX`, because the fit compares it with the response as a float.
+    attachment_minor: MoneyMinor | None = Field(
+        default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX
+    )
+    #: `excess` only: the width of the layer; absent, the layer has no top.
+    limit_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
+    #: `excess` on a burning-cost response only: the column holding each row's claim count.
+    claim_count_column: str | None = Field(default=None, min_length=1)
+    #: `spliced` only: the upper model (an `excess` model, same attachment) and the model of
+    #: the probability of exceeding the splice point.
+    excess_model: ArtifactRef | None = None
+    exceed_model: ArtifactRef | None = None
 
     @model_validator(mode="after")
     def _a_treatment_carries_exactly_the_parameters_it_needs(self) -> LossTreatment:
@@ -892,12 +906,47 @@ class LossTreatment(BaseModel):
                 "cannot then tell whether the response was capped, and the answer is "
                 "inside `spec_hash` for ever."
             )
-        if self.kind != "none" and self.cap_minor is None:
-            raise InputFreeError("this loss treatment kind requires cap_minor")
+        if self.kind == "capped" and self.cap_minor is None:
+            raise InputFreeError("loss treatment 'capped' requires cap_minor")
         if self.kind == "capped" and self.restoration_loading is None:
             raise InputFreeError(
                 "a capped response requires restoration_loading (FR-128: the "
                 "reconciliation compares restored burning cost against uncapped observed)."
+            )
+        own: dict[str, tuple[str, ...]] = {
+            "none": (),
+            "capped": ("cap_minor", "restoration_loading"),
+            "excess": ("attachment_minor", "limit_minor", "claim_count_column"),
+            "spliced": ("attachment_minor", "excess_model", "exceed_model"),
+        }
+        required: dict[str, tuple[str, ...]] = {
+            "none": (),
+            "capped": (),
+            "excess": ("attachment_minor", "evidence_blob"),
+            "spliced": ("attachment_minor", "excess_model", "exceed_model", "evidence_blob"),
+        }
+        for name in required[self.kind]:
+            if getattr(self, name) is None:
+                raise InputFreeError(
+                    "this loss treatment kind requires a parameter it was not given (FR-127): "
+                    "excess needs attachment_minor and evidence_blob; spliced needs "
+                    "attachment_minor, excess_model, exceed_model and evidence_blob"
+                )
+        for name in ("cap_minor", "restoration_loading", "attachment_minor", "limit_minor",
+                     "claim_count_column", "excess_model", "exceed_model"):
+            if name not in own[self.kind] and getattr(self, name) is not None:
+                raise InputFreeError(
+                    "this loss treatment kind sets a parameter that belongs to another kind "
+                    "(FR-127; cap_minor and restoration_loading are capped's, attachment_minor "
+                    "is excess's and spliced's, limit_minor and claim_count_column are "
+                    "excess's, excess_model and exceed_model are spliced's): a parameter read "
+                    "by nothing reads as one that is"
+                )
+        if (self.attachment_minor is not None and self.limit_minor is not None
+                and self.attachment_minor + self.limit_minor > MONEY_MINOR_FLOAT_EXACT_MAX):
+            raise InputFreeError(
+                "attachment_minor plus limit_minor is above the largest integer a float64 "
+                "holds exactly (FR-127): the top of the layer would compare unequal to itself"
             )
         return self
 
@@ -954,6 +1003,24 @@ class ModelSpecCommon(BaseModel):
     factors: tuple[UUID, ...] = ()
     loss_treatment: LossTreatment = LossTreatment()
     seed: int = 0
+
+    @model_validator(mode="after")
+    def _a_spliced_or_excess_spec_declares_its_response(self) -> ModelSpecCommon:
+        """FR-127 as amended 2026-12-04: nothing is inferred from the family or the weight."""
+        treatment = self.loss_treatment
+        if treatment.kind in ("spliced", "excess") and self.response is None:
+            raise InputFreeError(
+                "a spliced or excess loss treatment requires the spec's response to be "
+                "declared (FR-127): it is not inferred from the family or the weight"
+            )
+        if (treatment.claim_count_column is not None
+                and self.response is not ResponseKind.BURNING_COST):
+            raise InputFreeError(
+                "loss treatment claim_count_column applies to a burning-cost response only "
+                "(FR-127): a severity response is already the average claim and its count "
+                "is the weight"
+            )
+        return self
 
 
 class GlmCvSpec(BaseModel):

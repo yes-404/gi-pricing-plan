@@ -31,6 +31,7 @@ from model_schema import (
     Banding,
     BandingMethod,
     BandingMinimums,
+    BlobRef,
     CustomMetric,
     CustomObjective,
     DroppedEvalMetric,
@@ -684,7 +685,11 @@ def test_a_treatment_this_slice_does_not_implement_is_refused_by_name(backend: s
     which would silently fit an uncapped model under a spec that says otherwise — and the
     spec is what `spec_hash` and the model document both report.
     """
-    spec = _spec(backend, loss_treatment=LossTreatment(kind="excess", cap_minor=3))
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    spec = _spec(
+        backend, response=ResponseKind.CLAIM_SEVERITY,
+        loss_treatment=LossTreatment(kind="excess", attachment_minor=3, evidence_blob=evidence),
+    )
     with pytest.raises(GbmFitError, match="excess"):
         fit_gbm(_frequency_data(), spec, FACTORS)
 

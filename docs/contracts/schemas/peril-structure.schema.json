@@ -40,7 +40,18 @@
                 "oneOf": [{"$ref": "common/artifact-ref.schema.json"}, {"type": "null"}]
               },
               "attachment_minor": {
-                "oneOf": [{"$ref": "common/money.schema.json#/$defs/MoneyMinor"}, {"type": "null"}]
+                "oneOf": [
+                  {"type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991},
+                  {"type": "null"}
+                ],
+                "description": "Integer minor units (MoneyMinor), greater than 0, at most 2**53 - 1 (FR-127 as amended 2026-12-04)."
+              },
+              "limit_minor": {
+                "oneOf": [
+                  {"type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991},
+                  {"type": "null"}
+                ],
+                "description": "`separate_model` only: the width of the layer, equal to the excess model's own limit (FR-189 as amended 2026-12-04); attachment_minor + limit_minor is at most 2**53 - 1."
               },
               "evidence_blob": {
                 "oneOf": [{"$ref": "common/blob-ref.schema.json"}, {"type": "null"}],

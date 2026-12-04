@@ -21,6 +21,7 @@ from model_schema import (
     Banding,
     BandingMethod,
     BandingMinimums,
+    BlobRef,
     Coefficient,
     Factor,
     FactorIntent,
@@ -30,6 +31,7 @@ from model_schema import (
     LossTreatment,
     MonotonicDirection,
     OffsetSpec,
+    ResponseKind,
     TweediePowerSpec,
     WeightSpec,
 )
@@ -1003,6 +1005,15 @@ def test_a_capped_glm_spec_is_fitted_on_the_capped_response(arm: str) -> None:
         assert treated.result.tweedie.estimated_power == by_hand.result.tweedie.estimated_power  # type: ignore[union-attr]
 
 
+def _new_kind_treatment(kind: str) -> LossTreatment:
+    """A `spliced` or `excess` treatment in the shape `02` FR-127 (2026-12-04) gives it."""
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    if kind == "excess":
+        return LossTreatment(kind="excess", attachment_minor=3, evidence_blob=evidence)
+    return LossTreatment(kind="spliced", attachment_minor=3, excess_model="model:upper@1",
+                         exceed_model="model:exceed@1", evidence_blob=evidence)
+
+
 @pytest.mark.req("FR-127")
 @pytest.mark.parametrize("kind", ["spliced", "excess"])
 def test_a_glm_loss_treatment_this_slice_does_not_implement_is_refused_by_name(kind: str) -> None:
@@ -1010,7 +1021,7 @@ def test_a_glm_loss_treatment_this_slice_does_not_implement_is_refused_by_name(k
     them with the kind in the message instead of fitting uncapped under a spec that says
     otherwise (`fit_gbm` already does this)."""
     spec = _spec(family="gamma", response_column="severity", offset=OffsetSpec(kind="none"),
-                 loss_treatment=LossTreatment(kind=kind, cap_minor=CAP_MINOR))
+                 response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment(kind))
     with pytest.raises(GlmFitError, match=kind) as refused:
         fit_glm(_severity_in_pence(), spec, [_factor("area", "area")])
     assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
