@@ -1122,8 +1122,9 @@ echo "SELECT parent_digest, child_digest FROM blob_edges WHERE child_digest = :'
 # 3. A Job whose parameters or result mention it.
 echo "SELECT id, kind, status FROM jobs WHERE parameters::text LIKE '%' || :'d' || '%' OR result::text LIKE '%' || :'d' || '%';" \
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
-# 4. An audit event that mentions it.
-echo "SELECT id, action FROM audit_events WHERE before::text LIKE '%' || :'d' || '%' OR after::text LIKE '%' || :'d' || '%';" \
+# 4. An audit event that mentions it, other than the collector's own: the collector's report (held digests, deleted
+#    digests) names the blob in every run that held it, so its two actions, as `blobs.py` names them, are excluded.
+echo "SELECT id, action FROM audit_events WHERE action NOT IN ('blob.garbage_collected', 'blob.garbage_collection_previewed') AND (before::text LIKE '%' || :'d' || '%' OR after::text LIKE '%' || :'d' || '%');" \
   | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
 # 5. What the blob is (media type, size, age): read it, and stop if it could be one of the two kinds above.
 echo "SELECT sha256, media_type, bytes, ref_count, created_at FROM blobs WHERE sha256 = :'d';" \
@@ -1131,9 +1132,13 @@ echo "SELECT sha256, media_type, bytes, ref_count, created_at FROM blobs WHERE s
 ```
 
 **Stop every worker of the old release before the migration that installs the collector's function runs, and check that
-none is running**: `docker compose -f deploy/docker-compose.yml stop worker-scoring worker-io worker-default`, then
-`docker compose -f deploy/docker-compose.yml ps --status running worker-scoring worker-io worker-default` prints no row. A
-worker of the old release writes places without the rules this release adds, and the migration's pin population reads the
+none is running.** Every `worker-*` service of `deploy/docker-compose.yml` is stopped (`worker-compute`, `worker-scoring`,
+`worker-io`, `worker-default`): the services are those the file defines, and each runs the queue it names, which together
+are the queues of the job-to-queue map in `backend/src/app/platform/jobs.py` (a rate-table cell-diff job runs on
+`compute`, a score batch on `scoring`, a blob promotion and the collector on `io`, a rating compile on `default`). A
+service added to the file is added here. `docker compose -f deploy/docker-compose.yml stop worker-compute worker-scoring worker-io worker-default`, then
+`docker compose -f deploy/docker-compose.yml ps --status running worker-compute worker-scoring worker-io worker-default`
+prints no row. A worker of the old release writes places without the rules this release adds, and the migration's pin population reads the
 state it finds.
 
 Only after every check above is clean, and a person has decided, release by lowering the count, as the owner role (the
