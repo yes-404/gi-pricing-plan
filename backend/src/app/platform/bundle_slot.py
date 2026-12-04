@@ -42,7 +42,7 @@ that this ever happens.
 
 **The memo is safe today for a narrower, real reason: `held_for(ref)` is read from exactly
 one call site, inside the NFR-497 degradation branch** (`backend/src/app/api/score.py`,
-`_compiled_for`'s `except Exception:` clause) — never on the happy path. Serving a
+`_compiled_held_for`, around the row read only) — never on the happy path. Serving a
 last-known-good bundle there is the specified behaviour even if the ref has since been
 recompiled to a different hash elsewhere, because the alternative is refusing the request
 outright while metadata storage is down. **This safety does not generalise**: a caller

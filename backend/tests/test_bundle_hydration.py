@@ -245,7 +245,7 @@ async def test_a_held_refused_bundle_is_evicted_and_not_served_when_the_store_is
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
 
-    monkeypatch.setattr(score, "_fetch_held", store_down)
+    monkeypatch.setattr(score, "_read_row", store_down)
     with pytest.raises(ConnectionError):
         await score._compiled_for(
             database,
@@ -709,3 +709,39 @@ async def test_a_refused_pin_re_resolution_records_the_payload_digest_of_the_sto
             actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
         )
     assert [e["after"].get("payload_sha256") for e in events] == [DIGEST]
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.asyncio
+async def test_a_revalidation_whose_stored_bytes_cannot_be_read_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from model_schema import ActorKind, Principal
+
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle={"blob_sha256": DIGEST, "content_hash": "sha256:" + "1" * 64})
+
+    class _Session:
+        async def get(self, *_a: object) -> object:
+            return object()
+
+    class _Blobs:
+        async def read(self, _ref: object) -> bytes:
+            raise ConnectionError("the object store is down")
+
+    service = bundle_hydration.rating_versions_service
+    monkeypatch.setattr(service, "resolve_rating_version_ref", resolved)
+    monkeypatch.setattr(bundle_hydration, "to_ref", lambda row: row)
+    with pytest.raises(PlatformError) as refused:
+        await bundle_hydration.revalidate(
+            _Session(),  # type: ignore[arg-type]
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            blob_store=_Blobs(),  # type: ignore[arg-type]
+            slot=BundleSlot(),
+            workspace_id=uuid4(),
+            ref=REF,
+            actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
+        )
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)

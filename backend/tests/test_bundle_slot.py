@@ -484,7 +484,7 @@ async def test_evicting_one_of_two_pairs_under_one_hash_keeps_the_others_memo_an
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
 
-    monkeypatch.setattr(score, "_fetch_held", store_down)
+    monkeypatch.setattr(score, "_read_row", store_down)
     served = await score._compiled_held_for(
         None,  # type: ignore[arg-type]
         None,  # type: ignore[arg-type]

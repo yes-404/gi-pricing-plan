@@ -76,7 +76,12 @@ from app.platform import settings as settings_service
 from app.platform import shadow as shadow_service
 from app.platform import traces as traces_service
 from app.platform.blobs import BlobStore, to_ref
-from app.platform.bundle_hydration import hydrate, load_stored_bundle, verify_prepare_digest
+from app.platform.bundle_hydration import (
+    hydrate,
+    load_stored_bundle,
+    stored_bytes_unreadable,
+    verify_prepare_digest,
+)
 from app.platform.bundle_slot import BundleSlot
 from app.platform.deployment_switch import LiveRefs, SwitchMessage
 from app.platform.safe_exception import safe_job_exc_info
@@ -458,6 +463,27 @@ async def _fetch_bundle(
     return compiled
 
 
+async def _read_row(
+    source: Database | AsyncSession, *, workspace_id: UUID, ref: ArtifactRef
+) -> tuple[str | None, str]:
+    """The version's row, as `(content_hash, blob_sha256)`: the one read whose failure degrades
+    (`_compiled_held_for`). A version with no compiled bundle is refused."""
+    async with reading(source) as session:
+        row = await rating_versions_service.resolve_rating_version_ref(
+            session, workspace_id=workspace_id, ref=ref
+        )
+        metadata = dict(row.bundle or {})
+    blob_sha256 = metadata.get("blob_sha256")
+    if not blob_sha256:
+        raise PlatformError(
+            "BUNDLE_COMPILE_FAILED",
+            "Rating version is not compiled",
+            409,
+            f"{ref} has no compiled bundle to score against. Compile it first.",
+        )
+    return metadata.get("content_hash"), blob_sha256
+
+
 async def _fetch_held(
     source: Database | AsyncSession,
     blob_store: BlobStore,
@@ -468,6 +494,7 @@ async def _fetch_held(
     ref: ArtifactRef,
     requester: Principal | None = None,
     deployment_hash: str | None = None,
+    row: tuple[str | None, str] | None = None,
 ) -> tuple[CompiledBundle, str]:
     """Resolve a ref to its hydrated `CompiledBundle` **and the payload digest it is held
     under**: one metadata read, then either a slot hit or the blob store (RL-921,
@@ -501,36 +528,30 @@ async def _fetch_held(
     asks the slot's ref memo afterwards: another request's eviction between the `put` and that
     question would drop the memo and leave the bundle without its digest (#1947, `07` §5.1).
     """
+    content_hash, blob_sha256 = row or await _read_row(source, workspace_id=workspace_id, ref=ref)
+    if content_hash is not None:
+        compiled = slot.get(content_hash, blob_sha256)
+        if compiled is not None:
+            slot.put(ref, compiled, blob_sha256)
+            return compiled, blob_sha256
+
+    # The row is in hand and names a pair this process does not hold: the stored bytes are read,
+    # and a failure to read them refuses. A held bundle of another pair never answers.
     async with reading(source) as session:
-        row = await rating_versions_service.resolve_rating_version_ref(
-            session, workspace_id=workspace_id, ref=ref
-        )
-        metadata = row.bundle or {}
-        content_hash = metadata.get("content_hash")
-        blob_sha256 = metadata.get("blob_sha256")
-        if not blob_sha256:
-            raise PlatformError(
-                "BUNDLE_COMPILE_FAILED",
-                "Rating version is not compiled",
-                409,
-                f"{ref} has no compiled bundle to score against. Compile it first.",
-            )
-
-        if content_hash is not None:
-            compiled = slot.get(content_hash, blob_sha256)
-            if compiled is not None:
-                slot.put(ref, compiled, blob_sha256)
-                return compiled, blob_sha256
-
-        blob_row = await session.get(BlobRow, blob_sha256)
-        if blob_row is None:
-            raise PlatformError(
-                "BUNDLE_COMPILE_FAILED",
-                "Compiled bundle is missing",
-                409,
-                f"{ref}'s compiled bundle is no longer in the blob store.",
-            )
-        payload = await blob_store.read(to_ref(blob_row))
+        try:
+            blob_row = await session.get(BlobRow, blob_sha256)
+            if blob_row is None:
+                raise PlatformError(
+                    "BUNDLE_COMPILE_FAILED",
+                    "Compiled bundle is missing",
+                    409,
+                    f"{ref}'s compiled bundle is no longer in the blob store.",
+                )
+            payload = await blob_store.read(to_ref(blob_row))
+        except PlatformError:
+            raise
+        except Exception as exc:
+            raise stored_bytes_unreadable(ref) from exc
 
     bundle = await load_stored_bundle(
         payload,
@@ -638,24 +659,14 @@ async def _compiled_held_for(
     storage is unavailable"*, and the slot's ref-to-hash memo is what makes that reachable:
     the request carries a ref, and ref to hash is itself a metadata read.
 
-    **Only an unexpected failure degrades.** A `PlatformError` is a *decided* answer — the
-    store was reachable and said the version does not exist, or is not compiled — and
-    serving a held bundle over a decided refusal would be answering a question the caller
-    did not ask. A raw exception means the store failed to answer at all, and that is the
-    condition the requirement names. A ref this worker has never resolved is refused either
-    way: serving one would not be degradation, it would be invention.
+    **Only a failed read of the row degrades.** A `PlatformError` is a *decided* answer and is
+    raised. Once the row is in hand a held bundle serves only when it is the row's pair (a slot
+    hit); otherwise the stored bundle is loaded or the request is refused, and any other failure
+    is raised. A ref this worker has never resolved is refused either way: serving one would not
+    be degradation, it would be invention.
     """
     try:
-        return await _fetch_held(
-            source,
-            blob_store,
-            slot,
-            database=database,
-            workspace_id=workspace_id,
-            ref=ref,
-            requester=requester,
-            deployment_hash=deployment_hash,
-        )
+        row = await _read_row(source, workspace_id=workspace_id, ref=ref)
     except PlatformError:
         raise
     except Exception:
@@ -664,6 +675,17 @@ async def _compiled_held_for(
         if held is None or compiled is None:
             raise
         return compiled, held[1]
+    return await _fetch_held(
+        source,
+        blob_store,
+        slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+        deployment_hash=deployment_hash,
+        row=row,
+    )
 
 
 def _as_platform_error(exc: ValueError) -> PlatformError | None:

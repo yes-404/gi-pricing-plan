@@ -690,7 +690,7 @@ def test_an_already_served_ref_survives_metadata_storage_failing(
     body = _quote({"rating_version_ref": SCORED_REF})
     assert client.post(SCORE_URL, json=body, headers=scoring_headers).status_code == 200
 
-    class _StorageDownError(RuntimeError):
+    class _StorageDownError(ConnectionError):
         """Not a `PlatformError`: the store failed to answer, rather than answering 'no'."""
 
     async def _down(*_args: Any, **_kwargs: Any) -> Any:
@@ -745,13 +745,9 @@ def test_a_repeat_request_does_not_re_read_the_blob_store(
     the object store for it — the `_fetch_bundle`/blob primary-key lookup/`Bundle.
     model_validate_json` path RL-921 §1 measured at ~60% of the handler's own cost.
 
-    **The wrapper delegates to the real `read` rather than raising**, and deliberately so:
-    an earlier version of this test raised from the patch, which `_compiled_for`'s own
-    `except Exception` degradation branch (NFR-497) silently caught and served from the
-    **ref**-keyed memo instead — a real 200, for a real reason, but not the one this test
-    means to prove, and it passed unchanged against the pre-Ruling-41 code too. Counting a
-    delegating call isolates the **content-hash** shortcut this fix adds from that
-    pre-existing, unrelated fallback.
+    **The wrapper delegates to the real `read` and counts the call.** The held bundle answers
+    only when the row could not be read (NFR-497); once the row is in hand, a hit on its pair
+    is what skips the object store, and that is what the count isolates.
     """
     body = _quote({"rating_version_ref": SCORED_REF})
     first = client.post(SCORE_URL, json=body, headers=scoring_headers)

@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Mapping
 from typing import Protocol
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import BlobRow
@@ -82,6 +83,15 @@ def unreadable_bundle(ref: ArtifactRef | str, why: str) -> PlatformError:
     )
 
 
+def stored_bytes_unreadable(ref: ArtifactRef | str) -> PlatformError:
+    """The bytes of a stored bundle could not be read from the object store: refused with the
+    code a failed object read already carries (`BlobStore.open`), never answered by another
+    bundle."""
+    return PlatformError(
+        "BLOB_NOT_FOUND", "Blob not found", 404, f"{ref}: the stored bundle's bytes cannot be read."
+    )
+
+
 async def _record_refusal(
     slot: BundleSlot,
     database: Database,
@@ -129,6 +139,10 @@ async def _record_refusal(
                     after=after,
                 )
         except BaseException:
+            _log.error(
+                "a refusal's audit event could not be written",
+                extra={"rating_version_ref": str(ref)},
+            )
             if acting is None:
                 slot.unrecord_refusal(memo)
             raise
@@ -284,7 +298,7 @@ async def load_stored_bundle(
     acting: Principal | None = None,
 ) -> Bundle:
     """The one place a stored bundle's bytes are parsed (`03` FR-240): verify the bytes, parse,
-    then compare.
+    then compare. A record that does not validate is refused as an unreadable bundle.
 
     The sha256 of the payload bytes read must equal the digest the version's row records
     (`payload_sha256`) before the bytes are used: the content hash covers the graph and pins
@@ -313,7 +327,21 @@ async def load_stored_bundle(
             requester=requester,
             payload_sha256=payload_sha256,
         )
-    bundle = Bundle.model_validate_json(payload)
+    try:
+        bundle = Bundle.model_validate_json(payload)
+    except ValidationError:
+        await _record_refusal(
+            slot,
+            database,
+            workspace_id=workspace_id,
+            ref=ref,
+            content_hash=recorded or "",
+            refusal="its record does not validate",
+            acting=acting,
+            requester=requester,
+            payload_sha256=payload_sha256,
+        )
+        raise unreadable_bundle(ref, "its record does not validate") from None
     await verify_bundle(
         bundle,
         recorded=recorded,
@@ -392,11 +420,17 @@ async def revalidate(
         session, workspace_id=workspace_id, ref=ref
     )
     blob_sha256 = (row.bundle or {}).get("blob_sha256")
-    blob_row = await session.get(BlobRow, blob_sha256) if blob_sha256 else None
-    if blob_row is None:
-        raise unreadable_bundle(ref, "it has no readable stored bundle")
+    try:
+        blob_row = await session.get(BlobRow, blob_sha256) if blob_sha256 else None
+        if blob_row is None:
+            raise unreadable_bundle(ref, "it has no readable stored bundle")
+        payload = await blob_store.read(to_ref(blob_row))
+    except PlatformError:
+        raise
+    except Exception as exc:
+        raise stored_bytes_unreadable(ref) from exc
     bundle = await load_stored_bundle(
-        await blob_store.read(to_ref(blob_row)),
+        payload,
         payload_sha256=blob_sha256,
         recorded=(row.bundle or {}).get("content_hash"),
         slot=slot,
