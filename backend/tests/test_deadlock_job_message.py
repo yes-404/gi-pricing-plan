@@ -8,7 +8,33 @@ when a later one lost, so a message that says "nothing was written" is false for
 
 The census reads the syntax tree: for each registered handler, the `unit_of_work` calls in its
 body and in the module-level functions of its module that it names (transitively). It does not
-see a unit opened through another module; it says so rather than counting zero for it.
+see a unit opened through another module, and it counts a call once however often it runs.
+
+**What it cannot see, verified by reading each handler (file:line of the unit of work).** For each
+handler below, the units that write domain rows, and whether "nothing was written" can be false
+(more than one committed writing unit). Every handler that reports progress also commits
+progress-only units (`worker/progress.py:220`, the Job row's progress columns), which write no
+domain row and are left out.
+
+- `blob.promote` (`data_handlers.py:160`): the unit is in another module, `blobs.py:449`
+  (`promote_upload`; its reads are `database.session()` at `blobs.py:421`, `:438`). One writing
+  unit. The risk does not exist.
+- `rate_table.diff` (`rate_table_handlers.py:33`): `rate_tables.py:509` (`diff`, a unit that only
+  reads) and `rate_table_handlers.py:57` (the document's `put`). One writing unit. No risk.
+- `rate_table.diff_cells` (`rate_table_handlers.py:67`): `rate_tables.py:825`
+  (`build_cells_artifact`: chunks, manifest and edges in one unit). One writing unit. No risk.
+- `dislocation.run` (`dislocation_handlers.py:346`, the persist): one writing unit; a bundle
+  refusal commits an Audit Event in its own unit first (`bundle_hydration.py:107`) and then the
+  Job fails, so the persist is not reached. No risk.
+- `rating.regression` (`rating_handlers.py:213`, the persist): one writing unit; the same refusal
+  event as above, before the persist. No risk.
+- `score.trace_produce` (`trace_handlers.py:52`): one writing unit, with the same refusal event
+  (`bundle_hydration.py:107`, reached through `api/score.py:554` `_compiled_for`) before it.
+  No risk.
+- `score.batch` (`scoring_handlers.py:280`, one per input ref that has output, and `:376`, the
+  summary): the census counts two; a run commits as many units as it has outputs plus one. THE RISK
+  EXISTS: an output is committed before the summary, so a deadlock in a later unit leaves earlier
+  outputs written.
 """
 
 from __future__ import annotations
