@@ -1349,9 +1349,11 @@ class OwnerWriter:
 
 #: For each place in `BLOB_OWNERS`, the functions that write it. The rule the collector's safety
 #: rests on: every writer of a place that takes a reference takes it to the digest it names, in the
-#: same transaction as the owner row (the places flagged `takes_reference=False` take none and say
-#: why), so the reference count protects the blob and a writer that follows the rule waits on
-#: the row lock the collector holds (#1855 (iv)). Keyed by `BlobOwner.name`.
+#: same transaction as the owner row, or in an earlier unit of work that `takes` says (the Job
+#: result and the score batch output's edge; see `BLOB_KINDS`' `named`), and the places flagged
+#: `takes_reference=False` take none and say why, so the reference count protects the blob and a
+#: writer that follows the rule waits on the row lock the collector holds (#1855 (iv)). Keyed by
+#: `BlobOwner.name`.
 _READ_BY_THE_FUNCTION = (
     "a visible owner place: the collector's function reads it directly, so no reference is taken "
     "for it and the blob it names is kept whatever its count holds"
