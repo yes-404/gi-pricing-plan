@@ -624,3 +624,23 @@ async def test_a_stored_bundle_whose_model_names_a_treated_offset_is_refused() -
     with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: ") as caught:
         check_bundle_loss_treatments(bundle)
     assert "model:freq@1 (offset)" in str(caught.value)
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_structure_is_refused_as_unimplemented_by_the_guard_itself() -> None:
+    """Compile and reconcile refuse the kind earlier, so no route test reaches this arm."""
+    separate = LargeLossTreatment.model_validate(
+        {
+            "kind": "separate_model",
+            "excess_model": "model:excess@1",
+            "attachment_minor": 50000,
+            "evidence_blob": EVID,
+        }
+    )
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_UNIMPLEMENTED: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1", separate, [("model:a@1", LossTreatment())]
+        )
+    assert "`separate_model`" in str(caught.value)
+    assert "50000" not in str(caught.value)
