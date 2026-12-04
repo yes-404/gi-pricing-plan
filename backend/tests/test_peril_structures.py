@@ -825,7 +825,11 @@ def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_reconc
     structure_id = loop.run_until_complete(_structure_over_a_capped_model())
     response = api_client.post(
         f"/api/v1/peril-structures/{structure_id}/reconcile",
-        json={"tolerance": "0.02"},
+        json={
+            "tolerance": "0.02",
+            "observed_column": "claim_amount_minor",
+            "exposure_column": "exposure_years",
+        },
         headers=actuary,
     )
     assert response.status_code == 409, response.text
