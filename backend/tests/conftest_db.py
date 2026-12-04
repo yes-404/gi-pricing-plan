@@ -1619,7 +1619,10 @@ async def seed_as_owner[T](seed: Callable[[AsyncSession], Awaitable[T]]) -> T:
     `test_blob_edges.py`, an `INSERT` into `blob_pins`, which only the owner writes. Each is
     committed before this function returns, so the next statement of the login-role connection
     sees it. The fixture `no_leftover_unnamed_blobs` is one more use: a `DELETE` of the aged,
-    counted blobs that no place names, before a collector test starts.
+    counted blobs that no place names, before a collector test starts. #1901 adds two more, both in
+    `test_blob_pin_population.py`: the migration's pin population run as the owner (an `INSERT`
+    into `blob_pins`, which only the owner writes), and the removal of the pins that run added, so
+    that the row delete of a later test's clean-up meets no pin.
 
     **Teardown.** Nothing deletes these rows per test. Isolation is the test's own fresh
     `workspace_id` (the only isolation an append-only table permits), and the session-scoped

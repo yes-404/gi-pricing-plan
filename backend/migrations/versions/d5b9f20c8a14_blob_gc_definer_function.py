@@ -160,6 +160,30 @@ END
 _SIGNATURE = "public.blob_gc_delete_unreferenced(timestamptz)"
 
 
+def populate_pins(bind: sa.engine.Connection) -> tuple[int, int]:
+    """The pins: the blobs held now (count above zero) that no owner place a query can read names.
+
+    This trusts the count ONCE, here. Printed: how many were pinned, how many unowned count-zero
+    rows were left (they stay collectable). Returns `(pinned, left)`. A function of its own so a
+    test can run the population on planted blobs.
+    """
+    unowned = f"NOT EXISTS (SELECT 1 FROM ({_OWNER_ROWS}) AS owned WHERE owned.sha256 = b.sha256)"
+    pinned = bind.execute(
+        sa.text(
+            "INSERT INTO blob_pins (sha256) SELECT b.sha256 FROM blobs AS b "
+            f"WHERE b.ref_count > 0 AND {unowned}"
+        )
+    ).rowcount
+    left = bind.execute(
+        sa.text(f"SELECT count(*) FROM blobs AS b WHERE b.ref_count = 0 AND {unowned}")
+    ).scalar_one()
+    print(
+        f"blob pins: pinned {pinned} blobs (no readable owner, count above zero); "
+        f"left {left} unowned count-zero rows collectable"
+    )
+    return pinned, left
+
+
 def upgrade() -> None:
     # The two tables first: the function and the pin population read them.
     op.create_table(
@@ -193,24 +217,7 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT ON TABLE blob_edges TO gip_app")
     op.execute("GRANT SELECT ON TABLE blob_pins TO gip_app")
 
-    # The pins: the blobs held now (count above zero) that no owner place a query can read names.
-    # This trusts the count ONCE, here. Printed: how many were pinned, how many unowned count-zero
-    # rows were left (they stay collectable).
-    bind = op.get_bind()
-    unowned = f"NOT EXISTS (SELECT 1 FROM ({_OWNER_ROWS}) AS owned WHERE owned.sha256 = b.sha256)"
-    pinned = bind.execute(
-        sa.text(
-            "INSERT INTO blob_pins (sha256) SELECT b.sha256 FROM blobs AS b "
-            f"WHERE b.ref_count > 0 AND {unowned}"
-        )
-    ).rowcount
-    left = bind.execute(
-        sa.text(f"SELECT count(*) FROM blobs AS b WHERE b.ref_count = 0 AND {unowned}")
-    ).scalar_one()
-    print(
-        f"blob pins: pinned {pinned} blobs (no readable owner, count above zero); "
-        f"left {left} unowned count-zero rows collectable"
-    )
+    populate_pins(op.get_bind())
 
     # The OUT names differ from the column names (`sha256`, `bytes`), so PL/pgSQL never resolves a
     # column as a variable.

@@ -1517,7 +1517,7 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
     "blob_pins.sha256": (
         OwnerWriter(
             "backend/migrations/versions/d5b9f20c8a14_blob_gc_definer_function.py",
-            "upgrade",
+            "populate_pins",
             "written once by its migration",
             reason="no application function writes a pin; only a later migration run by the "
             "owner releases one",
