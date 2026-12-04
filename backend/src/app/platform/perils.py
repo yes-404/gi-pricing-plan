@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import ApprovalRequestRow, ModelRow, PerilStructureRow
 from app.errors import PlatformError
 from app.platform import approvals, audit, blobs, rbac
+from app.platform.safe_exception import coded_job_error
 from model_schema import (
     SCOREABLE_MODEL_STATUSES,
     VALID_PERIL_STRUCTURE_TRANSITIONS,
@@ -713,7 +714,13 @@ def _refuse_loss_treatment_mismatch(
                 ],
             )
         except CodedError as exc:
-            code, _, detail = str(exc).partition(": ")
+            # By class, through the allow-list: the code and the message `CodedError` carries
+            # (a peril, model refs and a field name, never a value; NFR-499). Any other
+            # exception, or a code the catalogue does not register, is not turned into a 409.
+            coded = coded_job_error(exc)
+            if coded is None:
+                raise
+            code, detail = coded
             raise PlatformError(
                 code, "The large-loss treatment does not match the model's", 409, detail
             ) from exc

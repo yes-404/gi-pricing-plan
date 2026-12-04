@@ -121,3 +121,83 @@ def test_a_reconciliation_request_runs_the_check_after_it_resolves_the_models() 
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     }
     assert lines["_resolve_models"] < lines["_refuse_loss_treatment_mismatch"]
+
+
+# -- NFR-499: a value in a stored treatment, or in a foreign exception, reaches no detail --------
+
+SENTINEL = "SENTINEL-quote-input-4c91a7d2"
+
+
+def _rows_with_a_malformed_treatment() -> dict[str, Any]:
+    """A stored treatment whose cap is a string carrying a value: it cannot validate."""
+    bad = {"kind": "capped", "cap_minor": SENTINEL, "restoration_loading": 1.15}
+    return _rows(bad)
+
+
+@pytest.mark.req("NFR-499")
+def test_a_malformed_stored_treatment_is_a_409_whose_detail_carries_no_value() -> None:
+    with pytest.raises(PlatformError) as refused:
+        _refuse_loss_treatment_mismatch(
+            _structure(_capped(10000, "1.15")), _rows_with_a_malformed_treatment()
+        )
+    assert refused.value.status_code == 409
+    assert refused.value.code == "BUNDLE_COMPILE_FAILED"
+    assert SENTINEL not in (refused.value.detail or "")
+    assert SENTINEL not in str(refused.value)
+
+
+@pytest.mark.req("NFR-499")
+def test_an_exception_that_is_not_a_coded_refusal_is_not_made_a_409(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def foreign(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError(SENTINEL)
+
+    monkeypatch.setattr(perils_module, "check_loss_treatment_route", foreign)
+    raised: BaseException | None = None
+    try:
+        _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.15")), _rows(None))
+    except Exception as exc:  # the kind of exception is what is asserted
+        raised = exc
+    assert isinstance(raised, RuntimeError)
+    assert not isinstance(raised, PlatformError)
+
+
+def _app_refusing(rows: dict[str, Any]) -> Any:
+    from fastapi import FastAPI
+
+    from app.errors import install_error_handlers
+
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.post("/probe")
+    def probe() -> dict[str, str]:
+        _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.15")), rows)
+        return {"ok": "yes"}
+
+    return app
+
+
+@pytest.mark.req("NFR-499")
+def test_the_response_body_of_a_refused_reconciliation_carries_no_value() -> None:
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_app_refusing(_rows_with_a_malformed_treatment()))
+    response = client.post("/probe")
+    assert response.status_code == 409
+    assert "BUNDLE_COMPILE_FAILED" in response.text
+    assert SENTINEL not in response.text
+
+
+@pytest.mark.req("NFR-499")
+def test_the_response_body_of_a_mismatch_names_the_field_and_carries_no_value() -> None:
+    from fastapi.testclient import TestClient
+
+    client = TestClient(_app_refusing(_rows(_model_capped(cap=20000, loading=1.4))))
+    response = client.post("/probe")
+    assert response.status_code == 409
+    assert "LOSS_TREATMENT_MISMATCH" in response.text
+    assert "cap_minor" in response.text
+    for shown in ("20000", "1.4", "10000", "1.15"):
+        assert shown not in response.text

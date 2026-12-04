@@ -38,7 +38,7 @@ from backend.tests.test_model_jobs import (
     _validated_version,
 )
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from app.db.models import JobRow, PerilStructureRow
 from app.db.session import Database
@@ -815,3 +815,13 @@ async def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_
     assert refused.value.status_code == 409
     assert "WINDSCREEN" in (refused.value.detail or "")
     assert "(kind differs)" in (refused.value.detail or "")
+    # The refusal stores nothing: no reconcile Job was queued, so no stored detail exists.
+    async with database.session() as session:
+        queued = (
+            await session.execute(
+                select(func.count())
+                .select_from(JobRow)
+                .where(JobRow.kind == JobKind.PERIL_STRUCTURE_RECONCILE)
+            )
+        ).scalar_one()
+    assert queued == 0
