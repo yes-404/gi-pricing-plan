@@ -11,12 +11,19 @@ Breakers (each shown red by the window, at its own assertion): delete the INSERT
 clause -> the Job-named and edge-named blobs are pinned; drop the `ref_count > 0` condition -> the
 count-0 blob is pinned.
 
-DB-backed: Postgres and MinIO. The pins this test adds are removed at its end, as the owner, so a
-later test's clean-up of an aged blob finds no pin that stops its row delete.
+What the DB test proves: the population's SQL, run through `populate_pins` on planted blobs. What it
+does not prove: that the migration's `upgrade()` calls `populate_pins` (the test calls the function
+directly, not `upgrade()`, which creates tables the test database already has). That is held apart,
+without a database, by `test_upgrade_calls_populate_pins`, a read of the migration's syntax tree.
+
+DB-backed (the population test): Postgres and MinIO. The pins this test adds are removed at its
+end, as the owner, so a later test's clean-up of an aged blob finds no pin that stops its row
+delete.
 """
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 from pathlib import Path
 
@@ -36,6 +43,31 @@ REVISION = (
     / "versions"
     / "d5b9f20c8a14_blob_gc_definer_function.py"
 )
+
+
+def _calls_in_function(source: str, function: str, callee: str) -> bool:
+    """Whether the module-level function `function` in `source` calls the bare name `callee`."""
+    tree = ast.parse(source)
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == function:
+            return any(
+                isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == callee
+                for n in ast.walk(node)
+            )
+    return False
+
+
+@pytest.mark.req("FR-420")
+def test_upgrade_calls_populate_pins() -> None:
+    """DB-free. The migration's `upgrade()` runs the population the DB test runs by name."""
+    planted_without = "def populate_pins(bind):\n    pass\n\ndef upgrade():\n    pass\n"
+    planted_with = "def populate_pins(bind):\n    pass\n\ndef upgrade():\n    populate_pins(1)\n"
+    assert not _calls_in_function(planted_without, "upgrade", "populate_pins")
+    assert _calls_in_function(planted_with, "upgrade", "populate_pins")
+    assert _calls_in_function(REVISION.read_text(), "upgrade", "populate_pins"), (
+        "upgrade() of the migration does not call populate_pins: the population the DB test "
+        "proves is not the one the migration runs"
+    )
 
 
 def _load():
