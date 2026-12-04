@@ -45,12 +45,7 @@ async def _seed_parquet_diff(
     family = f"mf-{uuid4().hex[:8]}"
     slug = _table_slug()
     await _seed(database, workspace_id, principal, family, slug, blob_store)
-    content = (
-        b"driver_age_band,relativity\n"
-        b"17-20,1.9200\n"
-        b"21-24,1.4500\n"
-        b"25-29,1.1200\n"
-    )
+    content = b"driver_age_band,relativity\n17-20,1.9200\n21-24,1.4500\n25-29,1.1200\n"
     await _set_threshold(database, workspace_id, 2)
     await svc.import_confirmed(
         database,
@@ -77,11 +72,17 @@ def _parameters(workspace_id, principal: Principal, slug: str, version: int, aga
     }
 
 
-async def _submit(database: Database, workspace_id, principal: Principal, parameters: dict):
+async def _submit(
+    database: Database,
+    workspace_id,
+    principal: Principal,
+    parameters: dict,
+    kind: JobKind = JobKind.RATE_TABLE_DIFF,
+):
     async with database.unit_of_work() as session:
         job = await job_service.submit(
             session,
-            JobKind.RATE_TABLE_DIFF,
+            kind,
             parameters,
             principal,
             workspace_id=workspace_id,
@@ -144,6 +145,7 @@ async def test_the_diff_manifest_records_one_edge_to_each_chunk_it_names(
         workspace_id,
         principal,
         _parameters(workspace_id, principal, slug, version, "previous"),
+        kind=JobKind.RATE_TABLE_DIFF_CELLS,
     )
     assert await execute_job(database, job.id, blob_store) is JobStatus.SUCCEEDED
     async with database.session() as session:
