@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from backend.tests.test_model_jobs import BOOK
 from backend.tests.test_peril_structure_approval import (
     _approver,
     _decide,
@@ -292,6 +293,10 @@ def test_a_stored_structure_that_no_longer_validates_fails_the_compile_job_input
     assert sentinel not in str(job.error)
 
 
+#: Between the seeded book's two claim amounts (100000 and 200000), so it binds on one level.
+_TREATED_CAP = 150_000
+
+
 @pytest.mark.req("FR-127", "FR-240")
 def test_a_version_pinning_a_treated_model_directly_is_refused_at_compile(
     client: TestClient,  # noqa: F811
@@ -305,13 +310,19 @@ def test_a_version_pinning_a_treated_model_directly_is_refused_at_compile(
     **Authored ahead of a database run**, like the tests above."""
     register_rating_handlers()
     loop = _LOOP()
+    # The cap must bind: a cap above every claim amount changes nothing, and one below every
+    # amount makes the response constant, which no fit accepts.
+    amounts = [int(line.split(b",")[4]) for line in BOOK.splitlines()[1:]]
+    assert min(amounts) < _TREATED_CAP < max(amounts)
 
     async def _approved_treated_model() -> str:
         # The treatment is fitted into the model: a fitted Model's spec cannot be updated.
         actor, version_id, area, split = await _book(database, blob_store, workspace_id)
         peril = await _burning_cost_peril(
             database, blob_store, workspace_id, actor, version_id, area, split,
-            loss_treatment=LossTreatment(kind="capped", cap_minor=10000, restoration_loading=1.15),
+            loss_treatment=LossTreatment(
+                kind="capped", cap_minor=_TREATED_CAP, restoration_loading=1.15
+            ),
         )
         ref = str(peril.burning_cost_model)
         await _set_model_status(database, await _model_id(database, ref), ModelStatus.APPROVED)
