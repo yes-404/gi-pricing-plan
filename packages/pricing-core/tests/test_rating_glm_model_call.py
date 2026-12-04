@@ -1077,3 +1077,63 @@ async def test_a_record_whose_ancestor_is_not_the_parent_of_the_chain_is_refused
     carried_other = GroupingAncestry(grouping=record.ancestors[0], ancestors=(record.grouping,))
     with pytest.raises(CodedError, match="RATING_VERSION_UNPINNED"):
         load_bundle(_with_record(bundle, carried_other))
+
+
+class _OffsetOnTheParentResolver:
+    """GLM A (on the chained Grouping `region`) pinned alone, its model offset read from GLM O on
+    `fine`, A's parent. A's own resolved Groupings do not include `fine`; O's do."""
+
+    def __init__(self, a: GlmWorld, o: GlmWorld) -> None:
+        self._a, self._o = a, o
+
+    async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+        if ref.type == "rating_algorithm":
+            return ResolvedArtifact(
+                status="no_maturity_concept", payload=_string_region_algorithm()
+            )
+        assert str(ref) == MODEL_REF, ref
+        source = ResolvedArtifact(
+            status="approved", payload=self._o.model_payload(), factors=self._o.factors,
+            bandings=self._o.bandings, groupings=self._o.groupings,
+        )
+        return ResolvedArtifact(
+            status="approved", payload=self._a.model_payload(), factors=self._a.factors,
+            bandings=self._a.bandings, groupings=self._a.groupings, offset_source=source,
+        )
+
+
+@pytest.mark.req("FR-109", "FR-239", "FR-116")
+async def test_a_parent_carried_only_as_an_offset_models_input_prices_the_declared_level() -> None:
+    """A's Bundle carries `fine` only because GLM O, A's model offset, uses it. The record is A's
+    own resolved chain (empty), so a quote at a `fine` level that `region` does not map prices at
+    `region`'s declared default level, as it did before the record: a scorer given every
+    Grouping the Bundle carries would take `fine` for A's ancestor and refuse it."""
+    from pricing_core.modelling.predict import linear_predictor
+
+    a_chain = _chained_world(glm_world(), carry_ancestor=False)
+    fine = _chained_world(glm_world(), carry_ancestor=True).groupings[1]
+    region = a_chain.groupings[0].model_copy(update={"parent_grouping_id": fine.id})
+    a_spec = a_chain.spec.model_copy(
+        update={"offset": OffsetSpec(kind="model", offset_model_ref=FINE_MODEL_REF)}
+    )
+    a = GlmWorld(a_spec, a_chain.fit, a_chain.factors, a_chain.bandings, (region,))
+    o = _fine_world(fine)
+
+    bundle = await compile_bundle(version(), _OffsetOnTheParentResolver(a, o))
+    assert "grouping:fine@1" in bundle.resolved_payloads  # carried, for O
+    assert bundle.grouping_ancestry == ()  # and not recorded as A's ancestor
+    priced = await _value(load_bundle(bundle), **FINE_QUOTE)
+    assert MODEL_CALL_ERROR_KEY not in priced
+
+    frame = pl.DataFrame([FINE_QUOTE])
+    eta = linear_predictor(
+        o.fit, frame, o.factors, o.spec,
+        bandings={b.id: b for b in o.bandings}, groupings={fine.id: fine},
+    )
+    expected = float(
+        predict_glm(
+            a.fit, frame, a.factors, a.spec, model_offset=eta,
+            bandings={b.id: b for b in a.bandings}, groupings={region.id: region},
+        )[0]
+    )
+    assert priced["risk"] == pytest.approx(expected, rel=1e-14)
