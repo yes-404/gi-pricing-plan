@@ -418,7 +418,7 @@ def test_a_replaced_bundle_is_held_by_the_database_and_refused_by_the_loader(
     A process that already holds the bundle refuses it at its next request: it holds the bundle
     under the pair of the content hash and the payload digest, so a row that now records another
     digest is a miss, the replaced bytes are loaded, and their hash disagrees with the row's
-    (#1947, `07` section 5.1; before the slot was keyed by the pair it kept serving the held one).
+    (#1947, `07` section 5.1).
     """
     register_rating_handlers()
     alg_a, alg_b = _minimal_algorithm(), _minimal_algorithm()

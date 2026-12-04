@@ -188,3 +188,37 @@ async def test_an_absent_object_of_a_row_that_names_another_pair_is_refused_not_
     with pytest.raises(PlatformError) as refused:
         await _held_for(slot, _Blobs(absent))
     assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metadata", ["a string", 5, True, [1, 2]], ids=["string", "number", "true", "list"]
+)
+async def test_row_metadata_of_a_shape_the_row_never_holds_is_refused_not_held(
+    metadata: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle=metadata)
+
+    monkeypatch.setattr(score.rating_versions_service, "resolve_rating_version_ref", resolved)
+    slot, _ = _held_slot()
+    with pytest.raises(PlatformError) as refused:
+        await _held_for(slot, _Blobs(b""))
+    assert (refused.value.code, refused.value.status_code) == ("BUNDLE_COMPILE_FAILED", 409)
+
+
+@pytest.mark.req("NFR-499")
+@pytest.mark.asyncio
+async def test_a_refused_byte_read_is_logged_at_error_with_the_ref_and_the_class_only(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _row(monkeypatch, content_hash=NEW_HASH, digest="f" * 64)
+    slot, _ = _held_slot()
+    with caplog.at_level("DEBUG", logger="app.api.score"), pytest.raises(PlatformError):
+        await _held_for(slot, _Blobs(ConnectionError("secret-value-42")))
+    records = [r for r in caplog.records if r.name == "app.api.score"]
+    assert [(r.levelname, r.rating_version_ref, r.error_class) for r in records] == [  # type: ignore[attr-defined]
+        ("ERROR", str(_slot_ref(1)), "ConnectionError")
+    ]
+    assert "secret-value-42" not in caplog.text

@@ -80,6 +80,7 @@ from app.platform.bundle_hydration import (
     hydrate,
     load_stored_bundle,
     stored_bytes_unreadable,
+    unreadable_bundle,
     verify_prepare_digest,
 )
 from app.platform.bundle_slot import BundleSlot
@@ -465,23 +466,39 @@ async def _fetch_bundle(
 
 async def _read_row(
     source: Database | AsyncSession, *, workspace_id: UUID, ref: ArtifactRef
-) -> tuple[str | None, str]:
-    """The version's row, as `(content_hash, blob_sha256)`: the one read whose failure degrades
-    (`_compiled_held_for`). A version with no compiled bundle is refused."""
+) -> Any:
+    """The version's `bundle` metadata as the row holds it: the one read whose failure degrades
+    (`_compiled_held_for`). Nothing is judged here; `_row_pair` judges it after the guard."""
     async with reading(source) as session:
         row = await rating_versions_service.resolve_rating_version_ref(
             session, workspace_id=workspace_id, ref=ref
         )
-        metadata = dict(row.bundle or {})
-    blob_sha256 = metadata.get("blob_sha256")
-    if not blob_sha256:
+        return row.bundle
+
+
+def _row_pair(metadata: Any, ref: ArtifactRef) -> tuple[str | None, str]:
+    """`(content_hash, blob_sha256)` of a row's bundle metadata. A version with no compiled bundle
+    is refused, and so is metadata of a shape the row never holds."""
+    if not metadata:
         raise PlatformError(
             "BUNDLE_COMPILE_FAILED",
             "Rating version is not compiled",
             409,
             f"{ref} has no compiled bundle to score against. Compile it first.",
         )
-    return metadata.get("content_hash"), blob_sha256
+    if not isinstance(metadata, dict):
+        raise unreadable_bundle(ref, "its stored metadata is not an object")
+    content_hash, blob_sha256 = metadata.get("content_hash"), metadata.get("blob_sha256")
+    if not isinstance(blob_sha256, str) or not blob_sha256:
+        raise PlatformError(
+            "BUNDLE_COMPILE_FAILED",
+            "Rating version is not compiled",
+            409,
+            f"{ref} has no compiled bundle to score against. Compile it first.",
+        )
+    if content_hash is not None and not isinstance(content_hash, str):
+        raise unreadable_bundle(ref, "its stored metadata names no valid content hash")
+    return content_hash, blob_sha256
 
 
 async def _fetch_held(
@@ -528,7 +545,9 @@ async def _fetch_held(
     asks the slot's ref memo afterwards: another request's eviction between the `put` and that
     question would drop the memo and leave the bundle without its digest (#1947, `07` §5.1).
     """
-    content_hash, blob_sha256 = row or await _read_row(source, workspace_id=workspace_id, ref=ref)
+    content_hash, blob_sha256 = row or _row_pair(
+        await _read_row(source, workspace_id=workspace_id, ref=ref), ref
+    )
     if content_hash is not None:
         compiled = slot.get(content_hash, blob_sha256)
         if compiled is not None:
@@ -551,6 +570,10 @@ async def _fetch_held(
         except PlatformError:
             raise
         except Exception as exc:
+            _log.error(
+                "the stored bundle's bytes could not be read",
+                extra={"rating_version_ref": str(ref), "error_class": type(exc).__name__},
+            )
             raise stored_bytes_unreadable(ref) from exc
 
     bundle = await load_stored_bundle(
@@ -666,7 +689,7 @@ async def _compiled_held_for(
     be degradation, it would be invention.
     """
     try:
-        row = await _read_row(source, workspace_id=workspace_id, ref=ref)
+        metadata = await _read_row(source, workspace_id=workspace_id, ref=ref)
     except PlatformError:
         raise
     except Exception:
@@ -684,7 +707,7 @@ async def _compiled_held_for(
         ref=ref,
         requester=requester,
         deployment_hash=deployment_hash,
-        row=row,
+        row=_row_pair(metadata, ref),
     )
 
 
