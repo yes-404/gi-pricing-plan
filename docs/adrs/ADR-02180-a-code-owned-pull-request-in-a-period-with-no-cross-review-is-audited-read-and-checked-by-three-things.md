@@ -16,7 +16,7 @@ relates: [ADR-2136, ADR-2154]   # ids only — the FR-/NFR-/ADR- this decision t
 
 - **Status:** Accepted (front matter `active`).
 - **Date:** 2026-11-24
-- **Deciders:** the maintainer, on 2026-11-24.
+- **Deciders:** the maintainer, on 2026-11-24 and 2026-12-04.
 - **Related:** ADR-2136 (the project frame and `CONTRIBUTING.md`); ADR-2154 (the audit trail is the seventh high-risk area); `CONTRIBUTING.md` "Review", which carries a dated amendment that points here.
 - **Enacted by:** the pull request that adds this record and that amendment.
 
@@ -42,10 +42,12 @@ Options considered:
   2. **The maintainer's own read of the diff** and check of the evidence.
   3. **The workflows its paths fire are green on the exact tree it lands as.**
 - **How it reads against the rest of `CONTRIBUTING.md`.** In the period, the cross-review is replaced by the maintainer's own read and the green workflows on the landing tree, together with the independent audit `CONTRIBUTING.md` "Review" already requires of every pull request; `CONTRIBUTING.md` "Review"'s sentence that the audit and the cross-review are different checks and neither replaces the other is not changed: the audit is not reduced, and nothing claims it is a cross-review. In the period, "cross-review" in rule 4 of the AI-use section of `CONTRIBUTING.md` is read as this rule.
+- **The stricter tier.** A pull request that can move a price or open access takes a stricter tier: the rating path and compile, money, loss treatments and anything that changes a fitted or scored number; authentication, permissions and tenancy; a migration, or the immutability and content guards; the audit trail; and every fix for a private report. In addition to the three checks above, it has a second independent audit by a separately briefed reader, given only the range and the specification, the two auditors not seeing each other's findings before both are in; and a reproduction by run: the defect or the behaviour shown on the unfixed tree and gone on the fixed one, with the figures, and for a pricing change the prices before and after to the digit on fixtures frozen before the change. A disagreement between the two audits is decided by the maintainer and stated in the description.
+- **Standing changes-requested reviews.** The maintainer may dismiss a standing changes-requested review when all four hold: every point of the review is answered by a commit or by a stated decision; the answer is pushed; the audits of the tier have read the answer against the review's own text; and the description lists the review's points one by one with what was done. The dismissal carries one sentence of reason: "answered point by point in the description; no cross-review is available in this period; listed for a later read". The review's threads are then resolved. The core lead never dismisses a review: it asks the maintainer.
 - **What does not change.** Nobody merges their own pull request: the core lead merges, one at a time, on the maintainer's MERGE-ACK naming the head. Every other rule of "Review" stands. Findings and private reports are handled as now (`SECURITY.md`).
-- **The record.** A pull request merged under this rule says so in one line of its description and carries the label `no-cross-review`. When the period ends, the collaborator is asked to read those pull requests. That read is a request and gates nothing already merged. A finding from it is a finding like any other.
-- **The collaborator's own Works** are not taken over by the core team in the period.
-- **In force** only once this record is on `main` and 1 December 2026 is reached. Until both are true, the present rule of "Review" applies.
+- **The record.** A pull request merged under this rule says so in one line of its description that names the tier (standard or stricter), and carries the label `no-cross-review`. One running issue, "Pull requests merged in the period with no cross-review", lists them in merge order: number, merge sha, tier, the audits' findings and decisions, and any dismissed review. When the period ends, the collaborator is asked to read those pull requests. That read is a request and gates nothing already merged. A finding from it is a finding like any other.
+- **The collaborator's Works.** A Work of the collaborator may be completed by the core team on the maintainer's word, each one named; #1507 and #1496 are named.
+- **In force.** In force from the maintainer's decision of 4 December 2026; this pull request was merged on that decision without a cross-review, none being available.
 
 ## Consequences
 
