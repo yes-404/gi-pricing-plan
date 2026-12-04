@@ -21,9 +21,16 @@ reason, so relabelling such a writer or flipping such a flag fails. An exception
 never skipped.
 
 Limits, stated: the census reads `put`, `retain` and `promote_upload` by NAME on the blob store, not
-by the digest stored, so a writer that stores some other blob counts as reaching; it follows calls
-by bare name inside one file, so a count taken through another module is an undecidable writer and
-is listed. No database; it reads source.
+by the digest stored, so a writer that stores some other blob counts as reaching. It follows calls
+by bare name inside one file only. A writer whose count is taken in ANOTHER module therefore
+derives False, and it must be listed by hand in `UNDECIDABLE`: the census does not detect an
+omission. What an omission does, read from `_derive` and `_disagreements`: if no other writer of
+its place reaches and the place is declared True, the place derives False and the test FAILS
+against the declared flag; if another writer of the place reaches, the place derives True and the
+omitted writer is invisible (nothing fails); if the place is declared False, it passes. So an
+unlisted cross-module writer is caught only in the first case.
+
+No database; it reads source.
 """
 
 from __future__ import annotations
