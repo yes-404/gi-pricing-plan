@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import pytest
 from backend.tests.test_held_bundle_answers_only_when_the_row_is_unreadable import (
+    _MALFORMED_METADATA,
     assert_no_exception_text,
 )
 
@@ -759,9 +760,9 @@ async def test_a_revalidation_whose_stored_bytes_cannot_be_read_is_refused(
 
 
 @pytest.mark.req("FR-243")
-@pytest.mark.parametrize("stored", ["a string", 5, True, [1, 2]])
+@pytest.mark.parametrize("stored", _MALFORMED_METADATA.values(), ids=_MALFORMED_METADATA)
 @pytest.mark.asyncio
-async def test_a_revalidation_of_a_row_whose_bundle_is_not_an_object_is_refused_as_not_readable(
+async def test_a_revalidation_of_a_row_whose_bundle_has_a_shape_the_row_never_holds_is_refused(
     monkeypatch: pytest.MonkeyPatch, stored: object
 ) -> None:
     from types import SimpleNamespace

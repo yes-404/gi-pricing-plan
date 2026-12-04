@@ -189,11 +189,24 @@ async def test_an_absent_object_of_a_row_that_names_another_pair_is_refused_not_
     assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
 
 
+# Metadata of a shape the row never holds: not an object, or a hash that is not a non-empty string.
+_MALFORMED_METADATA: dict[str, object] = {
+    "string": "a string",
+    "number": 5,
+    "true": True,
+    "list": [1, 2],
+    "content_hash_number": {"content_hash": 5, "blob_sha256": "d" * 64},
+    "content_hash_empty": {"content_hash": "", "blob_sha256": "d" * 64},
+    "content_hash_list": {"content_hash": ["x"], "blob_sha256": "d" * 64},
+    "blob_sha256_number": {"content_hash": "sha256:" + "1" * 64, "blob_sha256": 5},
+    "blob_sha256_empty": {"content_hash": "sha256:" + "1" * 64, "blob_sha256": ""},
+    "blob_sha256_list": {"content_hash": "sha256:" + "1" * 64, "blob_sha256": ["x"]},
+}
+
+
 @pytest.mark.req("FR-243")
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "metadata", ["a string", 5, True, [1, 2]], ids=["string", "number", "true", "list"]
-)
+@pytest.mark.parametrize("metadata", _MALFORMED_METADATA.values(), ids=_MALFORMED_METADATA)
 async def test_row_metadata_of_a_shape_the_row_never_holds_is_refused_not_held(
     metadata: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Awaitable, Mapping
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -80,6 +80,32 @@ def unreadable_bundle(ref: ArtifactRef | str, why: str) -> PlatformError:
         "The bundle cannot be re-validated",
         409,
         f"{ref}: the bundle cannot be re-validated ({why}).",
+    )
+
+
+def judged_bundle_metadata(metadata: Any, ref: ArtifactRef) -> dict[str, Any]:
+    """A row's bundle metadata once its shape is judged, for a scoring fetch and a re-validation
+    alike: `blob_sha256` is a non-empty string, and `content_hash` is absent or a non-empty
+    string. A version with no compiled bundle is refused, and so is metadata of a shape the row
+    never holds."""
+    if not metadata:
+        raise _not_compiled(ref)
+    if not isinstance(metadata, dict):
+        raise unreadable_bundle(ref, "its stored metadata is not an object")
+    content_hash, blob_sha256 = metadata.get("content_hash"), metadata.get("blob_sha256")
+    if not isinstance(blob_sha256, str) or not blob_sha256:
+        raise _not_compiled(ref)
+    if content_hash is not None and (not isinstance(content_hash, str) or not content_hash):
+        raise unreadable_bundle(ref, "its stored metadata names no valid content hash")
+    return metadata
+
+
+def _not_compiled(ref: ArtifactRef | str) -> PlatformError:
+    return PlatformError(
+        "BUNDLE_COMPILE_FAILED",
+        "Rating version is not compiled",
+        409,
+        f"{ref} has no compiled bundle to score against. Compile it first.",
     )
 
 
@@ -419,12 +445,10 @@ async def revalidate(
     row = await rating_versions_service.resolve_rating_version_ref(
         session, workspace_id=workspace_id, ref=ref
     )
-    metadata = row.bundle or {}
-    if not isinstance(metadata, dict):
-        raise unreadable_bundle(ref, "its stored metadata is not an object")
-    blob_sha256 = metadata.get("blob_sha256")
+    metadata = judged_bundle_metadata(row.bundle, ref)
+    blob_sha256 = metadata["blob_sha256"]
     try:
-        blob_row = await session.get(BlobRow, blob_sha256) if blob_sha256 else None
+        blob_row = await session.get(BlobRow, blob_sha256)
         if blob_row is None:
             raise unreadable_bundle(ref, "it has no readable stored bundle")
         payload = await blob_store.read(to_ref(blob_row))
