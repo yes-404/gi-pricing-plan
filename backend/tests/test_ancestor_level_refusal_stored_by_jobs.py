@@ -1,10 +1,11 @@
 """A value at an ancestor's level, met by a model comparison and by a peril reconciliation, is
 stored as the refusal naming the Factor and the Grouping chain, and no value (`02` FR-109 (3)).
 
-DB-backed: written, not run here; it runs in the window the lead grants. The models are fitted
-through the real fit Job on a chained Grouping. The scoring call the Job then makes is replaced
-by one that runs the real resolution (`resolve_factors`) on a frame holding a value at the
-parent's source level, so the refusal the Job stores is the one the library raises.
+DB-backed. It tests the storing step: the models are fitted through the real fit Job on a
+chained Grouping, and the scoring call the Job then makes is replaced by one that runs the real
+resolution (`resolve_factors`) on a frame holding a value at the parent's source level. The
+refusal the Job stores is the one the library raises. The scoring path that meets such a value
+unplanted is not run.
 """
 
 from __future__ import annotations

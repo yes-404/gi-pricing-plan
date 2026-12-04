@@ -23,6 +23,9 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from backend.tests.test_held_bundle_answers_only_when_the_row_is_unreadable import (
+    assert_no_exception_text,
+)
 
 from app.api import score
 from app.errors import PlatformError
@@ -714,7 +717,7 @@ async def test_a_refused_pin_re_resolution_records_the_payload_digest_of_the_sto
 @pytest.mark.req("FR-243")
 @pytest.mark.asyncio
 async def test_a_revalidation_whose_stored_bytes_cannot_be_read_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from types import SimpleNamespace
 
@@ -729,12 +732,15 @@ async def test_a_revalidation_whose_stored_bytes_cannot_be_read_is_refused(
 
     class _Blobs:
         async def read(self, _ref: object) -> bytes:
-            raise ConnectionError("the object store is down")
+            raise ConnectionError("secret-value-42")
 
     service = bundle_hydration.rating_versions_service
     monkeypatch.setattr(service, "resolve_rating_version_ref", resolved)
     monkeypatch.setattr(bundle_hydration, "to_ref", lambda row: row)
-    with pytest.raises(PlatformError) as refused:
+    with (
+        caplog.at_level("DEBUG", logger="app.platform.bundle_hydration"),
+        pytest.raises(PlatformError) as refused,
+    ):
         await bundle_hydration.revalidate(
             _Session(),  # type: ignore[arg-type]
             database=_FakeDatabase(),  # type: ignore[arg-type]
@@ -745,3 +751,37 @@ async def test_a_revalidation_whose_stored_bytes_cannot_be_read_is_refused(
             actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
         )
     assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
+    records = [r for r in caplog.records if r.name == "app.platform.bundle_hydration"]
+    assert [(r.levelname, r.rating_version_ref, r.error_class) for r in records] == [  # type: ignore[attr-defined]
+        ("ERROR", str(REF), "ConnectionError")
+    ]
+    assert_no_exception_text(records, "secret-value-42")
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.parametrize("stored", ["a string", 5, True, [1, 2]])
+@pytest.mark.asyncio
+async def test_a_revalidation_of_a_row_whose_bundle_is_not_an_object_is_refused_as_not_readable(
+    monkeypatch: pytest.MonkeyPatch, stored: object
+) -> None:
+    from types import SimpleNamespace
+
+    from model_schema import ActorKind, Principal
+
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle=stored)
+
+    monkeypatch.setattr(
+        bundle_hydration.rating_versions_service, "resolve_rating_version_ref", resolved
+    )
+    with pytest.raises(PlatformError) as refused:
+        await bundle_hydration.revalidate(
+            object(),  # type: ignore[arg-type]
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            blob_store=object(),  # type: ignore[arg-type]
+            slot=BundleSlot(),
+            workspace_id=uuid4(),
+            ref=REF,
+            actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
+        )
+    assert (refused.value.code, refused.value.status_code) == ("BUNDLE_COMPILE_FAILED", 409)

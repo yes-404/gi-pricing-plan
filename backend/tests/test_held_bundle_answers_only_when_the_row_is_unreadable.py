@@ -8,6 +8,7 @@ of another pair never answers, whatever else fails.
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -120,9 +121,7 @@ async def test_a_version_the_store_says_is_not_compiled_is_refused_not_answered_
 
 @pytest.mark.req("FR-243")
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure", [ConnectionError("down"), TimeoutError("slow"), OSError("io")]
-)
+@pytest.mark.parametrize("failure", [ConnectionError("down"), TimeoutError("slow"), OSError("io")])
 async def test_unreadable_bytes_of_a_row_that_names_another_pair_are_refused(
     failure: Exception, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -221,4 +220,14 @@ async def test_a_refused_byte_read_is_logged_at_error_with_the_ref_and_the_class
     assert [(r.levelname, r.rating_version_ref, r.error_class) for r in records] == [  # type: ignore[attr-defined]
         ("ERROR", str(_slot_ref(1)), "ConnectionError")
     ]
-    assert "secret-value-42" not in caplog.text
+    assert_no_exception_text(records, "secret-value-42")
+
+
+def assert_no_exception_text(records: list[logging.LogRecord], text: str) -> None:
+    """No part of any record carries the exception's text: not the message, not its args, and
+    not any attribute, `extra` fields included."""
+    assert records
+    for record in records:
+        assert text not in record.getMessage()
+        for name, value in record.__dict__.items():
+            assert text not in repr(value), name

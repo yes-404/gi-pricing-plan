@@ -419,7 +419,10 @@ async def revalidate(
     row = await rating_versions_service.resolve_rating_version_ref(
         session, workspace_id=workspace_id, ref=ref
     )
-    blob_sha256 = (row.bundle or {}).get("blob_sha256")
+    metadata = row.bundle or {}
+    if not isinstance(metadata, dict):
+        raise unreadable_bundle(ref, "its stored metadata is not an object")
+    blob_sha256 = metadata.get("blob_sha256")
     try:
         blob_row = await session.get(BlobRow, blob_sha256) if blob_sha256 else None
         if blob_row is None:
@@ -428,11 +431,15 @@ async def revalidate(
     except PlatformError:
         raise
     except Exception as exc:
+        _log.error(
+            "the stored bundle's bytes could not be read",
+            extra={"rating_version_ref": str(ref), "error_class": type(exc).__name__},
+        )
         raise stored_bytes_unreadable(ref) from exc
     bundle = await load_stored_bundle(
         payload,
         payload_sha256=blob_sha256,
-        recorded=(row.bundle or {}).get("content_hash"),
+        recorded=metadata.get("content_hash"),
         slot=slot,
         database=database,
         workspace_id=workspace_id,
