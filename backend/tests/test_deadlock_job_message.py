@@ -8,7 +8,10 @@ when a later one lost, so a message that says "nothing was written" is false for
 
 The census reads the syntax tree: for each registered handler, the `unit_of_work` calls in its
 body and in the module-level functions of its module that it names (transitively). It does not
-see a unit opened through another module, and it counts a call once however often it runs.
+see a unit opened through another module: such a unit adds ZERO to its count, which is why the
+list below is read by hand. It follows only calls to module-level functions by bare name (not a
+method, not an imported function), counts the `unit_of_work` calls in the text of each function it
+reaches, and counts a call once however often it runs.
 
 **What it cannot see, verified by reading each handler (file:line of the unit of work).** For each
 handler below, the units that write domain rows, and whether "nothing was written" can be false

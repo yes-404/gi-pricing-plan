@@ -929,10 +929,12 @@ async def record_edges(session: AsyncSession, parent_sha256: str, children: Iter
 
     For the places no query can read, because the reference lives inside an object: the writer that
     puts the parent calls this **in the same transaction as the parent's `put`**, after the parent
-    and every child have been put, so a rollback of the put leaves no edge and an edge never exists
-    without its parent's row. The collector's function reads `blob_edges` as an owner place: a
-    child an edge names is never deleted, whatever its `ref_count` holds. Idempotent (a repeated
-    edge is ignored), and the application role can add edges and cannot remove one.
+    has been put, so a rollback of the put leaves no edge and an edge never exists without its
+    parent's row. The children were put in that transaction (a cell-diff manifest's chunks) or in
+    earlier units of work (a score batch's outputs, committed before the summary). The collector's
+    function reads `blob_edges` as an owner place: a child an edge names is never deleted,
+    whatever its `ref_count` holds. Idempotent (a repeated edge is ignored), and the application
+    role can add edges and cannot remove one.
     """
     rows = [
         {"parent_digest": parent_sha256, "child_digest": child} for child in dict.fromkeys(children)
@@ -1159,9 +1161,14 @@ class BlobKind:
     store for this kind. `named_by` lists the `BlobOwner` names of the places that name it, an
     edge (`blob_edges.child_digest`) or a pin (`blob_pins.sha256`) among them; `named_in` lists the
     functions that write that naming row. `named` says when the naming row commits: in the same
-    transaction as the blob, or later (the handler's next unit of work, or the Job's transition),
-    and a blob is younger than the one-day floor until it does. A kind with no `named_by` holds no
-    reference when its writer finishes: the writer releases the one `put` took.
+    transaction as the blob (the default), or later, which four kinds do: the rate-table diff
+    document, the cell-diff manifest and the score batch summary (named by the Job row at the
+    Job's transition) and a score batch output (named by an edge in the handler's last unit of
+    work). No same-transaction rule covers those four; for a new blob the age floor does: a blob
+    younger than the one-day cutoff is outside the collector's first statement until its naming
+    row commits, and a blob whose bytes were already stored keeps its earlier creation time and is
+    held while no place names it. A kind with no `named_by` holds no reference when its writer
+    finishes: the writer releases the one `put` took.
     """
 
     kind: str
