@@ -327,6 +327,31 @@ async def test_switch_prepare_acknowledges_only_a_message_naming_both_hash_and_d
     await hydrate_for_switch(database, blob_store, slot, message(_CLEAN_DIGEST))
 
 
+@pytest.mark.req("FR-443")
+@pytest.mark.req("FR-268")
+async def test_switch_prepare_comparison_of_the_digest_is_not_a_slot_lookup(
+    database: Database, blob_store: Any, workspace_id: UUID
+) -> None:
+    """`07` §5.1 (amended 2026-11-24, #1947): PREPARE's comparison of the digest it names with the
+    digest the bundle is held under is a check, not a lookup. On an empty slot the fetch looks the
+    slot up twice (both misses) and the comparison adds nothing: `(hits, misses) == (0, 2)`."""
+    clean = _clean()
+    ref = await _stored(database, blob_store, workspace_id, recorded=clean.content_hash)
+    message = SwitchMessage(
+        switch_id=str(new_uuid7()),
+        phase="prepare",
+        workspace_id=workspace_id,
+        environment="dev",
+        deployment_id=new_uuid7(),
+        rating_version_ref=str(ref),
+        bundle_hash=clean.content_hash,
+        payload_sha256=_CLEAN_DIGEST,
+    )
+    slot = BundleSlot()
+    await hydrate_for_switch(database, blob_store, slot, message)
+    assert (slot.hits, slot.misses) == (0, 2)
+
+
 # ---------------------------------------------------------------------------------------
 # A stored bundle replaced under an approved, deployed version
 # ---------------------------------------------------------------------------------------

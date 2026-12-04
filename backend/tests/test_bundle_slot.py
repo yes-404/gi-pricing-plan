@@ -444,3 +444,16 @@ def test_a_refused_content_hash_drops_every_payload_held_under_it() -> None:
     assert slot.get("hash-same", _DIGEST_Y) is None
     assert slot.held_for(_ref(2)) is None
     assert slot.get("hash-other", _DIGEST_X) is not None
+
+
+@pytest.mark.req("FR-443")
+def test_a_lookup_of_a_held_hash_under_another_digest_is_a_miss() -> None:
+    """`07` §5.1 (amended 2026-11-24, #1947): the slot is keyed by the pair, so the bundle asked
+    for is not held when its hash is held under another digest. It is a miss in the tally too."""
+    slot = BundleSlot(capacity=1)
+    slot.put(_ref(1), _compiled("hash-same"), _DIGEST_X)
+    assert (slot.hits, slot.misses) == (0, 0)
+    assert slot.get("hash-same", _DIGEST_Y) is None
+    assert (slot.hits, slot.misses) == (0, 1)
+    assert slot.get("hash-same", _DIGEST_X) is not None
+    assert (slot.hits, slot.misses) == (1, 1)
