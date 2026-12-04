@@ -123,6 +123,45 @@ async def test_a_rate_table_diff_job_stores_the_diff_artifact_as_a_blob(
     assert diff.changed_cells == 1
 
 
+@pytest.mark.req("FR-420")
+async def test_the_diff_manifest_records_one_edge_to_each_chunk_it_names(
+    database: Database, workspace_id, principal, blob_store
+) -> None:
+    """#1901: the manifest names each chunk from inside its body, which no query can read, so the
+    builder records one `blob_edges` row per chunk in the transaction that puts the manifest. The
+    edges the table holds for the manifest are exactly (manifest, chunk) for each chunk the
+    manifest lists: none missing, none extra, no misspelt digest.
+
+    Breakers: record no edges; record an edge to another blob that exists (the parent itself)
+    instead of the children -> the set differs."""
+    import json
+
+    from sqlalchemy import text
+
+    slug, version = await _seed_parquet_diff(database, workspace_id, principal, blob_store)
+    job = await _submit(
+        database,
+        workspace_id,
+        principal,
+        _parameters(workspace_id, principal, slug, version, "previous"),
+    )
+    assert await execute_job(database, job.id, blob_store) is JobStatus.SUCCEEDED
+    async with database.session() as session:
+        row = await session.get(JobRow, job.id)
+    manifest_sha = row.result["ref"]
+    manifest = json.loads(await _read_result_blob(database, blob_store, manifest_sha))
+    chunks = set(manifest["chunks"])
+    assert chunks, "the manifest names no chunk, so there is nothing to record"
+
+    async with database.session() as session:
+        rows = await session.execute(
+            text("SELECT parent_digest, child_digest FROM blob_edges WHERE parent_digest = :p"),
+            {"p": manifest_sha},
+        )
+        edges = {(r[0], r[1]) for r in rows}
+    assert edges == {(manifest_sha, chunk) for chunk in chunks}
+
+
 @pytest.mark.req("FR-232")
 async def test_an_explicit_version_number_in_against_is_reparsed(
     database: Database, workspace_id, principal, blob_store
