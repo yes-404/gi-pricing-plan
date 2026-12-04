@@ -284,19 +284,19 @@ def test_a_slot_that_can_hold_nothing_is_refused(capacity: int) -> None:
 @pytest.mark.req("FR-443")
 def test_the_slot_tallies_lookups_not_requests() -> None:
     """`07` §4.6: the unit is a lookup. A miss on the score path is two lookups, so one
-    request that misses adds two to `misses`; `put`, `hash_for` and `discard` are no lookup."""
+    request that misses adds two to `misses`; `put`, `held_for` and `discard` are no lookup."""
     slot = BundleSlot(capacity=1)
     assert (slot.hits, slot.misses) == (0, 0)
 
-    assert slot.get("hash-a") is None
-    assert slot.get("hash-a") is None
+    assert slot.get("hash-a", DIGEST) is None
+    assert slot.get("hash-a", DIGEST) is None
     assert (slot.hits, slot.misses) == (0, 2)
 
-    slot.put(_ref(1), _compiled("hash-a"))
-    assert slot.hash_for(_ref(1)) == "hash-a"
+    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    assert slot.held_for(_ref(1)) == ("hash-a", DIGEST)
     assert (slot.hits, slot.misses) == (0, 2)
 
-    assert slot.get("hash-a") is not None
+    assert slot.get("hash-a", DIGEST) is not None
     assert (slot.hits, slot.misses) == (1, 2)
     slot.discard("hash-a")
     assert (slot.hits, slot.misses) == (1, 2)
@@ -312,11 +312,11 @@ def test_the_tally_changes_nothing_a_lookup_returns() -> None:
 
     def step(slot: BundleSlot, seen: list[str | None], *, observe: bool) -> None:
         for number in (1, 2, 3):  # the third put evicts the least recently used
-            slot.put(_ref(number), _compiled(f"hash-{number}"))
+            slot.put(_ref(number), _compiled(f"hash-{number}"), DIGEST)
             if number == 2:
-                slot.get("hash-1")  # a use: hash-2 is now the older
+                slot.get("hash-1", DIGEST)  # a use: hash-2 is now the older
         for name in ("hash-1", "hash-2", "hash-3", "hash-absent"):
-            held = slot.get(name)
+            held = slot.get(name, DIGEST)
             seen.append(held.content_hash if held else None)
             if observe:
                 _ = (slot.hits, slot.misses)
