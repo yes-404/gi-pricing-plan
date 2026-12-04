@@ -1646,3 +1646,31 @@ def test_guard_three_edit_change_list_is_unchanged_without_a_mount() -> None:
         ("c2", "step_changed", f"s_instalment: {instalment}"),
         ("c3", "step_changed", f"s_office: {office}"),
     ]
+
+
+@pytest.mark.req("FR-240")
+def test_attribute_refuses_a_baseline_with_no_stored_bundle_before_compiling_any_subset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-2179: the subsets compile without the loss-treatment check, which is only for a
+    baseline that already has a stored Bundle."""
+    compiled: list[Any] = []
+
+    async def recorder(version: Any, resolver: Any, **kwargs: Any) -> Any:
+        compiled.append(kwargs)
+        raise AssertionError("no subset may compile")
+
+    monkeypatch.setattr(analysis, "compile_bundle", recorder)
+    cand = _candidate_payload()
+    with pytest.raises(AttributionError) as exc:
+        asyncio.run(
+            attribute(
+                _version(),  # no stored Bundle
+                _candidate_version(),
+                _book(),
+                _spec(),
+                _resolver(cand, base=_algorithm_payload()),
+            )
+        )
+    assert exc.value.code == "BUNDLE_COMPILE_FAILED"
+    assert compiled == []

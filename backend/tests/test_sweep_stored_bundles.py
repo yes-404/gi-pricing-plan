@@ -210,6 +210,72 @@ def test_a_loss_line_carries_no_cap_loading_or_price() -> None:
             _loss_version("none-structure", "b_none_structure"),
         ]
     )
-    for line in (ln for ln in lines if ln.startswith("OFFENDER")):
+    offender_lines = [ln for ln in lines if ln.startswith("OFFENDER")]
+    # A sweep that printed nothing would pass the loop below vacuously: the expected lines first.
+    assert len(offender_lines) == 2
+    assert "LOSS_TREATMENT_DIRECT_PIN" in offender_lines[0]
+    assert "pinned-capped@1" in offender_lines[0]
+    assert "LOSS_TREATMENT_MISMATCH" in offender_lines[1]
+    assert "none-structure@1" in offender_lines[1]
+    for line in offender_lines:
         for shown in ("10000", "1.15", "2519", "1102"):
             assert shown not in line
+
+
+@pytest.mark.req("FR-240")
+def test_an_offender_is_kept_when_a_later_half_of_the_check_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The load half finds the offender; the loss half then raises. The offender is printed and
+    counted, the failure is UNREADABLE beside it, and the exit is 1, never 2."""
+
+    def broken(bundle: Any) -> None:
+        raise RuntimeError("the loss half cannot run")
+
+    monkeypatch.setattr(sweep_module, "check_bundle_loss_treatments", broken)
+    rc, lines = _run([_version("motor-freq", 3, "offender.bundle.json")])
+    assert rc == 1
+    assert len([ln for ln in lines if ln.startswith("OFFENDER")]) == 1
+    assert any(ln.startswith("UNREADABLE") and "motor-freq@3" in ln for ln in lines)
+    assert "offenders: 1" in lines
+    assert "unreadable: 1" in lines
+
+
+@pytest.mark.req("FR-240")
+def test_an_offender_is_kept_when_the_key_re_resolution_cannot_run() -> None:
+    def broken(each: dict[str, Any]) -> str | None:
+        raise RuntimeError("re-resolution cannot run")
+
+    out = io.StringIO()
+    rc = sweep_module.sweep([_loss_version("pinned-capped", "a_direct_capped")], out, broken)
+    lines = out.getvalue().splitlines()
+    assert rc == 1
+    assert len([ln for ln in lines if ln.startswith("OFFENDER")]) == 1
+    assert any(ln.startswith("UNREADABLE") for ln in lines)
+
+
+@pytest.mark.req("FR-240")
+def test_a_version_that_cannot_be_read_and_offends_nowhere_exits_two() -> None:
+    def broken(each: dict[str, Any]) -> str | None:
+        raise RuntimeError("re-resolution cannot run")
+
+    out = io.StringIO()
+    rc = sweep_module.sweep([_version("motor-clean", 1, "clean.bundle.json")], out, broken)
+    assert rc == 2
+    assert "offenders: 0" in out.getvalue().splitlines()
+
+
+@pytest.mark.req("FR-240")
+def test_the_offender_count_is_of_versions_one_line_per_half() -> None:
+    """A version offending in two halves prints two lines and counts once."""
+    out = io.StringIO()
+    rc = sweep_module.sweep(
+        [_loss_version("pinned-capped", "a_direct_capped")],
+        out,
+        lambda each: "a rate table key is not in the data",
+    )
+    lines = out.getvalue().splitlines()
+    assert rc == 1
+    halves = sorted(ln.split("half=")[1].split(" ")[0] for ln in lines if ln.startswith("OFFENDER"))
+    assert halves == ["keys", "loss"]
+    assert "offenders: 1" in lines

@@ -151,3 +151,7 @@ def check_loss_treatment_route(
                 f"{where} uses a `separate_model` large-loss treatment, which no scorer "
                 "applies yet (FR-189, FR-240)",
             )
+        case _:
+            # A kind added to the enum and not to this `match` is refused, never priced as if
+            # it were `none`: the guard fails closed.
+            raise _mismatch(where, all_refs, "kind")

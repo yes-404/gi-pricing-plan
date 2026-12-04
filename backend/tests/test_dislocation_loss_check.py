@@ -78,3 +78,32 @@ async def test_preload_refuses_a_version_with_no_stored_bundle_before_compiling(
         await handlers.preload(_Base(), [_version(stored=False)])  # type: ignore[arg-type]
     assert refused.value.code == "BUNDLE_COMPILE_FAILED"
     assert calls == []
+
+
+@pytest.mark.req("FR-240")
+async def test_the_exact_twin_refuses_a_version_with_no_stored_bundle_before_compiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    calls: list[Any] = []
+
+    async def recorder(version: Any, resolver: Any, **kwargs: Any) -> None:
+        calls.append(kwargs)
+        raise PlatformError("BUNDLE_COMPILE_FAILED", "the recompile ran", 500, "no precondition")
+
+    monkeypatch.setattr(handlers, "compile_bundle", recorder)
+    monkeypatch.setattr(
+        handlers.rating_versions_service, "to_schema", lambda row: _version(stored=False)
+    )
+    monkeypatch.setattr(handlers, "WorkspaceResolver", lambda *args, **kwargs: _Base())
+    with pytest.raises(PlatformError) as refused:
+        await handlers._exact_twin(
+            None,  # type: ignore[arg-type]
+            SimpleNamespace(blob_store=None, database=None),  # type: ignore[arg-type]
+            uuid4(),
+            SimpleNamespace(slug="probe", version=1),  # type: ignore[arg-type]
+        )
+    assert refused.value.code == "BUNDLE_COMPILE_FAILED"
+    assert refused.value.status_code == 409  # the precondition's, not the recompile's
+    assert calls == []

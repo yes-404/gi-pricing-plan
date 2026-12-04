@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -44,6 +46,7 @@ from pricing_core.rating.compile import (
     Bundle,
     ResolvedArtifact,
     bundle_hash,
+    check_bundle_loss_treatments,
     compile_bundle,
 )
 from pricing_core.rating.runtime import MODEL_CALL_ERROR_KEY, load_bundle
@@ -505,3 +508,119 @@ def test_loadings_that_differ_as_decimals_are_a_mismatch(
 def test_a_model_loading_below_one_is_priced_by_no_route() -> None:
     with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: "):
         check_loss_treatment_route("step 's'", None, [("model:m@1", _treatment(0.9))])
+
+
+# --- the arms of the guard, one test per arm (each fails under the arm's own mutation) --------
+
+
+def _flat_loading() -> LargeLossTreatment:
+    return LargeLossTreatment.model_validate(
+        {"kind": "flat_loading", "loading_factor": "1.10", "evidence_blob": EVID}
+    )
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_flat_loading_structure_over_untreated_models_is_accepted() -> None:
+    refusal: str | None = None
+    try:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1",
+            _flat_loading(),
+            [("model:a@1", LossTreatment()), ("model:b@1", LossTreatment())],
+        )
+    except CodedError as exc:
+        refusal = str(exc)
+    assert refusal is None
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_flat_loading_structure_over_a_treated_model_is_a_mismatch() -> None:
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1",
+            _flat_loading(),
+            [("model:a@1", _treatment(1.15)), ("model:b@1", LossTreatment())],
+        )
+    assert "(kind differs)" in str(caught.value)
+    assert "model:a@1" in str(caught.value)
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_capped_structure_over_two_treated_models_is_a_mismatch() -> None:
+    """Two components carrying the same treatment still do not state one declaration."""
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1",
+            large_loss("capped", 10000, "1.15"),
+            [("model:a@1", _treatment(1.15)), ("model:b@1", _treatment(1.15))],
+        )
+    assert "model:a@1" in str(caught.value)
+    assert "model:b@1" in str(caught.value)
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_large_loss_kind_the_guard_does_not_know_is_refused_not_priced() -> None:
+    """A kind added to the enum and not to the `match` must be refused, never fall through."""
+
+    class _Future(StrEnum):
+        NEXT = "next_kind"
+
+    unknown = SimpleNamespace(kind=_Future.NEXT)
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1",
+            unknown,  # type: ignore[arg-type]
+            [("model:a@1", LossTreatment())],
+        )
+    assert "(kind differs)" in str(caught.value)
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+async def test_a_second_peril_that_does_not_state_its_models_treatment_is_refused() -> None:
+    first = structure("model:sev-capped@1", large_loss("capped", 10000, "1.15"))
+    second = PerilComponent(
+        peril="TP",
+        method=PerilMethod.FREQUENCY_SEVERITY,
+        frequency_model=ArtifactRef.model_validate("model:freq@1"),
+        severity_model=ArtifactRef.model_validate("model:sev-capped@1"),
+        large_loss=large_loss("none"),
+    ).model_dump(mode="json")
+    first["perils"] = [*first["perils"], second]
+    text = await refused(structure_algorithm(), [STRUCTURE_REF], first)
+    assert text.startswith("LOSS_TREATMENT_MISMATCH: ")
+    assert "'TP'" in text
+    assert "'AD'" not in text
+
+
+# --- the check on a stored Bundle reaches the purpose graphs and the offsets ------------------
+
+
+@pytest.mark.req("FR-240")
+async def test_a_stored_bundle_with_a_direct_pin_in_a_purpose_graph_only_is_refused() -> None:
+    base, fragment = _split(algorithm(model_ref="model:sev-capped@1"))
+    resolver = _Mounting(Resolver(base), base, fragment)
+    bundle = await compile_bundle(
+        _pinned(version(["model:sev-capped@1"])), resolver, check_loss_treatment=False
+    )
+    assert bundle.purpose_graphs, "the fixture must carry a purpose graph"
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: ") as caught:
+        check_bundle_loss_treatments(bundle)
+    assert "model:sev-capped@1" in str(caught.value)
+
+
+@pytest.mark.req("FR-240")
+async def test_a_stored_bundle_whose_model_names_a_treated_offset_is_refused() -> None:
+    algo = algorithm(exposure=True, model_ref="model:freq@1")
+    bundle = await compile_bundle(
+        version(["model:freq@1"]),
+        OffsetResolver(algo, "model:sev-capped@1"),
+        check_loss_treatment=False,
+    )
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: ") as caught:
+        check_bundle_loss_treatments(bundle)
+    assert "model:freq@1 (offset)" in str(caught.value)
