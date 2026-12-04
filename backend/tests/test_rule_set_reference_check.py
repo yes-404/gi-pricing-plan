@@ -47,6 +47,7 @@ from app.worker import data_handlers
 from app.worker.data_handlers import register_data_handlers
 from app.worker.tasks import execute_job
 from model_schema import ActorKind, JobKind, JobStatus, Principal, Profile, ScopeType, new_uuid7
+from pricing_core.data.validate import run_validation
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "list-cross-dataset-references.py"
@@ -78,7 +79,10 @@ class World:
 
 
 @pytest_asyncio.fixture
-async def world(database: Database, grant, membership, workspace_id, principal) -> World:
+async def world(
+    database: Database, grant: Any, membership: Any, workspace_id: UUID, principal: Principal
+) -> World:
+    assert principal.id is not None
     w = World()
     w.slug, w.dataset_id, w.version, w.headers = {}, {}, {}, {}
     await grant("pricing_actuary")
@@ -301,7 +305,7 @@ async def test_a_validation_job_uses_another_datasets_version_whoever_submitted_
     await seed_as_owner(set_reference)
 
     seen: list[Profile | None] = []
-    real_run_validation = data_handlers.run_validation
+    real_run_validation = run_validation
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         seen.append(kwargs["reference_profile"])
