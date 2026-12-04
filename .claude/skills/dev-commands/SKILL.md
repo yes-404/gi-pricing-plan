@@ -1110,7 +1110,7 @@ below reads the blob's media type: a row means stop, the blob stays held. (A ben
 the media type cannot tell it from an output.) If the digest might be one of them, or that cannot be told, stop: it stays held.
 
 **Release is a sequence, in this order: (A) stop every worker and check none runs (below), (B) run the six checks, (C) a
-person decides, (D) release, (E) start the workers again.** A job that runs while the checks run can write a place that
+person decides, (D) release, (E) start the workers and the scheduler again.** A job that runs while the checks run can write a place that
 names the blob after a check read it: a `rate_table.diff_cells` job in flight can take a reference to a chunk, or a score
 batch can record an edge, between a check and the release. The checks are read-only and are run as the owner role, after
 step (A). **Each has its own expected result, and release goes ahead only if every one is met**: check 1 prints one row
