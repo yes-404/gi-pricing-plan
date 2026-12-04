@@ -216,6 +216,17 @@ Terms from `00-overview.md` §2.2 are used unchanged. Additional terms owned her
 > model data: the request is well formed and the value conflicts with the stored chain; the 422s
 > of that route refuse the request body's shape. The scoring route reports the same refusal per
 > quote as 422 `MODEL_CALL_FAILED` carrying the code.
+>
+> **FR-109 (3), dated amendment 2026-12-04 (#1947, the maintainer's decision on #1909).** On the
+> stored-data paths that resolve a whole frame (a fit and its diagnostics, the backtest, the
+> transparency Job's approximation and SHAP summary, and the rate-table weights join, `03`
+> FR-231) the refusal is of the frame: one row's value at an ancestor's level refuses the whole
+> operation, and no value is named. What each path says is what its code does. A Job stores
+> `GROUPING_VALUE_AT_ANCESTOR_LEVEL` with a fixed sentence that names no Grouping, no count and no
+> value, except a fit's own resolution, which stores the refusal's text: the Factor, the Grouping
+> and its parent chain and the column. The weights join raises a `WeightJoinError` carrying that
+> same text. **No path names the count of such rows.** Scoring is not a whole-frame path: a quote,
+> and each row of a batch, is refused on its own, as the clause above says.
 
 ### 3.4 GLM fitting
 
