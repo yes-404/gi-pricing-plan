@@ -789,39 +789,50 @@ async def test_reconciling_a_structure_whose_model_carries_a_model_offset_is_ref
 
 
 @pytest.mark.req("FR-189")
-async def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_reconcile(
-    database, blob_store, workspace_id
+def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_reconcile(
+    api_client: TestClient, actuary: dict[str, str], database, blob_store, workspace_id
 ) -> None:
-    """ADR-2179: the model declares a capped treatment, the structure says `none`: 409
-    `LOSS_TREATMENT_MISMATCH` naming the peril and the field, before any Job is queued.
+    """ADR-2179: the model declares a capped treatment, the structure says `none`: the reconcile
+    route answers 409 `LOSS_TREATMENT_MISMATCH` naming the peril and the field, and queues no
+    Job. The Job is queued by the route, after the check, so the route is what is driven.
 
     **Authored ahead of a database run**; its red-by-cause is owed to the first DB window."""
-    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
-    peril = await _burning_cost_peril(
-        database, blob_store, workspace_id, actor, version_id, area, split,
-        loss_treatment=LossTreatment(kind="capped", cap_minor=2_500_000, restoration_loading=1.15),
+    loop = asyncio.get_event_loop()
+
+    async def _structure_over_a_capped_model() -> UUID:
+        actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+        peril = await _burning_cost_peril(
+            database, blob_store, workspace_id, actor, version_id, area, split,
+            loss_treatment=LossTreatment(
+                kind="capped", cap_minor=2_500_000, restoration_loading=1.15
+            ),
+        )
+        return (await _structure(database, workspace_id, actor, [peril])).id
+
+    async def _reconcile_jobs() -> int:
+        async with database.session() as session:
+            return (
+                await session.execute(
+                    select(func.count())
+                    .select_from(JobRow)
+                    .where(
+                        JobRow.workspace_id == workspace_id,
+                        JobRow.kind == JobKind.PERIL_STRUCTURE_RECONCILE,
+                    )
+                )
+            ).scalar_one()
+
+    structure_id = loop.run_until_complete(_structure_over_a_capped_model())
+    response = api_client.post(
+        f"/api/v1/peril-structures/{structure_id}/reconcile",
+        json={"tolerance": "0.02"},
+        headers=actuary,
     )
-    row = await _structure(database, workspace_id, actor, [peril])
-    async with database.unit_of_work() as session:
-        with pytest.raises(PlatformError) as refused:
-            await service.request_reconciliation(
-                session,
-                workspace_id=workspace_id,
-                actor=actor,
-                structure_id=row.id,
-                tolerance=Decimal("0.02"),
-            )
-    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
-    assert refused.value.status_code == 409
-    assert "WINDSCREEN" in (refused.value.detail or "")
-    assert "(kind differs)" in (refused.value.detail or "")
-    # The refusal stores nothing: no reconcile Job was queued, so no stored detail exists.
-    async with database.session() as session:
-        queued = (
-            await session.execute(
-                select(func.count())
-                .select_from(JobRow)
-                .where(JobRow.kind == JobKind.PERIL_STRUCTURE_RECONCILE)
-            )
-        ).scalar_one()
-    assert queued == 0
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "LOSS_TREATMENT_MISMATCH"
+    assert "WINDSCREEN" in body["detail"]
+    assert "(kind differs)" in body["detail"]
+    # The route queued nothing. The workspace is this test's own (a fresh one per test), so
+    # the Jobs other tests of this file queued cannot decide the count.
+    assert loop.run_until_complete(_reconcile_jobs()) == 0
