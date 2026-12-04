@@ -1,0 +1,799 @@
+{
+ "algorithm_ref": "rating_algorithm:glm-golden@1",
+ "compiled_at": "2026-11-22T11:06:12.709773Z",
+ "content_hash": "sha256:2ea9a4a024c8c8f1b6790098a5bfaff8a59002376cae58757a02e62ab883a2eb",
+ "graph": {
+  "input_contract": [
+   {
+    "description": null,
+    "domain": null,
+    "max": 99,
+    "min": 17,
+    "name": "driver_age",
+    "nullable": false,
+    "pattern": null,
+    "type": "int"
+   },
+   {
+    "description": null,
+    "domain": null,
+    "max": null,
+    "min": null,
+    "name": "region",
+    "nullable": false,
+    "pattern": null,
+    "type": "string"
+   },
+   {
+    "description": null,
+    "domain": null,
+    "max": null,
+    "min": null,
+    "name": "exposure_years",
+    "nullable": false,
+    "pattern": null,
+    "type": "decimal"
+   },
+   {
+    "description": null,
+    "domain": null,
+    "max": null,
+    "min": null,
+    "name": "region_fine",
+    "nullable": false,
+    "pattern": null,
+    "type": "string"
+   }
+  ],
+  "nodes": {
+   "s_age": {
+    "consumes": [],
+    "input_name": "driver_age",
+    "label": "Age",
+    "note": null,
+    "on_missing": "error",
+    "produces": [
+     "driver_age"
+    ],
+    "type": "input"
+   },
+   "s_exp": {
+    "consumes": [],
+    "input_name": "exposure_years",
+    "label": "Exposure",
+    "note": null,
+    "on_missing": "error",
+    "produces": [
+     "exposure_years"
+    ],
+    "type": "input"
+   },
+   "s_fine": {
+    "consumes": [],
+    "input_name": "region_fine",
+    "label": "Fine",
+    "note": null,
+    "on_missing": "error",
+    "produces": [
+     "region_fine"
+    ],
+    "type": "input"
+   },
+   "s_out": {
+    "consumes": [
+     "risk"
+    ],
+    "label": "Risk",
+    "note": null,
+    "output_name": "risk_out",
+    "produces": [],
+    "rounding": {
+     "dp": 6,
+     "mode": "half_even"
+    },
+    "type": "output"
+   },
+   "s_out_b": {
+    "consumes": [
+     "risk_b"
+    ],
+    "label": "Risk B",
+    "note": null,
+    "output_name": "risk_b_out",
+    "produces": [],
+    "rounding": {
+     "dp": 6,
+     "mode": "half_even"
+    },
+    "type": "output"
+   },
+   "s_reg": {
+    "consumes": [],
+    "input_name": "region",
+    "label": "Region",
+    "note": null,
+    "on_missing": "error",
+    "produces": [
+     "region"
+    ],
+    "type": "input"
+   },
+   "s_risk": {
+    "consumes": [
+     "driver_age",
+     "region",
+     "exposure_years"
+    ],
+    "feature_map": {
+     "driver_age": "age_band",
+     "exposure_years": "exposure_years",
+     "region": "region_group"
+    },
+    "label": "Risk",
+    "mode": "exact",
+    "model_ref": "model:motor-freq-glm@1",
+    "note": null,
+    "peril_structure_ref": null,
+    "produces": [
+     "risk"
+    ],
+    "result_type": "decimal",
+    "type": "model_call"
+   },
+   "s_risk_b": {
+    "consumes": [
+     "region_fine",
+     "exposure_years"
+    ],
+    "feature_map": {
+     "exposure_years": "exposure_years",
+     "region_fine": "fine_group"
+    },
+    "label": "Risk B",
+    "mode": "exact",
+    "model_ref": "model:motor-fine-glm@1",
+    "note": null,
+    "peril_structure_ref": null,
+    "produces": [
+     "risk_b"
+    ],
+    "result_type": "decimal",
+    "type": "model_call"
+   }
+  },
+  "outputs": [
+   {
+    "name": "risk_out",
+    "required": true,
+    "type": "decimal"
+   },
+   {
+    "name": "risk_b_out",
+    "required": true,
+    "type": "decimal"
+   }
+  ],
+  "slug": "glm-golden",
+  "version": 1
+ },
+ "pins": {
+  "custom_objectives": [],
+  "models": [
+   "model:motor-freq-glm@1",
+   "model:motor-fine-glm@1"
+  ],
+  "rate_tables": [],
+  "reference_tables": []
+ },
+ "resolved_payloads": {
+  "banding:age-steps@1": {
+   "above_range": "error",
+   "band_stats": [],
+   "below_range": "error",
+   "boundaries": [
+    18.0,
+    38.0,
+    58.0,
+    78.0
+   ],
+   "closed": "left",
+   "column": "driver_age",
+   "dataset_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "derived_on_dataset_version_id": null,
+   "id": "7d305ca7-7652-4449-8734-cec1e9ea6f89",
+   "labels": [
+    "b0",
+    "b1",
+    "b2"
+   ],
+   "method": "manual",
+   "method_params": {},
+   "minimums": {
+    "min_claims_per_band": 0,
+    "min_exposure_per_band": "0",
+    "on_violation": "warn"
+   },
+   "null_level": null,
+   "slug": "age-steps",
+   "source_expression": null,
+   "version": 1
+  },
+  "factor:age_band@1": {
+   "banding_id": "7d305ca7-7652-4449-8734-cec1e9ea6f89",
+   "base_level": null,
+   "base_level_method": "largest_exposure",
+   "dataset_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "expression": null,
+   "grouping_id": null,
+   "id": "2825a3ff-246d-4abb-a012-2ee14af98b40",
+   "intent": "risk",
+   "monotonic_direction": "none",
+   "monotonic_rationale": null,
+   "operand_factor_ids": [],
+   "prohibited": false,
+   "prohibited_reason": null,
+   "slug": "age_band",
+   "source_columns": [
+    "driver_age"
+   ],
+   "type": "banding",
+   "unseen_level_behaviour": null,
+   "version": 1
+  },
+  "factor:fine_group@1": {
+   "banding_id": null,
+   "base_level": null,
+   "base_level_method": "largest_exposure",
+   "dataset_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "expression": null,
+   "grouping_id": "c9bdaa73-f999-4a93-bd2f-be5b40c71b30",
+   "id": "91fdbb85-4e3d-4775-97e5-14ae52a5dca0",
+   "intent": "risk",
+   "monotonic_direction": "none",
+   "monotonic_rationale": null,
+   "operand_factor_ids": [],
+   "prohibited": false,
+   "prohibited_reason": null,
+   "slug": "fine_group",
+   "source_columns": [
+    "region"
+   ],
+   "type": "grouping",
+   "unseen_level_behaviour": null,
+   "version": 1
+  },
+  "factor:region_group@1": {
+   "banding_id": null,
+   "base_level": null,
+   "base_level_method": "largest_exposure",
+   "dataset_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "expression": null,
+   "grouping_id": "3be4b195-438c-4fb6-9c9d-03d13435ef5d",
+   "id": "6d70b490-b7f2-4437-9382-47c6233ad153",
+   "intent": "risk",
+   "monotonic_direction": "none",
+   "monotonic_rationale": null,
+   "operand_factor_ids": [],
+   "prohibited": false,
+   "prohibited_reason": null,
+   "slug": "region_group",
+   "source_columns": [
+    "region"
+   ],
+   "type": "grouping",
+   "unseen_level_behaviour": null,
+   "version": 1
+  },
+  "grouping:fine@1": {
+   "column": "region",
+   "dataset_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "default_target_level": null,
+   "derived_on_dataset_version_id": null,
+   "evidence": null,
+   "id": "c9bdaa73-f999-4a93-bd2f-be5b40c71b30",
+   "mapping": {
+    "N1x": "N1",
+    "N2x": "N2",
+    "S1x": "S1",
+    "S2x": "S2"
+   },
+   "method": "manual",
+   "method_params": {},
+   "parent_grouping_id": null,
+   "rationale": null,
+   "slug": "fine",
+   "unseen_level_behaviour": "error",
+   "version": 1
+  },
+  "grouping:region-ns@1": {
+   "column": "region",
+   "dataset_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "default_target_level": "NORTH",
+   "derived_on_dataset_version_id": null,
+   "evidence": null,
+   "id": "3be4b195-438c-4fb6-9c9d-03d13435ef5d",
+   "mapping": {
+    "N1": "NORTH",
+    "N2": "NORTH",
+    "S1": "SOUTH",
+    "S2": "SOUTH"
+   },
+   "method": "manual",
+   "method_params": {},
+   "parent_grouping_id": "c9bdaa73-f999-4a93-bd2f-be5b40c71b30",
+   "rationale": null,
+   "slug": "region-ns",
+   "unseen_level_behaviour": "map_to_default",
+   "version": 1
+  },
+  "model:motor-fine-glm@1": {
+   "approval_request_id": null,
+   "change_reason": null,
+   "dataset_version_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "diagnostics_id": null,
+   "fit_result": {
+    "banding_warnings": [],
+    "coefficients": [
+     {
+      "ci_95": [
+       -1.648024878289943,
+       -1.2042068322851809
+      ],
+      "estimate": -1.426115855287562,
+      "p_value": 2.225120520349885e-36,
+      "relativity": 0.2402402402448049,
+      "std_error": 0.11322096974881743,
+      "term": "intercept",
+      "z": -12.595863279138337
+     },
+     {
+      "ci_95": [
+       -1.5774320893737728,
+       -0.6217934538437223
+      ],
+      "estimate": -1.0996127716087476,
+      "p_value": 6.4676662728757545e-06,
+      "relativity": 0.33300000579185096,
+      "std_error": 0.24378984590227326,
+      "term": "fine_group[N1]",
+      "z": -4.510494551317546
+     },
+     {
+      "ci_95": [
+       -1.2467817033832267,
+       -0.4069628897150953
+      ],
+      "estimate": -0.8268722965491611,
+      "p_value": 0.00011361973833734314,
+      "relativity": 0.437415254236829,
+      "std_error": 0.2142434300559896,
+      "term": "fine_group[N2]",
+      "z": -3.8594989649534144
+     },
+     {
+      "ci_95": [
+       -0.45880952252050505,
+       0.2098464082733516
+      ],
+      "estimate": -0.12448155712357671,
+      "p_value": 0.4655365462804376,
+      "relativity": 0.8829545454377941,
+      "std_error": 0.17057862697175288,
+      "term": "fine_group[S2]",
+      "z": -0.729760576301217
+     }
+    ],
+    "converged": true,
+    "covariance_blob": {
+     "bytes_": 426,
+     "media_type": "application/json",
+     "part_count": null,
+     "sha256": "d68547c12790017ae76610c1d49e828de7a628d75aa9e3eac7e97443955302c4"
+    },
+    "deviance": null,
+    "dispersion": 1.0195432597323393,
+    "fit_seconds": 0.348,
+    "iterations": 4,
+    "library_versions": {
+     "glum": "3.4.1",
+     "polars": "1.44.2"
+    },
+    "model_type": "glm",
+    "offset_model_ref": null,
+    "relativities": {
+     "fine_group": [
+      {
+       "estimate": 0.0,
+       "exposure": 333.0,
+       "is_base": true,
+       "level": "S1",
+       "relativity": 1.0
+      },
+      {
+       "estimate": -1.0996127716087476,
+       "exposure": 275.0,
+       "is_base": false,
+       "level": "N1",
+       "relativity": 0.33300000579185096
+      },
+      {
+       "estimate": -0.8268722965491611,
+       "exposure": 295.0,
+       "is_base": false,
+       "level": "N2",
+       "relativity": 0.437415254236829
+      },
+      {
+       "estimate": -0.12448155712357671,
+       "exposure": 297.0,
+       "is_base": false,
+       "level": "S2",
+       "relativity": 0.8829545454377941
+      }
+     ]
+    },
+    "rows": 1200,
+    "tweedie": null,
+    "unseen_cell_reports": [],
+    "unseen_level_gaps": []
+   },
+   "flags": [],
+   "id": "50f08189-7531-4d46-8b1b-6e61075ed488",
+   "model_family_slug": "motor-fine-glm",
+   "parent_model_id": null,
+   "spec": {
+    "alpha": 0.0,
+    "approximates_model": null,
+    "approximates_model_id": null,
+    "cv": null,
+    "dataset_version_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+    "factors": [
+     "91fdbb85-4e3d-4775-97e5-14ae52a5dca0"
+    ],
+    "family": "poisson",
+    "family_params": {},
+    "l1_ratio": 0.0,
+    "link": "log",
+    "loss_treatment": {
+     "cap_minor": null,
+     "evidence_blob": null,
+     "kind": "none",
+     "restoration_loading": null
+    },
+    "max_iter": 200,
+    "model_family_slug": "motor-fine-glm",
+    "model_type": "glm",
+    "offset": {
+     "column": "exposure_years",
+     "kind": "log_column",
+     "offset_model_ref": null
+    },
+    "peril": null,
+    "response": null,
+    "response_column": "claim_count",
+    "seed": 0,
+    "select_by": "fixed",
+    "split_ref": null,
+    "tolerance": 1e-08,
+    "tweedie": null,
+    "weight": {
+     "column": null,
+     "kind": "none"
+    }
+   },
+   "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+   "status": "approved",
+   "version": 1
+  },
+  "model:motor-freq-glm@1": {
+   "approval_request_id": null,
+   "change_reason": null,
+   "dataset_version_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+   "diagnostics_id": null,
+   "fit_result": {
+    "banding_warnings": [],
+    "coefficients": [
+     {
+      "ci_95": [
+       -2.5687412601520916,
+       -2.191392822381403
+      ],
+      "estimate": -2.3800670412667473,
+      "p_value": 5.85482182420672e-135,
+      "relativity": 0.09254437301036988,
+      "std_error": 0.09626412545005039,
+      "term": "intercept",
+      "z": -24.7243407670256
+     },
+     {
+      "ci_95": [
+       -0.2662283411137379,
+       0.16821845403233301
+      ],
+      "estimate": -0.04900494354070244,
+      "p_value": 0.6583720068912517,
+      "relativity": 0.9521764225639691,
+      "std_error": 0.1108303006006569,
+      "term": "age_band[b1]",
+      "z": -0.442161965411217
+     },
+     {
+      "ci_95": [
+       -0.7489630652052462,
+       -0.25140063905246934
+      ],
+      "estimate": -0.5001818521288578,
+      "p_value": 8.129008993538861e-05,
+      "relativity": 0.6064203708493834,
+      "std_error": 0.1269315227416131,
+      "term": "age_band[b2]",
+      "z": -3.9405644974971903
+     },
+     {
+      "ci_95": [
+       0.09665175470742224,
+       0.4812339654814979
+      ],
+      "estimate": 0.2889428600944601,
+      "p_value": 0.0032284451964225795,
+      "relativity": 1.335015443692728,
+      "std_error": 0.09810950961538352,
+      "term": "region_group[SOUTH]",
+      "z": 2.9451055379564752
+     }
+    ],
+    "converged": true,
+    "covariance_blob": {
+     "bytes_": 439,
+     "media_type": "application/json",
+     "part_count": null,
+     "sha256": "d1a8408c0821a181b279f16e07820e179c4cccae0fbe8912f08bb7c35284c097"
+    },
+    "deviance": null,
+    "dispersion": 0.9763633608373788,
+    "fit_seconds": 0.376,
+    "iterations": 4,
+    "library_versions": {
+     "glum": "3.4.1",
+     "polars": "1.44.2"
+    },
+    "model_type": "glm",
+    "offset_model_ref": null,
+    "relativities": {
+     "age_band": [
+      {
+       "estimate": 0.0,
+       "exposure": 1519.2721477924129,
+       "is_base": true,
+       "level": "b0",
+       "relativity": 1.0
+      },
+      {
+       "estimate": -0.04900494354070244,
+       "exposure": 1504.4745728377297,
+       "is_base": false,
+       "level": "b1",
+       "relativity": 0.9521764225639691
+      },
+      {
+       "estimate": -0.5001818521288578,
+       "exposure": 1467.4382785121738,
+       "is_base": false,
+       "level": "b2",
+       "relativity": 0.6064203708493834
+      }
+     ],
+     "region_group": [
+      {
+       "estimate": 0.0,
+       "exposure": 2252.527982574225,
+       "is_base": true,
+       "level": "NORTH",
+       "relativity": 1.0
+      },
+      {
+       "estimate": 0.2889428600944601,
+       "exposure": 2238.6570165681,
+       "is_base": false,
+       "level": "SOUTH",
+       "relativity": 1.335015443692728
+      }
+     ]
+    },
+    "rows": 6000,
+    "tweedie": null,
+    "unseen_cell_reports": [],
+    "unseen_level_gaps": []
+   },
+   "flags": [],
+   "id": "6908c397-0a37-4958-9d0c-06e201543870",
+   "model_family_slug": "motor-freq-glm",
+   "parent_model_id": null,
+   "spec": {
+    "alpha": 0.0,
+    "approximates_model": null,
+    "approximates_model_id": null,
+    "cv": null,
+    "dataset_version_id": "bba236c5-dd09-48d4-a335-a687c5ca5d59",
+    "factors": [
+     "2825a3ff-246d-4abb-a012-2ee14af98b40",
+     "6d70b490-b7f2-4437-9382-47c6233ad153"
+    ],
+    "family": "poisson",
+    "family_params": {},
+    "l1_ratio": 0.0,
+    "link": "log",
+    "loss_treatment": {
+     "cap_minor": null,
+     "evidence_blob": null,
+     "kind": "none",
+     "restoration_loading": null
+    },
+    "max_iter": 200,
+    "model_family_slug": "motor-freq-glm",
+    "model_type": "glm",
+    "offset": {
+     "column": "exposure_years",
+     "kind": "log_column",
+     "offset_model_ref": null
+    },
+    "peril": null,
+    "response": null,
+    "response_column": "claim_count",
+    "seed": 0,
+    "select_by": "fixed",
+    "split_ref": null,
+    "tolerance": 1e-08,
+    "tweedie": null,
+    "weight": {
+     "column": null,
+     "kind": "none"
+    }
+   },
+   "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+   "status": "approved",
+   "version": 1
+  },
+  "rating_algorithm:glm-golden@1": {
+   "input_contract": [
+    {
+     "max": 99,
+     "min": 17,
+     "name": "driver_age",
+     "nullable": false,
+     "type": "int"
+    },
+    {
+     "name": "region",
+     "nullable": false,
+     "type": "string"
+    },
+    {
+     "name": "exposure_years",
+     "nullable": false,
+     "type": "decimal"
+    },
+    {
+     "name": "region_fine",
+     "nullable": false,
+     "type": "string"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "risk_out",
+     "required": true,
+     "type": "decimal"
+    },
+    {
+     "name": "risk_b_out",
+     "required": true,
+     "type": "decimal"
+    }
+   ],
+   "slug": "glm-golden",
+   "steps": [
+    {
+     "input_name": "driver_age",
+     "label": "Age",
+     "on_missing": "error",
+     "produces": "driver_age",
+     "step_id": "s_age",
+     "type": "input"
+    },
+    {
+     "input_name": "region",
+     "label": "Region",
+     "on_missing": "error",
+     "produces": "region",
+     "step_id": "s_reg",
+     "type": "input"
+    },
+    {
+     "input_name": "exposure_years",
+     "label": "Exposure",
+     "on_missing": "error",
+     "produces": "exposure_years",
+     "step_id": "s_exp",
+     "type": "input"
+    },
+    {
+     "input_name": "region_fine",
+     "label": "Fine",
+     "on_missing": "error",
+     "produces": "region_fine",
+     "step_id": "s_fine",
+     "type": "input"
+    },
+    {
+     "consumes": [
+      "driver_age",
+      "region",
+      "exposure_years"
+     ],
+     "feature_map": {
+      "driver_age": "age_band",
+      "exposure_years": "exposure_years",
+      "region": "region_group"
+     },
+     "label": "Risk",
+     "mode": "exact",
+     "model_ref": "model:motor-freq-glm@1",
+     "produces": [
+      "risk"
+     ],
+     "result_type": "decimal",
+     "step_id": "s_risk",
+     "type": "model_call"
+    },
+    {
+     "consumes": [
+      "region_fine",
+      "exposure_years"
+     ],
+     "feature_map": {
+      "exposure_years": "exposure_years",
+      "region_fine": "fine_group"
+     },
+     "label": "Risk B",
+     "mode": "exact",
+     "model_ref": "model:motor-fine-glm@1",
+     "produces": [
+      "risk_b"
+     ],
+     "result_type": "decimal",
+     "step_id": "s_risk_b",
+     "type": "model_call"
+    },
+    {
+     "consumes": [
+      "risk"
+     ],
+     "label": "Risk",
+     "output_name": "risk_out",
+     "rounding": {
+      "dp": 6,
+      "mode": "half_even"
+     },
+     "step_id": "s_out",
+     "type": "output"
+    },
+    {
+     "consumes": [
+      "risk_b"
+     ],
+     "label": "Risk B",
+     "output_name": "risk_b_out",
+     "rounding": {
+      "dp": 6,
+      "mode": "half_even"
+     },
+     "step_id": "s_out_b",
+     "type": "output"
+    }
+   ],
+   "sub_graphs": [],
+   "version": 1
+  }
+ }
+}

@@ -92,6 +92,7 @@ async def test_a_subscriber_on_the_unsuffixed_channel_is_not_counted_in_the_quor
             deployment_id=uuid4(),
             rating_version_ref="rating_version:motor@1",
             bundle_hash="a" * 64,
+            payload_sha256="c" * 64,
         )
         outcome = await prepare_round(switch.for_environment("dev"), message, timeout=3.0)
         assert outcome.receivers == 1

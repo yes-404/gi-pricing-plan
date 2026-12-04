@@ -216,6 +216,10 @@ class SwitchMessage:
     deployment_id: UUID
     rating_version_ref: str
     bundle_hash: str
+    #: The payload digest (`blob_sha256`, bare hex) of the Rating Version's row. A process holds a
+    #: bundle under its content hash and this digest together, and acknowledges only when both
+    #: match (`03` FR-243, ADR-2178).
+    payload_sha256: str
 
     def to_json(self) -> str:
         return json.dumps(

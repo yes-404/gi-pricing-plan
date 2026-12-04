@@ -34,8 +34,9 @@ from backend.tests.test_rating_version_compile import (
     _minimal_algorithm,
 )
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
-from app.db.models import DatasetVersionRow
+from app.db.models import DatasetVersionRow, RatingVersionRow
 from app.db.session import Database
 from app.platform import jobs
 from app.platform.blobs import BlobStore
@@ -246,6 +247,20 @@ async def test_a_resumed_run_does_not_re_score_completed_chunks_and_matches_an_u
     scratch_prefix_probe = await blob_store.list_scratch("score-batch/")
     surviving = [k for k in scratch_prefix_probe if f"/{dataset_version_id}/" in k]
     assert len(surviving) == 2, surviving
+    # The bundle a chunk was scored with is named by its content hash and its payload digest,
+    # both as the version's row records them.
+    async with database.session() as session:
+        recorded = (
+            await session.execute(
+                select(RatingVersionRow.bundle).where(
+                    RatingVersionRow.workspace_id == workspace_id,
+                    RatingVersionRow.slug == "minimal-rv",
+                )
+            )
+        ).scalar_one()
+    assert recorded is not None
+    stem = f"score-batch/{recorded['content_hash']}/{recorded['blob_sha256']}/{dataset_version_id}/"
+    assert sorted(surviving) == [f"{stem}0", f"{stem}1"], surviving
 
     # --- The resumed run: a *different* Job id, same parameters. Counting calls into
     # score_batch is (i) — the chunk-invocation count, never the output. ---
@@ -570,3 +585,55 @@ async def test_a_row_whose_serialisation_raises_does_not_end_the_job(
     assert ref_result["error_counts"] == {"ValueError": 1}
     assert ref_result["outcome_counts"]["quoted"] == 3
     assert ref_result["row_count"] == 4
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.req("FR-254")
+async def test_a_batch_run_keys_its_scratch_by_the_digest_it_fetched_not_by_a_memo_that_may_be_gone(
+    api_client: TestClient, headers: dict[str, str], database: Database, blob_store: BlobStore,
+    workspace_id: UUID, principal: Principal, grant: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The handler's slot loses its ref memo right after the fetch's `put`: a concurrent
+    request's eviction, made deterministic (#1947). The run takes the digest from the fetch
+    itself, so it neither raises nor keys its scratch by anything but the row's digest."""
+    from app.platform.bundle_slot import BundleSlot
+
+    class _ForgetfulSlot(BundleSlot):
+        def put(self, ref: Any, compiled: Any, payload_sha256: str) -> None:
+            super().put(ref, compiled, payload_sha256)
+            self._forget((compiled.content_hash, payload_sha256))
+
+    await _compiled_version(
+        api_client, headers, database, blob_store, workspace_id, principal, grant
+    )
+    dataset_version_id = await _dataset_version(
+        database, blob_store, workspace_id, principal, _scoring_frame(4)
+    )
+    written: list[str] = []
+    original_write_scratch = BlobStore.write_scratch
+
+    async def _recording_write(self: BlobStore, key: str, content: bytes) -> None:
+        written.append(key)
+        await original_write_scratch(self, key, content)
+
+    monkeypatch.setattr(BlobStore, "write_scratch", _recording_write)
+    monkeypatch.setattr(scoring_handlers_module, "BundleSlot", _ForgetfulSlot)
+
+    result, _ = await _run_handler(
+        database, blob_store, workspace_id, principal, _parameters(dataset_version_id)
+    )
+    assert result.kind == "blob"
+
+    async with database.session() as session:
+        recorded = (
+            await session.execute(
+                select(RatingVersionRow.bundle).where(
+                    RatingVersionRow.workspace_id == workspace_id,
+                    RatingVersionRow.slug == "minimal-rv",
+                )
+            )
+        ).scalar_one()
+    assert recorded is not None
+    stem = f"score-batch/{recorded['content_hash']}/{recorded['blob_sha256']}/{dataset_version_id}/"
+    assert written, "the run wrote no chunk part"
+    assert all(key.startswith(stem) for key in written), (stem, written)
