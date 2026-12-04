@@ -12,7 +12,8 @@ stored version is not another Dataset's version and is not listed.
 
 Run: `uv run python scripts/list-cross-dataset-references.py [<workspace_id>]`
 (all workspaces without the argument; `GIP_DATABASE_URL` overrides the DSN, as in
-`scripts/check-rule-sets-runnable.py`). Exit 0 prints `cross-dataset references: <n>`.
+`scripts/check-rule-sets-runnable.py`). Exit 0 prints `cross-dataset references: <n>`. A workspace
+id that is not a UUID, or a second argument, prints one usage line on stderr and exits 2.
 """
 
 from __future__ import annotations
@@ -28,13 +29,13 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT / "backend" / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "backend" / "src"))
 
+USAGE = "usage: list-cross-dataset-references.py [<workspace_id>]"
+
 #: The compose stack's DSN, used when `GIP_DATABASE_URL` is not set.
 DEFAULT_DSN = "postgresql+asyncpg://gipricing:gipricing@localhost:5432/gipricing"
 
 
-async def list_references(
-    database: Any, workspace_id: UUID | None, *, out: TextIO, err: TextIO
-) -> int:
+async def list_references(database: Any, workspace_id: UUID | None, *, out: TextIO) -> int:
     """Print one line per matching rule-set row and the count; the exit status (0)."""
     from sqlalchemy import select
 
@@ -86,12 +87,24 @@ async def _main(workspace_id: UUID | None) -> int:
 
     database = Database(_settings())
     try:
-        return await list_references(database, workspace_id, out=sys.stdout, err=sys.stderr)
+        return await list_references(database, workspace_id, out=sys.stdout)
     finally:
         await database.dispose()
 
 
+def _workspace_argument(args: list[str]) -> UUID | None:
+    """No argument, or one workspace id; anything else raises `ValueError`."""
+    if not args:
+        return None
+    if len(args) == 1:
+        return UUID(args[0])
+    raise ValueError("too many arguments")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
-        raise SystemExit("usage: list-cross-dataset-references.py [<workspace_id>]")
-    raise SystemExit(asyncio.run(_main(UUID(sys.argv[1]) if len(sys.argv) == 2 else None)))
+    try:
+        workspace = _workspace_argument(sys.argv[1:])
+    except ValueError:
+        print(USAGE, file=sys.stderr)
+        raise SystemExit(2) from None
+    raise SystemExit(asyncio.run(_main(workspace)))

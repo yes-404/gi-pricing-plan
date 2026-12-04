@@ -16,6 +16,8 @@ import io
 import json
 import logging
 import pathlib
+import subprocess
+import sys
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -395,11 +397,11 @@ async def test_the_listing_names_exactly_the_cross_dataset_references_and_change
     await seed_as_owner(set_references)
 
     before = await _snapshot(database, workspace_id)
-    out, err = io.StringIO(), io.StringIO()
-    rc = await _load_script().list_references(database, workspace_id, out=out, err=err)
+    out = io.StringIO()
+    rc = await _load_script().list_references(database, workspace_id, out=out)
     after = await _snapshot(database, workspace_id)
 
-    assert rc == 0, err.getvalue()
+    assert rc == 0
     assert before == after
     listed = out.getvalue().splitlines()
     # Listed: another Dataset's version in the workspace (v1) and in another workspace (v3).
@@ -410,3 +412,26 @@ async def test_the_listing_names_exactly_the_cross_dataset_references_and_change
     assert str(world.version["z"]) in listed[1]
     assert listed[-1] == "cross-dataset references: 2"
     assert len(listed) == 3
+
+
+@pytest.mark.req("FR-57")
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["not-a-uuid"],
+        [
+            "",
+        ],
+        [str(uuid4()), str(uuid4())],
+    ],
+)
+def test_the_listing_refuses_a_bad_argument_with_one_usage_line(args: list[str]) -> None:
+    """A bad workspace id or an extra argument: one usage line on stderr, exit 2, no traceback.
+
+    Nothing is opened before the arguments are read, so no database is needed."""
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 2
+    assert done.stdout == ""
+    assert done.stderr.splitlines() == ["usage: list-cross-dataset-references.py [<workspace_id>]"]
