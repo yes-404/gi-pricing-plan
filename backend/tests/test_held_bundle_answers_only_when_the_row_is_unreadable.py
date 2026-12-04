@@ -119,6 +119,22 @@ async def test_a_version_the_store_says_is_not_compiled_is_refused_not_answered_
     assert refused.value.code == "BUNDLE_COMPILE_FAILED"
 
 
+@pytest.mark.req("NFR-497")
+@pytest.mark.asyncio
+async def test_a_decided_answer_at_the_row_read_is_refused_not_answered_by_the_held_bundle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def missing(*_a: object, **_k: object) -> None:
+        raise PlatformError("NOT_FOUND", "Not found", 404, "No such Rating Version.")
+
+    monkeypatch.setattr(score.rating_versions_service, "resolve_rating_version_ref", missing)
+    slot, _ = _held_slot()
+    assert slot.held_for(_slot_ref(1)) is not None
+    with pytest.raises(PlatformError) as refused:
+        await _held_for(slot, _Blobs(b""))
+    assert (refused.value.code, refused.value.status_code) == ("NOT_FOUND", 404)
+
+
 @pytest.mark.req("FR-243")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [ConnectionError("down"), TimeoutError("slow"), OSError("io")])
