@@ -84,6 +84,9 @@ __all__ = [
     "blob_readable_by",
     "owner_count",
     "record_edges",
+    "reference_owner_count",
+    "reference_owner_rows_sql",
+    "reference_owners",
     "render_gc_function_statements",
     "to_ref",
 ]
@@ -665,9 +668,7 @@ class BlobStore:
             if continuation is not None:
                 kwargs["ContinuationToken"] = continuation
             page = await asyncio.to_thread(self._client.list_objects_v2, **kwargs)
-            keys.extend(
-                obj["Key"].removeprefix("scratch/") for obj in page.get("Contents", [])
-            )
+            keys.extend(obj["Key"].removeprefix("scratch/") for obj in page.get("Contents", []))
             if not page.get("IsTruncated"):
                 break
             continuation = page.get("NextContinuationToken")
@@ -899,13 +900,15 @@ async def release(session: AsyncSession, sha256: str) -> int:
     delete a blob the owner reads. It raises `BLOB_REFERENCE_INVARIANT_BREACHED` (500), logs the
     digest and the owner count, and the caller's transaction rolls back with the decrement. The
     owner's own row must therefore stop naming the blob (and be flushed) before the release.
-    Owners no query can see (`INSIDE_BLOB_OWNERS`) are outside the check.
+    Owners no query can see (`INSIDE_BLOB_OWNERS`) are outside the check. So are the places whose
+    writers take no reference (`BlobOwner.takes_reference` false): the collector keeps what they
+    name by reading them, and a release is not a breach of a rule they do not follow.
     """
     count = await _adjust_ref_count(session, sha256, -1)
     if count == 0:
         # The session does not autoflush, so the owner query would not see a pending change.
         await session.flush()
-        owners = await owner_count(session, sha256)
+        owners = await reference_owner_count(session, sha256)
         if owners:
             _log.error(
                 "blob release would reach zero while an owner still names it",
@@ -941,6 +944,27 @@ async def owner_count(session: AsyncSession, sha256: str) -> int:
     """How many owner places `BLOB_OWNERS` finds naming this digest right now."""
     result = await session.execute(
         text(f"SELECT count(*) FROM ({_OWNER_ROWS_SQL}) AS owned WHERE sha256 = :sha"),
+        {"sha": sha256},
+    )
+    return int(result.scalar_one())
+
+
+def reference_owners(owners: tuple[BlobOwner, ...] | None = None) -> tuple[BlobOwner, ...]:
+    """The places the release guard reads: those whose writers take a reference (FR-420)."""
+    return tuple(
+        owner for owner in (BLOB_OWNERS if owners is None else owners) if owner.takes_reference
+    )
+
+
+def reference_owner_rows_sql(owners: tuple[BlobOwner, ...] | None = None) -> str:
+    """One row per reference, over the places the release guard reads."""
+    return " UNION ALL ".join(f"({owner.digests})" for owner in reference_owners(owners))
+
+
+async def reference_owner_count(session: AsyncSession, sha256: str) -> int:
+    """How many reference-taking places name this digest right now (the release guard's count)."""
+    result = await session.execute(
+        text(f"SELECT count(*) FROM ({reference_owner_rows_sql()}) AS owned WHERE sha256 = :sha"),
         {"sha": sha256},
     )
     return int(result.scalar_one())
@@ -1008,6 +1032,9 @@ class BlobOwner:
 
     name: str
     digests: str
+    #: Whether a writer of this place takes a reference to the digest it names (FR-420). The
+    #: release guard reads the places that do; the collector reads every place, whatever it holds.
+    takes_reference: bool = True
 
 
 #: Every persisted place that references a blob by digest and is readable from PostgreSQL
@@ -1071,34 +1098,40 @@ BLOB_OWNERS: tuple[BlobOwner, ...] = (
     BlobOwner(
         "models.spec.loss_treatment.evidence_blob",
         "SELECT spec->'loss_treatment'->'evidence_blob'->>'sha256' AS sha256 FROM models",
+        takes_reference=False,
     ),
     BlobOwner(
         "peril_structures.perils[*].large_loss.evidence_blob",
         "SELECT p->'large_loss'->'evidence_blob'->>'sha256' AS sha256 FROM peril_structures, "
         "jsonb_array_elements(perils) AS p",
+        takes_reference=False,
     ),
     BlobOwner(
         "transparency_artifacts.payload.glm_approximation.relativity_table_blob",
         "SELECT payload->'glm_approximation'->'relativity_table_blob'->>'sha256' AS sha256 "
         "FROM transparency_artifacts",
+        takes_reference=False,
     ),
     BlobOwner(
         "transparency_artifacts.payload.shap_summary.dependence_blob",
         "SELECT payload->'shap_summary'->'dependence_blob'->>'sha256' AS sha256 "
         "FROM transparency_artifacts",
+        takes_reference=False,
     ),
     BlobOwner(
         "diagnostics.payload.glm.residual_blob",
         "SELECT payload->'glm'->>'residual_blob' AS sha256 FROM diagnostics",
+        takes_reference=False,
     ),
     BlobOwner(
         "diagnostics.payload.glm.leverage_blob",
         "SELECT payload->'glm'->>'leverage_blob' AS sha256 FROM diagnostics",
+        takes_reference=False,
     ),
     # The places inside another blob's body, recorded as edges (no query can read the body), and
     # the legacy blobs pinned when the table was created (permanent).
     BlobOwner("blob_edges.child_digest", "SELECT child_digest AS sha256 FROM blob_edges"),
-    BlobOwner("blob_pins.sha256", "SELECT sha256 FROM blob_pins"),
+    BlobOwner("blob_pins.sha256", "SELECT sha256 FROM blob_pins", takes_reference=False),
 )
 
 #: Places that name a blob from inside another blob's body in S3, which no query can read.
@@ -1379,9 +1412,7 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
     ),
     "rating_versions.bundle.blob_sha256": (
         OwnerWriter("backend/src/app/platform/rating_versions.py", "record_bundle_blob", "callers"),
-        OwnerWriter(
-            "backend/src/app/worker/rating_handlers.py", "_rating_compile.work", "put"
-        ),
+        OwnerWriter("backend/src/app/worker/rating_handlers.py", "_rating_compile.work", "put"),
         OwnerWriter("scripts/bench-compiled-for.py", "_setup", "put"),
         OwnerWriter("scripts/bench-score-batch.py", "_setup", "put"),
         OwnerWriter(
