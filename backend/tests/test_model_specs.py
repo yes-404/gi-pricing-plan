@@ -501,3 +501,148 @@ def test_the_codes_the_excess_fit_raises_are_registered_and_make_a_platform_erro
 
     assert code in MODELLING_ERROR_CODES
     assert PlatformError(code, "title", 409, "detail").code == code
+
+
+# -- spliced (slice 4): the references a splice composes with ---------------------------------
+
+
+def _splice_spec(point: int = 500, response="claim_severity"):
+    from uuid import uuid4
+
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind
+
+    return GlmSpec(
+        model_family_slug="spliced-lower",
+        dataset_version_id=uuid4(),
+        response_column="amount",
+        response=ResponseKind(response),
+        offset=OffsetSpec(kind="none"),
+        family="gamma",
+        link="log",
+        loss_treatment=LossTreatment(
+            kind="spliced", attachment_minor=point, excess_model="model:upper@1",
+            exceed_model="model:exceed@1",
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+        ),
+    )
+
+
+def _upper_spec(
+    *, response="claim_severity", limit=None, attachment=500, offset=None, kind="excess"
+):
+    from uuid import uuid4
+
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind
+
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    treatment = (
+        LossTreatment(
+            kind="excess", attachment_minor=attachment, limit_minor=limit, evidence_blob=evidence,
+            claim_count_column="n" if response == "burning_cost" else None,
+        )
+        if kind == "excess"
+        else LossTreatment(kind="none")
+    )
+    return GlmSpec(
+        model_family_slug="upper",
+        dataset_version_id=uuid4(),
+        response_column="amount",
+        response=ResponseKind(response),
+        offset=offset or OffsetSpec(kind="none"),
+        family="gamma",
+        link="log",
+        loss_treatment=treatment,
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("upper", "needle"),
+    [
+        (dict(response="burning_cost"), "not a severity"),
+        (dict(limit=300), "with a limit"),
+        (dict(kind="none"), "does not carry an `excess`"),
+        (dict(attachment=501), "not the splice point"),
+    ],
+)
+def test_an_upper_model_that_is_not_the_excess_conditional_on_exceeding_is_refused(
+    upper, needle
+) -> None:
+    """Rows 3, 4 and 5 of the refusals (and the two beside them), by cause, in the one rule that
+    validation and the fit both read. Each message names the field and the cause, never a value."""
+    why = model_service.splice_refusals(
+        _splice_spec(), field="excess_model", ref_spec=_upper_spec(**upper), fitted=True,
+        own_ref=None, ref="model:upper@1",
+    )
+    assert why is not None
+    assert needle in why
+    assert "500" not in why
+    assert "501" not in why
+    assert "300" not in why
+
+
+@pytest.mark.req("FR-127")
+def test_an_upper_model_with_a_model_offset_is_refused() -> None:
+    from model_schema import OffsetSpec
+
+    offset = OffsetSpec(kind="model", offset_model_ref="model:base@1")
+    why = model_service.splice_refusals(
+        _splice_spec(), field="excess_model", ref_spec=_upper_spec(offset=offset), fitted=True,
+        own_ref=None, ref="model:upper@1",
+    )
+    assert why is not None
+    assert "model offset" in why
+
+
+@pytest.mark.req("FR-127")
+def test_a_sound_upper_model_and_any_fitted_exceed_model_are_accepted() -> None:
+    spec = _splice_spec()
+    assert model_service.splice_refusals(
+        spec, field="excess_model", ref_spec=_upper_spec(), fitted=True, own_ref=None,
+        ref="model:upper@1",
+    ) is None
+    assert model_service.splice_refusals(
+        spec, field="exceed_model", ref_spec=_upper_spec(kind="none"), fitted=True, own_ref=None,
+        ref="model:exceed@1",
+    ) is None
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("field", ["excess_model", "exceed_model"])
+def test_a_reference_that_is_not_fitted_or_is_the_model_itself_or_is_a_splice_is_refused(
+    field,
+) -> None:
+    spec = _splice_spec()
+    not_fitted = model_service.splice_refusals(
+        spec, field=field, ref_spec=_upper_spec(), fitted=False, own_ref=None, ref="model:x@1"
+    )
+    assert not_fitted is not None
+    assert "not fitted" in not_fitted
+    itself = model_service.splice_refusals(
+        spec, field=field, ref_spec=_upper_spec(), fitted=True, own_ref="model:x@1",
+        ref="model:x@1",
+    )
+    assert itself is not None
+    assert "being fitted" in itself
+    deeper = model_service.splice_refusals(
+        spec, field=field, ref_spec=spec, fitted=True, own_ref=None, ref="model:y@1"
+    )
+    assert deeper is not None
+    assert "one level" in deeper
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("response", ["burning_cost", "claim_count", "conversion", "retention"])
+def test_validation_refuses_a_splice_on_a_response_that_is_not_a_severity(response) -> None:
+    problems = spec_service._loss_treatment_problems(_splice_spec(response=response), set())
+    assert [p.message.split(":")[0] for p in problems] == ["LOSS_TREATMENT_RESPONSE_UNSUPPORTED"]
+
+
+@pytest.mark.req("FR-127")
+def test_the_splice_code_is_registered_and_makes_a_platform_error() -> None:
+    from app.errors import MODELLING_ERROR_CODES
+
+    assert "SPLICE_EXCESS_MODEL_INVALID" in MODELLING_ERROR_CODES
+    assert PlatformError("SPLICE_EXCESS_MODEL_INVALID", "t", 409, "d").code == (
+        "SPLICE_EXCESS_MODEL_INVALID"
+    )

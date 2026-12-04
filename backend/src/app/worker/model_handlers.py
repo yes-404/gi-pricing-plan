@@ -38,7 +38,7 @@ from app.platform import perils as peril_service
 from app.platform import transformations as transform_service
 from app.platform import transparency as transparency_service
 from app.platform.blobs import to_ref
-from app.platform.modelling import OffsetModelSource, resolve_offset_model
+from app.platform.modelling import OffsetModelSource, resolve_offset_model, resolve_splice_models
 from app.worker.data_handlers import _actor, _bridge, _workspace
 from app.worker.handlers import register_handler
 from model_schema import (
@@ -434,6 +434,13 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                     ref=str(spec.offset.offset_model_ref),
                     caller_link=spec.link,
                 )
+            # FR-127 item 2: the two models a splice composes with, refused by name when either is
+            # not what the formula needs. Resolved for the refusal only: the fit of the lower part
+            # reads neither (their predictions meet at scoring, behind a Peril Structure).
+            await resolve_splice_models(
+                session, workspace_id=workspace_id, spec=spec,
+                own_ref=f"model:{row.model_family_slug}@{row.version}",
+            )
             return (
                 spec, factors, transformations, train, holdout, objective, metrics,
                 offset_source,

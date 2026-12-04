@@ -29,7 +29,7 @@ from app.db.models import DatasetSplitRow, DatasetVersionRow, FactorRow, Profile
 from app.errors import PlatformError
 from app.platform import audit, objectives
 from app.platform import settings as settings_service
-from app.platform.modelling import resolve_offset_model, to_factor
+from app.platform.modelling import resolve_offset_model, resolve_splice_models, to_factor
 from model_schema import (
     FITTABLE_OBJECTIVE_STATUSES,
     ColumnProfile,
@@ -356,6 +356,13 @@ async def validate_spec(
             )
 
     problems.extend(_loss_treatment_problems(spec, columns))
+    if spec.loss_treatment.kind == "spliced":
+        # FR-127 item 2: the same resolver the fit calls, so a splice that would be refused at
+        # fit is reported here, before a Job exists, under the same code.
+        try:
+            await resolve_splice_models(session, workspace_id=workspace_id, spec=spec)
+        except PlatformError as exc:
+            problems.extend(_unsupported("loss_treatment", f"{exc.code}: {exc.detail}"))
     problems.extend(await _objective_problems(session, workspace_id, spec))
     problems.extend(await _split_problems(session, workspace_id, spec))
 
@@ -408,6 +415,12 @@ def _loss_treatment_problems(spec: ModelSpec, columns: set[str]) -> list[SpecPro
     and stays in step with it: a check the fit makes and this does not is a spec that validates
     and then fails."""
     treatment = spec.loss_treatment
+    if treatment.kind == "spliced" and spec.response is not ResponseKind.CLAIM_SEVERITY:
+        return _unsupported(
+            "loss_treatment",
+            "LOSS_TREATMENT_RESPONSE_UNSUPPORTED: a `spliced` loss treatment applies to a "
+            "severity response only (FR-127 item 2).",
+        )
     if treatment.kind != "excess":
         return []
     if spec.response not in {ResponseKind.CLAIM_SEVERITY, ResponseKind.BURNING_COST}:

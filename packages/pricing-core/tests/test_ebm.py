@@ -595,14 +595,22 @@ def _new_kind_treatment(kind: str) -> LossTreatment:
 
 
 @pytest.mark.req("FR-127")
-def test_an_ebm_spliced_spec_is_still_refused_by_name() -> None:
-    """R4, refusal limb: `EbmFitError`, code `LOSS_TREATMENT_UNIMPLEMENTED`, kind named."""
+def test_an_ebm_spliced_lower_part_is_fitted_on_the_rows_at_or_below_the_splice_point() -> None:
+    """FR-127 item 2: every term score of the spliced fit equals that of `none` fitted on the rows
+    at or below the splice point. Before this slice the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`."""
+    data = _book()
     spec = _spec(
         response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment("spliced")
     )
-    with pytest.raises(EbmFitError, match="spliced") as refused:
-        fit_ebm(_book(), spec, FACTORS, bandings=BANDINGS)
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    kept = data.filter(pl.col("claim_count") <= 3.0)
+    assert 0 < kept.height < data.height
+    treated = fit_ebm(data, spec, FACTORS, bandings=BANDINGS)
+    by_hand = fit_ebm(
+        kept, _spec(response=ResponseKind.CLAIM_SEVERITY), FACTORS, bandings=BANDINGS
+    )
+    assert _scores(treated).tolist() == _scores(by_hand).tolist()
+    assert treated.rows == kept.height
 
 
 @pytest.mark.req("FR-127")

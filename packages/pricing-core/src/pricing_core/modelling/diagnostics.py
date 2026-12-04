@@ -696,7 +696,9 @@ def _partition(
             layer.excluded_at_or_below_attachment if layer is not None else None
         ),
         rows_with_multiple_claims=layer.multi_claim_rows if layer is not None else None,
-        loss_treatment=spec.loss_treatment if spec.loss_treatment.kind == "excess" else None,
+        loss_treatment=(
+            spec.loss_treatment if spec.loss_treatment.kind in {"excess", "spliced"} else None
+        ),
         rows_excluded_unseen_level=excluded_unseen_level,
         exposure_excluded_unseen_level=excluded_unseen_exposure,
         ae_overall=ae_overall,

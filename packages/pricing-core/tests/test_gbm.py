@@ -678,24 +678,31 @@ def test_a_capped_response_is_capped_as_the_model_is_fitted(backend: str) -> Non
 
 @pytest.mark.req("FR-127")
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_spliced_treatment_is_still_refused_by_name(backend: str) -> None:
-    """`spliced` is declared by FR-127 and built by nothing yet.
-
-    Refused with the requirement's name in the message rather than applied as `none`,
-    which would silently fit an uncapped model under a spec that says otherwise — and the
-    spec is what `spec_hash` and the model document both report.
-    """
+def test_a_spliced_lower_part_is_fitted_on_the_rows_at_or_below_the_splice_point(
+    backend: str,
+) -> None:
+    """FR-127 item 2: raw data under `spliced` gives the booster that the rows at or below the
+    splice point give under none. Before this slice the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`."""
     evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
-    spec = _spec(
-        backend, response=ResponseKind.CLAIM_SEVERITY,
-        loss_treatment=LossTreatment(
-            kind="spliced", attachment_minor=3, excess_model="model:upper@1",
-            exceed_model="model:exceed@1", evidence_blob=evidence,
-        ),
+    data = _frequency_data().with_columns(
+        pl.when(pl.int_range(pl.len()) % 7 == 0).then(9.0)
+        .otherwise(pl.col("claim_count")).alias("claim_count"),
     )
-    with pytest.raises(GbmFitError, match="spliced") as refused:
-        fit_gbm(_frequency_data(), spec, FACTORS)
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    spliced = LossTreatment(
+        kind="spliced", attachment_minor=2, excess_model="model:upper@1",
+        exceed_model="model:exceed@1", evidence_blob=evidence,
+    )
+    kept = data.filter(pl.col("claim_count") <= 2.0)
+    assert 0 < kept.height < data.height
+    treated = fit_gbm(
+        data,
+        _spec(backend, response=ResponseKind.CLAIM_SEVERITY, loss_treatment=spliced),
+        FACTORS,
+    )
+    plain = fit_gbm(kept, _spec(backend, response=ResponseKind.CLAIM_SEVERITY), FACTORS)
+    assert treated.result.booster_blob.sha256 == plain.result.booster_blob.sha256
+    assert treated.result.rows == kept.height
 
 
 @pytest.mark.req("FR-127")

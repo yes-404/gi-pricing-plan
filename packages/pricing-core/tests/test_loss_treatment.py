@@ -239,17 +239,6 @@ def test_a_frame_without_the_declared_claim_count_column_is_refused_by_name() ->
 
 
 @pytest.mark.req("FR-127")
-def test_spliced_stays_refused_by_name_in_this_slice() -> None:
-    spliced = LossTreatment(
-        kind="spliced", attachment_minor=3, excess_model="model:upper@1",
-        exceed_model="model:exceed@1", evidence_blob=EVIDENCE,
-    )
-    with pytest.raises(GlmFitError) as refused:
-        apply_loss_treatment(np.array([1.0]), spliced, GlmFitError)
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
-
-
-@pytest.mark.req("FR-127")
 def test_the_diagnostics_of_an_excess_fit_read_the_layer_response_and_name_the_treatment() -> None:
     """FR-127 item 7: the A/E, lift and the rest measure the response the fit estimated, over
     the rows it left out and counted. A Gamma log-link fit with a single level matches its
@@ -302,3 +291,161 @@ def test_a_diagnostics_read_of_a_frame_without_the_claim_count_column_is_a_predi
     with pytest.raises(PredictionError) as refused:
         _response(pl.DataFrame({"amount": [1.0], "exposure": [1.0]}), spec)
     assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"
+
+
+# -- spliced (slice 4) ------------------------------------------------------------------------
+
+
+def _spliced(point: int = 500) -> LossTreatment:
+    return LossTreatment(
+        kind="spliced", attachment_minor=point, excess_model="model:upper@1",
+        exceed_model="model:exceed@1", evidence_blob=EVIDENCE,
+    )
+
+
+@pytest.mark.req("FR-127")
+def test_a_spliced_lower_part_reads_the_response_as_recorded_on_a_severity_response() -> None:
+    """Red by the absence of the behaviour: before this slice the function raises
+    `LOSS_TREATMENT_UNIMPLEMENTED` for `spliced` on every response."""
+    got = apply_loss_treatment(
+        np.array([100.0, 500.0, 900.0]), _spliced(), GlmFitError,
+        response_kind=ResponseKind.CLAIM_SEVERITY,
+    )
+    assert got.tolist() == [100.0, 500.0, 900.0]
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    "response",
+    [
+        ResponseKind.BURNING_COST, ResponseKind.CLAIM_COUNT, ResponseKind.CONVERSION,
+        ResponseKind.RETENTION,
+    ],
+)
+def test_a_splice_on_a_response_that_is_not_a_severity_is_refused_by_name(
+    response: ResponseKind,
+) -> None:
+    with pytest.raises(GlmFitError) as refused:
+        apply_loss_treatment(np.array([1.0]), _spliced(), GlmFitError, response_kind=response)
+    assert refused.value.code == "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"
+    assert "spliced" in str(refused.value)
+
+
+@pytest.mark.req("FR-127")
+def test_the_lower_part_of_a_splice_is_fitted_on_the_rows_at_or_below_the_splice_point() -> None:
+    """Claims 100, 200, 300, 1000, 2000 (one per row) and a splice point of 500: the lower part
+    keeps the first three. A recorded zero is FR-111's, never dropped by the splice."""
+    data = pl.DataFrame({
+        "amount": [100.0, 200.0, 300.0, 500.0, 1000.0, 2000.0, 0.0], "n": [1.0] * 7,
+    })
+    kept = require_usable_weights(data, _severity_spec(_spliced()), GlmFitError)
+    assert kept.data["amount"].to_list() == [100.0, 200.0, 300.0, 500.0, 0.0]
+    assert kept.excluded_at_or_below_attachment is None
+    assert kept.multi_claim_rows == 0
+
+
+def _three_parts(
+    rows: list[tuple[float, float]], point: int = 500
+) -> tuple[float, float, float, float]:
+    """Fit the three models of a splice over `rows` (average claim, claim count) and return
+    (lower, p, excess, combined). The data are laid over two levels of one factor, each holding
+    the same rows, so that each fitted model is intercept-only in effect and its mean is the
+    sample mean of its part, up to the solver's tolerance."""
+    from model_schema import Factor, FactorType
+    from pricing_core.modelling import fit_glm
+
+    frame = pl.DataFrame({
+        "area": [a for a in ("a", "b") for _ in rows],
+        "amount": [s for _ in range(2) for s, _n in rows],
+        "n": [n for _ in range(2) for _s, n in rows],
+    }).with_columns((pl.col("amount") > point).cast(pl.Float64).alias("exceeds"))
+    factor = Factor(
+        id=uuid4(), slug="area", dataset_id=uuid4(), version=1, source_columns=("area",),
+        type=FactorType.IDENTITY,
+    )
+    weight = WeightSpec(kind="column", column="n")
+
+    def intercept(fit: object) -> float:
+        return next(c.estimate for c in fit.result.coefficients if c.term == "intercept")  # type: ignore[attr-defined]
+
+    lower = fit_glm(frame, _severity_spec(_spliced(point)), [factor])
+    upper = fit_glm(
+        frame,
+        _spec(ResponseKind.CLAIM_SEVERITY, _excess(point, None), weight=weight),
+        [factor],
+    )
+    exceed = fit_glm(
+        frame,
+        _spec(
+            ResponseKind.CONVERSION, LossTreatment(kind="none"), weight=weight,
+            response_column="exceeds", family="binomial", link="logit",
+        ),
+        [factor],
+    )
+    lower_mean = float(np.exp(intercept(lower)))
+    excess_mean = float(np.exp(intercept(upper)))
+    p = float(1.0 / (1.0 + np.exp(-intercept(exceed))))
+    return lower_mean, p, excess_mean, (1 - p) * lower_mean + p * (point + excess_mean)
+
+
+@pytest.mark.req("FR-127")
+def test_the_five_claim_splice_returns_the_true_mean_720() -> None:
+    """Claims 100, 200, 300, 1000, 2000, one per row, splice point 500: p = 2/5, lower 200, the
+    excess conditional on exceeding 1000, combined (3/5)·200 + (2/5)·(500 + 1000) = 720 = 3600/5.
+    The tolerance is the solver's: each fitted mean is the sample mean to about 1e-6 relative
+    (glum's default gradient tolerance), so the pins are `rel=1e-5`; the exact figures are the
+    hand table's, checked in Fraction arithmetic by the capture's `check_f0b.py`."""
+    lower, p, excess, combined = _three_parts([(s, 1.0) for s in (100, 200, 300, 1000, 2000)])
+    assert lower == pytest.approx(200.0, rel=1e-5)
+    assert p == pytest.approx(2 / 5, rel=1e-5)
+    assert excess == pytest.approx(1000.0, rel=1e-5)
+    assert combined == pytest.approx(720.0, rel=1e-5)
+
+
+@pytest.mark.req("FR-127")
+def test_the_probability_of_exceeding_is_the_rows_event_weighted_by_its_claim_count() -> None:
+    """Reading (A): a row with claims 100 and 1500 (average 800, weight 2) beside a row with one
+    claim of 200, splice point 500: p = 2/3, lower 200, excess 300, combined
+    (1/3)·200 + (2/3)·800 = 600 = 1800/3. Reading (B), a per-claim event, would give p = 1/3 and a
+    combined 400, which this test would not accept. The lower and upper parts are one distinct
+    value each here, which glum refuses to fit ("no variation in y"), so their means are those of
+    the populations the code selects; p is fitted, and carries the reading."""
+    from model_schema import Factor, FactorType
+    from pricing_core.modelling import fit_glm
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    frame = pl.DataFrame({
+        "area": ["a", "a", "b", "b"], "amount": [800.0, 200.0, 800.0, 200.0],
+        "n": [2.0, 1.0, 2.0, 1.0],
+    }).with_columns((pl.col("amount") > 500).cast(pl.Float64).alias("exceeds"))
+    lower_rows = require_usable_weights(frame, _severity_spec(_spliced()), GlmFitError)
+    upper_spec = _spec(
+        ResponseKind.CLAIM_SEVERITY, _excess(500, None),
+        weight=WeightSpec(kind="column", column="n"),
+    )
+    upper_rows = require_usable_weights(frame, upper_spec, GlmFitError)
+    lower = float(np.average(lower_rows.data["amount"], weights=lower_rows.data["n"]))
+    excess = float(np.average(
+        treated_response(upper_rows.data, upper_spec, GlmFitError), weights=upper_rows.data["n"]
+    ))
+    factor = Factor(
+        id=uuid4(), slug="area", dataset_id=uuid4(), version=1, source_columns=("area",),
+        type=FactorType.IDENTITY,
+    )
+    exceed = fit_glm(
+        frame,
+        _spec(
+            ResponseKind.CONVERSION, LossTreatment(kind="none"),
+            weight=WeightSpec(kind="column", column="n"), response_column="exceeds",
+            family="binomial", link="logit",
+        ),
+        [factor],
+    )
+    b0 = next(c.estimate for c in exceed.result.coefficients if c.term == "intercept")
+    p = float(1.0 / (1.0 + np.exp(-b0)))
+    combined = (1 - p) * lower + p * (500 + excess)
+    assert lower == 200.0
+    assert excess == 300.0
+    assert p == pytest.approx(2 / 3, rel=1e-5)
+    assert combined == pytest.approx(600.0, rel=1e-5)
+    assert combined != pytest.approx(400.0, rel=1e-2)

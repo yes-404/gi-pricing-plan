@@ -63,6 +63,7 @@ from model_schema import (
     ObjectiveTemplate,
     Permission,
     Principal,
+    ResponseKind,
 )
 from pricing_core.data.expressions import ExpressionError, GrammarProfile, parse_expression
 from pricing_core.modelling import is_certainly_numeric, normalised_expression
@@ -1175,6 +1176,104 @@ async def resolve_offset_model(
     return OffsetModelSource(
         spec=ref_spec, fit=ref_fit, factors=factors, bandings=bandings, groupings=groupings
     )
+
+
+def splice_refusals(
+    spec: ModelSpec,
+    *,
+    field: str,
+    ref_spec: ModelSpec | None,
+    fitted: bool,
+    own_ref: str | None,
+    ref: str,
+) -> str | None:
+    """Why the model `ref` cannot be a splice's `field` (FR-127 item 2), or `None` if it can.
+
+    Pure, so that validation (which has the stored spec and no job) and the fit read one rule.
+    The text names the field and the cause and never a value. `excess_model` is the upper model:
+    an `excess` model on a severity response, the splice's own attachment, no limit, no model
+    offset. `exceed_model` is the probability of exceeding: any fitted model that is not itself
+    a splice. Either reference being a splice is a second level, which version 1 does not build.
+    """
+    treatment = spec.loss_treatment
+    if own_ref is not None and ref == own_ref:
+        return f"`{field}` names the model being fitted: a splice cannot be its own part."
+    if ref_spec is None or not fitted:
+        return f"`{field}` names a model that is not fitted."
+    if ref_spec.loss_treatment.kind == "spliced":
+        return (
+            f"`{field}` names a spliced model: one level of reference only, a splice of a splice "
+            "is not built."
+        )
+    if field == "exceed_model":
+        return None
+    upper = ref_spec.loss_treatment
+    if upper.kind != "excess":
+        return "`excess_model` names a model that does not carry an `excess` loss treatment."
+    if ref_spec.response is not ResponseKind.CLAIM_SEVERITY:
+        return (
+            "`excess_model` names an `excess` model on a response that is not a severity: the "
+            "upper part of a splice is the excess conditional on exceeding."
+        )
+    if upper.limit_minor is not None:
+        return "`excess_model` names an `excess` model with a limit: the upper part has none."
+    if ref_spec.offset.kind == "model":
+        return (
+            "`excess_model` names a model with a model offset: one level of reference only."
+        )
+    if upper.attachment_minor != treatment.attachment_minor:
+        return "`excess_model` names an `excess` model whose attachment is not the splice point."
+    return None
+
+
+async def resolve_splice_models(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    spec: ModelSpec,
+    own_ref: str | None = None,
+) -> None:
+    """Refuse a `spliced` spec whose `excess_model` or `exceed_model` cannot be one (FR-127 item 2).
+
+    Every refusal is `SPLICE_EXCESS_MODEL_INVALID`, its detail naming the field and the cause.
+    The one place the rule is read from storage: validation and the fit both call it, as
+    `resolve_offset_model` is called for an offset; a direct pin (compile, `/predict`) is refused
+    elsewhere (FR-127 item 5), so nothing here resolves for scoring. `own_ref` is the model being
+    fitted, where there is one, so that a self-reference is named as such.
+    """
+    treatment = spec.loss_treatment
+    if treatment.kind != "spliced":
+        return
+    for field, ref in (
+        ("excess_model", str(treatment.excess_model)),
+        ("exceed_model", str(treatment.exceed_model)),
+    ):
+        parsed = ArtifactRef.model_validate(ref)
+        row: ModelRow | None = None
+        if parsed.type == "model":
+            try:
+                row = await load_model(
+                    session, workspace_id=workspace_id, slug=parsed.slug, version=parsed.version
+                )
+            except PlatformError as exc:
+                if exc.code != "NOT_FOUND":
+                    raise
+        if parsed.type != "model":
+            why: str | None = f"`{field}` names something that is not a model."
+        else:
+            ref_spec = MODEL_SPEC_ADAPTER.validate_python(row.spec) if row is not None else None
+            why = splice_refusals(
+                spec, field=field, ref_spec=ref_spec,
+                fitted=row is not None and row.fit_result is not None,
+                own_ref=own_ref, ref=ref,
+            )
+        if why is not None:
+            raise PlatformError(
+                "SPLICE_EXCESS_MODEL_INVALID",
+                f"The spliced model's {field} cannot be used",
+                409,
+                f"{why} (FR-127 item 2)",
+            )
 
 
 def fit_payload(row: ModelRow) -> dict[str, Any]:

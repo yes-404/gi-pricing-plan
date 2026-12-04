@@ -46,10 +46,10 @@ def apply_loss_treatment(
     floats (the contract bounds them at 2**53 - 1); the rows at or below `a` of a severity fit
     are left out of the population by `weights.py` before this is called.
 
-    `spliced` is declared by FR-127 and implemented by nothing here yet. It is refused by name
-    rather than treated as `none`: fitting an uncapped model under a spec that says otherwise
-    would be wrong in the one direction nobody checks, since the spec is what `spec_hash` and
-    the model document both report. `error` is the calling arm's own fit-error class
+    `spliced` (FR-127 item 2): the response is the lower part's, unchanged, on a severity
+    response only; which rows it is fitted on is `weights.py`'s, and the upper model and the
+    probability model are other models, not read here. `error` is the calling arm's own
+    fit-error class
     (`GlmFitError`, `GbmFitError`, `EbmFitError`), taking `(code, message, terms=…)`, so the
     platform's handler maps the one code whichever arm raised it.
     """
@@ -60,13 +60,16 @@ def apply_loss_treatment(
         return np.asarray(capped, dtype=np.float64)
     if treatment.kind == "excess":
         return _excess(response, treatment, error, response_kind, claim_count, exposure)
-    raise error(
-        "LOSS_TREATMENT_UNIMPLEMENTED",
-        f"loss treatment {treatment.kind!r} is declared by FR-127 and built by no "
-        "slice yet. Refused rather than applied as 'none', which would fit an uncapped "
-        "model under a spec that records a treatment.",
-        terms=[treatment.kind],
-    )
+    if response_kind is not ResponseKind.CLAIM_SEVERITY:
+        raise error(
+            "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
+            "a `spliced` loss treatment applies to a severity response only (FR-127 item 2); "
+            "this spec's response is not one.",
+            terms=["spliced"],
+        )
+    # `spliced`: the lower part is fitted on the response as recorded, over the rows at or below
+    # the splice point, which `weights.py` selects before this is called.
+    return response
 
 
 def _layer(average_claim: np.ndarray, treatment: LossTreatment) -> np.ndarray:
@@ -121,8 +124,10 @@ def treated_response(
     """
     response = data[spec.response_column].cast(pl.Float64).to_numpy()
     treatment = spec.loss_treatment
-    if treatment.kind != "excess":
+    if treatment.kind in {"none", "capped"}:
         return apply_loss_treatment(response, treatment, error)
+    if treatment.kind == "spliced":
+        return apply_loss_treatment(response, treatment, error, response_kind=spec.response)
     count = None
     column = treatment.claim_count_column
     if column is not None:

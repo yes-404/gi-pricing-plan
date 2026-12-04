@@ -97,6 +97,17 @@ def _exclude(
     below: int | None = None
     treatment = spec.loss_treatment
     if (
+        treatment.kind == "spliced"
+        and spec.response is ResponseKind.CLAIM_SEVERITY
+        and spec.response_column in data.columns
+    ):
+        # FR-127 item 2: the lower part of a splice is fitted on the rows whose average claim is at
+        # or below the splice point; the rows above it are the other two parts' (the probability
+        # model's observations, the upper model's population).
+        average_claim = data[spec.response_column].cast(pl.Float64).to_numpy()
+        with np.errstate(invalid="ignore"):
+            keep = keep & ~(average_claim > float(treatment.attachment_minor or 0))
+    if (
         treatment.kind == "excess"
         and spec.response is ResponseKind.CLAIM_SEVERITY
         and spec.response_column in data.columns
@@ -123,13 +134,13 @@ def _exclude(
 def _multi_claim_rows(
     data: pl.DataFrame, keep: npt.NDArray[np.bool_], spec: ModelSpecCommon
 ) -> int | None:
-    """FR-127 item 4's count: kept rows with a claim count above 1, under `excess` only.
+    """FR-127 item 4's count: kept rows with a claim count above 1, under `excess` or `spliced`.
 
     A severity row's claim count is its declared weight; a burning-cost row's is the
     `claim_count_column`. `None` where the treatment is not `excess` or the column is absent.
     """
     treatment = spec.loss_treatment
-    if treatment.kind != "excess":
+    if treatment.kind not in {"excess", "spliced"}:
         return None
     if spec.response is ResponseKind.CLAIM_SEVERITY:
         counts = _weights(data, spec)

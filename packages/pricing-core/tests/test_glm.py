@@ -1014,16 +1014,44 @@ def _new_kind_treatment(kind: str) -> LossTreatment:
                          exceed_model="model:exceed@1", evidence_blob=evidence)
 
 
+SPLICE_POINT = 250
+
+
 @pytest.mark.req("FR-127")
-def test_a_glm_spliced_spec_is_still_refused_by_name() -> None:
-    """R3: `spliced` is declared and built by nothing yet, so the GLM refuses it with the kind
-    in the message instead of fitting uncapped under a spec that says otherwise."""
-    spec = _spec(family="gamma", response_column="severity", offset=OffsetSpec(kind="none"),
-                 response=ResponseKind.CLAIM_SEVERITY,
-                 loss_treatment=_new_kind_treatment("spliced"))
-    with pytest.raises(GlmFitError, match="spliced") as refused:
-        fit_glm(_severity_in_pence(), spec, [_factor("area", "area")])
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+@pytest.mark.parametrize("arm", ["fixed", "cv"])
+def test_a_spliced_glm_spec_is_fitted_on_the_rows_at_or_below_the_splice_point(arm: str) -> None:
+    """FR-127 item 2, as the capped test asserts the cap: the lower part of a splice fitted on raw
+    data equals `none` fitted on the rows whose average claim is at or below the splice point, bit
+    for bit, and differs from the untreated fit. Before this slice the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`: a red by the absence of the behaviour the change adds."""
+    over: dict[str, object] = {
+        "family": "gamma", "response_column": "severity", "offset": OffsetSpec(kind="none"),
+        "response": ResponseKind.CLAIM_SEVERITY,
+        "weight": WeightSpec(kind="column", column="claim_count"),
+    }
+    if arm == "cv":
+        over.update(select_by="cv", cv=GlmCvSpec(method="random", folds=4,
+                                                 alphas=(0.0, 0.01, 0.1, 1.0)))
+    data = _severity_in_pence()
+    spliced = LossTreatment(
+        kind="spliced", attachment_minor=SPLICE_POINT, excess_model="model:upper@1",
+        exceed_model="model:exceed@1",
+        evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+    )
+    factors = [_factor("area", "area")]
+    treated = fit_glm(data, _spec(loss_treatment=spliced, **over), factors)
+    by_hand = fit_glm(data.filter(pl.col("severity") <= SPLICE_POINT), _spec(**over), factors)
+    untreated = fit_glm(data, _spec(**over), factors)
+
+    # Bit for bit on one host with the threads pinned to 1 (measured); under default threading two
+    # runs of one fit differ at about 1e-15 (OQ-1229): the test asserts the usual 1e-10.
+    assert np.allclose(_coefficients(treated), _coefficients(by_hand), rtol=0, atol=1e-10)
+    assert not np.allclose(_coefficients(treated), _coefficients(untreated), rtol=0, atol=1e-6)
+    if arm == "cv":
+        assert treated.cv.selected_alpha == by_hand.cv.selected_alpha  # type: ignore[union-attr]
+    assert treated.result.rows == int((data["severity"] <= SPLICE_POINT).sum())
+    assert treated.result.rows_with_multiple_claims == 0
+    assert treated.result.rows_excluded_at_or_below_attachment is None
 
 
 EXCESS_ATTACHMENT, EXCESS_LIMIT = 250, 400
@@ -1076,7 +1104,9 @@ def test_an_excess_glm_spec_is_fitted_on_the_layer_response(arm: str) -> None:
     by_hand = fit_glm(by_hand_data, _spec(**over), factors)
     untreated = fit_glm(data, _spec(**over), factors)
 
-    assert _coefficients(treated).tolist() == _coefficients(by_hand).tolist()
+    # Bit for bit on one host with the threads pinned to 1 (measured); under default threading two
+    # runs of one fit differ at about 1e-15 (OQ-1229): the test asserts the usual 1e-10.
+    assert np.allclose(_coefficients(treated), _coefficients(by_hand), rtol=0, atol=1e-10)
     assert not np.allclose(_coefficients(treated), _coefficients(untreated), rtol=0, atol=1e-6)
     if arm == "cv":
         assert treated.cv.selected_alpha == by_hand.cv.selected_alpha  # type: ignore[union-attr]

@@ -189,6 +189,9 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # claim-count column its average claim is read from.
         "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
         "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        # FR-127 items 2 and 10 (slice 4): a spliced model whose `excess_model` or `exceed_model`
+        # is not fitted, is a splice itself, or is not the excess conditional on exceeding.
+        "SPLICE_EXCESS_MODEL_INVALID",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
         # no-op on purpose: a GLM approximating itself reports perfect fidelity, and an
         # artifact that satisfies R3 while carrying no information is worse than none.
