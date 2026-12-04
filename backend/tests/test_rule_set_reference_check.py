@@ -193,6 +193,43 @@ async def test_a_reference_the_caller_cannot_read_gets_one_404_whatever_the_caus
 
 
 @pytest.mark.req("FR-57")
+@pytest.mark.asyncio
+async def test_a_reference_the_caller_can_read_but_not_write_is_accepted(
+    client: TestClient, membership: Any, workspace_id: UUID, world: World
+) -> None:
+    # FR-57 names `dataset:read` on the referenced Dataset, not `dataset:write`. This caller
+    # writes Dataset X (a pricing actuary scoped to X) and holds only the read-only auditor
+    # role on Dataset Y, so naming Y's version is accepted only if the check asks for read.
+    member = new_uuid7()
+    await membership(principal_id=member)
+
+    async def seed(session: AsyncSession) -> None:
+        roles = {
+            r.slug: r.id
+            for r in (
+                await session.execute(select(RoleRow).where(RoleRow.workspace_id == workspace_id))
+            ).scalars()
+        }
+        for slug, dataset in (("pricing_actuary", "x"), ("auditor", "y")):
+            session.add(
+                RoleAssignmentRow(
+                    workspace_id=workspace_id,
+                    principal_kind="user",
+                    principal_id=member,
+                    role_id=roles[slug],
+                    scope_type=ScopeType.DATASET.value,
+                    scope_id=world.dataset_id[dataset],
+                )
+            )
+
+    await seed_as_owner(seed)
+    world.headers["reader"] = _headers(member, workspace_id)
+    response = _put(client, world, "x", "reader", world.version["y"])
+    assert response.status_code == 200, response.text
+    assert response.json()["reference_dataset_version_id"] == str(world.version["y"])
+
+
+@pytest.mark.req("FR-57")
 def test_a_readable_reference_is_accepted(client: TestClient, world: World) -> None:
     own = _put(client, world, "x", "scoped", world.version["x"])
     assert own.status_code == 200, own.text
