@@ -678,8 +678,8 @@ def test_a_capped_response_is_capped_as_the_model_is_fitted(backend: str) -> Non
 
 @pytest.mark.req("FR-127")
 @pytest.mark.parametrize("backend", BACKENDS)
-def test_a_treatment_this_slice_does_not_implement_is_refused_by_name(backend: str) -> None:
-    """`spliced` and `excess` are declared by FR-127 and built by nothing.
+def test_a_spliced_treatment_is_still_refused_by_name(backend: str) -> None:
+    """`spliced` is declared by FR-127 and built by nothing yet.
 
     Refused with the requirement's name in the message rather than applied as `none`,
     which would silently fit an uncapped model under a spec that says otherwise — and the
@@ -688,10 +688,52 @@ def test_a_treatment_this_slice_does_not_implement_is_refused_by_name(backend: s
     evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
     spec = _spec(
         backend, response=ResponseKind.CLAIM_SEVERITY,
-        loss_treatment=LossTreatment(kind="excess", attachment_minor=3, evidence_blob=evidence),
+        loss_treatment=LossTreatment(
+            kind="spliced", attachment_minor=3, excess_model="model:upper@1",
+            exceed_model="model:exceed@1", evidence_blob=evidence,
+        ),
     )
-    with pytest.raises(GbmFitError, match="excess"):
+    with pytest.raises(GbmFitError, match="spliced") as refused:
         fit_gbm(_frequency_data(), spec, FACTORS)
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("response", [ResponseKind.CLAIM_SEVERITY, ResponseKind.BURNING_COST])
+def test_an_excess_response_is_the_layer_as_the_model_is_fitted(
+    backend: str, response: ResponseKind
+) -> None:
+    """The capped test's equivalence for `excess`: raw data under the treatment gives the booster
+    that hand-transformed data gives under none. Severity: rows whose average claim (a positive
+    one) is at or below the attachment are left out. Burning cost, one claim per row: all rows
+    stay. Before this commit the subject raises `LOSS_TREATMENT_UNIMPLEMENTED`."""
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    severity = response is ResponseKind.CLAIM_SEVERITY
+    data = _frequency_data().with_columns(
+        pl.when(pl.int_range(pl.len()) % 7 == 0).then(9.0)
+        .otherwise(pl.col("claim_count")).alias("claim_count"),
+        pl.lit(1.0).alias("n"),
+    )
+    treatment = LossTreatment(
+        kind="excess", attachment_minor=1, limit_minor=3, evidence_blob=evidence,
+        claim_count_column=None if severity else "n",
+    )
+    layer = pl.col("claim_count").sub(1.0).clip(0.0, 3.0)
+    kept = data
+    if severity:
+        kept = data.filter(~((pl.col("claim_count") > 0.0) & (pl.col("claim_count") <= 1.0)))
+    by_hand = kept.with_columns(layer.alias("claim_count"))
+    treated = fit_gbm(
+        data, _spec(backend, response=response, loss_treatment=treatment), FACTORS
+    )
+    plain = fit_gbm(by_hand, _spec(backend, response=response), FACTORS)
+    assert treated.result.booster_blob.sha256 == plain.result.booster_blob.sha256
+    untreated = fit_gbm(data, _spec(backend, response=response), FACTORS)
+    assert untreated.result.booster_blob.sha256 != treated.result.booster_blob.sha256
+    assert (treated.result.rows_excluded_at_or_below_attachment is not None) is severity
+    if severity:
+        assert treated.result.rows_excluded_at_or_below_attachment == data.height - kept.height
 
 
 @pytest.mark.req("FR-123")

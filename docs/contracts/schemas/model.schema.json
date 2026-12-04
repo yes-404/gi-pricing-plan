@@ -24,7 +24,15 @@
         "model_type": {"enum": ["glm", "xgboost", "lightgbm", "ebm"]},
         "fit_seconds": {"type": "number", "minimum": 0},
         "rows": {"type": "integer", "minimum": 0},
-        "library_versions": {"type": "object", "additionalProperties": {"type": "string"}}
+        "library_versions": {"type": "object", "additionalProperties": {"type": "string"}},
+        "rows_excluded_at_or_below_attachment": {
+          "type": ["integer", "null"], "minimum": 0,
+          "description": "FR-127 item 3 (Work #1507, 2026-12-04): under an `excess` treatment on a severity response, the rows left out of the fit because their average claim is at or below the attachment. null on every other fit and on every artifact written before that date."
+        },
+        "rows_with_multiple_claims": {
+          "type": ["integer", "null"], "minimum": 0,
+          "description": "FR-127 item 4 (Work #1507, 2026-12-04): under an `excess` treatment, the fitted rows whose claim count exceeds 1, whose layer is the layer of their average claim. null on every other fit and on every artifact written before that date."
+        }
       },
       "allOf": [
         {

@@ -652,6 +652,66 @@ async def test_a_refusal_scoring_the_period_fails_the_backtest_job_with_its_code
     assert "SENTINEL-6a2f" not in str(job_row.error)
 
 
+@pytest.mark.req("FR-127")
+async def test_a_backtest_frame_without_the_claim_count_column_fails_the_job_with_its_code(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """FR-127 item 3 (Work #1507, slice 3): a burning-cost `excess` model backtested on a frame
+    that lacks its claim-count column is refused by name at the worker's backtest catch site. Red
+    first: the code is not registered on the unfixed tree, so the `PlatformError` the catch site
+    builds from it cannot be made and the Job stores the generic `JOB_HANDLER_FAILED`."""
+    import pricing_core.modelling as modelling
+    from app.db.models import JobRow
+    from pricing_core.modelling.predict import PredictionError
+
+    pair = await _fitted_residual_pair(database, blob_store, workspace_id)
+    async with database.session() as session:
+        v2 = await session.get(DatasetVersionRow, pair.v2_id)
+    assert v2 is not None
+    later = await _later_residual_period(
+        database, blob_store, workspace_id, pair.actor, v2.dataset_id
+    )
+
+    def refuse(*args, **kwargs):
+        raise PredictionError(
+            "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+            "the frame has no column for the declared `claim_count_column` (SENTINEL-71c3)",
+            terms=["excess"],
+        )
+
+    monkeypatch.setattr(modelling, "backtest_model", refuse)
+
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session, workspace_id=workspace_id, actor=pair.actor,
+            model_id=pair.residual_id, dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": pair.actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            pair.actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+        stored = (
+            await session.execute(select(BacktestRow.id).where(BacktestRow.job_id == job_id))
+        ).scalar_one_or_none()
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"
+    assert "SENTINEL-71c3" not in str(job_row.error)
+    assert stored is None
+
+
 # -- The whole path -------------------------------------------------------------------------
 
 

@@ -63,7 +63,7 @@ from model_schema import (
 from pricing_core.modelling.bandings import check_fit_bandings
 from pricing_core.modelling.errors import ObjectiveError
 from pricing_core.modelling.factors import FactorMatrix, resolve_factors
-from pricing_core.modelling.loss_treatment import apply_loss_treatment
+from pricing_core.modelling.loss_treatment import treated_response
 from pricing_core.modelling.metrics import evaluate_metric
 from pricing_core.modelling.objectives import (
     ObjectiveFns,
@@ -609,7 +609,8 @@ def fit_gbm(
     report.check_cancelled()
     # FR-111: weight-0 rows are absent from the fit, the holdout included, and an unusable
     # weight is refused here — before either backend sees it and before any binning.
-    data = require_usable_weights(data, spec, GbmFitError).data
+    kept = require_usable_weights(data, spec, GbmFitError)
+    data = kept.data
     if holdout is not None:
         holdout = require_usable_weights(
             holdout, spec, GbmFitError, what="the holdout"
@@ -625,8 +626,7 @@ def fit_gbm(
     base_margin = _offset(data, spec.offset, what="this fit")
     weights = _weights(data, spec.weight)
 
-    response = data[spec.response_column].cast(pl.Float64).to_numpy()
-    response = apply_loss_treatment(response, spec.loss_treatment, GbmFitError)
+    response = treated_response(data, spec, GbmFitError)
 
     fns = _compile_custom(spec, objective)
     resolved_metrics = _resolve_metrics(spec, metrics)
@@ -665,10 +665,7 @@ def fit_gbm(
     if holdout is not None:
         holdout_matrix = resolve_factors(holdout, factors, bandings=bandings, groupings=groupings)
         vx = _encode(holdout_matrix, factors, maps=encodings, bandings=bandings).x
-        vy = apply_loss_treatment(
-            holdout[spec.response_column].cast(pl.Float64).to_numpy(), spec.loss_treatment,
-            GbmFitError,
-        )
+        vy = treated_response(holdout, spec, GbmFitError)
         # The holdout is weighted too, and for the same reason FR-183 gives for
         # reporting both partitions: a curve whose train half is weighted and whose holdout
         # half is not is two different quantities plotted on one axis, and the divergence
@@ -715,6 +712,8 @@ def fit_gbm(
             library_versions=versions,
             dropped_eval_metrics=dropped,
             banding_warnings=banding_warnings,
+            rows_excluded_at_or_below_attachment=kept.excluded_at_or_below_attachment,
+            rows_with_multiple_claims=kept.multi_claim_rows,
         ),
         booster_bytes=payload,
         eval_curve=curve,

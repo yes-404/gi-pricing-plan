@@ -87,15 +87,17 @@ from pricing_core.modelling.factors import resolve_factors
 
 # Aliased: `finer_levels` is also the keyword by which a fit asks for the finer-level A/E.
 from pricing_core.modelling.groupings import finer_levels as _chain_levels
+from pricing_core.modelling.loss_treatment import treated_response
 from pricing_core.modelling.predict import (
     AllRowsUnseenError,
+    PredictionError,
     UnseenLevelExclusion,
     drop_unseen_level_rows,
     predict_ebm,
     predict_glm,
     score_fitted,
 )
-from pricing_core.modelling.weights import drop_zero_weight_rows
+from pricing_core.modelling.weights import WeightExclusion, drop_zero_weight_rows
 from pricing_core.progress import NullProgress, ProgressCallback
 
 __all__ = [
@@ -530,7 +532,7 @@ def _chained_factors_ae(
     name on a parent it was not given). A Factor on a grouping with no parent, and every other
     Factor type, has no finer level and no entry.
     """
-    y = data[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(data, spec)
     exposure = _weights(spec, data)
     ae_w = ae_weights(spec, data)
     weighted = spec.weight.kind == "column"
@@ -569,6 +571,18 @@ def _finer_level_diagnostics(
     )
 
 
+def _response(data: pl.DataFrame, spec: ModelSpecCommon) -> npt.NDArray[np.float64]:
+    """The response a diagnostic reads (FR-127 item 7): the one the fit estimated.
+
+    Under `excess` that is the layer response, so that an actual and an expected are on one
+    quantity. Under every other treatment it is the column as recorded, as it has always been:
+    a capped fit is judged against the experience it is reconciled to (FR-128).
+    """
+    if spec.loss_treatment.kind == "excess":
+        return treated_response(data, spec, PredictionError)
+    return data[spec.response_column].cast(pl.Float64).to_numpy()
+
+
 def _partition(
     data: pl.DataFrame,
     spec: ModelSpecCommon,
@@ -582,6 +596,7 @@ def _partition(
     excluded_unknown_response: int | None,
     bandings: Mapping[UUID, Banding] | None,
     groupings: Mapping[UUID, Grouping] | None,
+    layer: WeightExclusion | None = None,
     excluded_unseen_level: int | None = None,
     excluded_unseen_exposure: Decimal | None = None,
 ) -> PartitionDiagnostics:
@@ -597,7 +612,7 @@ def _partition(
     nothing about how `mu` was produced. Predicting inside would have made the one
     genuinely shared computation in `02` §3.8 the one thing each arm had to reimplement.
     """
-    y = data[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(data, spec)
     exposure = _weights(spec, data)
     ae_w = ae_weights(spec, data)
     weighted = spec.weight.kind == "column"
@@ -677,6 +692,11 @@ def _partition(
         rows=data.height,
         rows_excluded_zero_weight=excluded_zero_weight,
         rows_excluded_unknown_response=excluded_unknown_response,
+        rows_excluded_at_or_below_attachment=(
+            layer.excluded_at_or_below_attachment if layer is not None else None
+        ),
+        rows_with_multiple_claims=layer.multi_claim_rows if layer is not None else None,
+        loss_treatment=spec.loss_treatment if spec.loss_treatment.kind == "excess" else None,
         rows_excluded_unseen_level=excluded_unseen_level,
         exposure_excluded_unseen_level=excluded_unseen_exposure,
         ae_overall=ae_overall,
@@ -719,7 +739,7 @@ def _type_iii(
         # were a comparison.
         return (), ()
 
-    y = data[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(data, spec)
 
     # A factor that exists only to be crossed contributes no design column (FR-92),
     # so there is no term to test: dropping it would leave the interaction unresolvable,
@@ -1000,6 +1020,7 @@ def compute_diagnostics(
         family=spec.family, power=power, theta=theta,
         excluded_zero_weight=train_rows.excluded,
         excluded_unknown_response=train_rows.excluded_unknown,
+        layer=train_rows,
         excluded_unseen_level=train_unseen.excluded,
         excluded_unseen_exposure=train_unseen_exposure,
         bandings=bandings, groupings=groupings,
@@ -1016,6 +1037,7 @@ def compute_diagnostics(
         family=spec.family, power=power, theta=theta,
         excluded_zero_weight=holdout_rows.excluded,
         excluded_unknown_response=holdout_rows.excluded_unknown,
+        layer=holdout_rows,
         excluded_unseen_level=holdout_unseen.excluded,
         excluded_unseen_exposure=holdout_unseen_exposure,
         bandings=bandings, groupings=groupings,
@@ -1030,7 +1052,7 @@ def compute_diagnostics(
     )
 
     report.update(0.55, "diagnostics: deviance and information criteria")
-    y = train[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(train, spec)
     mu = predict_glm(
         fit, train, factors, spec,
         model_offset=model_offset_train, bandings=bandings, groupings=groupings,
@@ -1193,6 +1215,7 @@ def backtest_model(
         mu=mu, family=family, power=power, theta=_theta_of(spec),
         excluded_zero_weight=rows.excluded,
         excluded_unknown_response=rows.excluded_unknown,
+        layer=rows,
         excluded_unseen_level=unseen_rows,
         excluded_unseen_exposure=unseen_exposure,
         bandings=bandings, groupings=groupings,
@@ -1305,7 +1328,7 @@ def _permutation_importances(
     from pricing_core.modelling.gbm import objective_family, predict_gbm
 
     family, power = objective_family(spec)
-    y = holdout[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(holdout, spec)
     weights = _weights(spec, holdout)
     baseline_mu = predict_gbm(result, booster, holdout, factors,
                               bandings=bandings, groupings=groupings)
@@ -1726,6 +1749,7 @@ def compute_gbm_diagnostics(
         mu=mu_train,
         family=family, power=power, excluded_zero_weight=train_rows.excluded,
         excluded_unknown_response=train_rows.excluded_unknown,
+        layer=train_rows,
         bandings=bandings, groupings=groupings,
     )
     report.check_cancelled()
@@ -1737,6 +1761,7 @@ def compute_gbm_diagnostics(
         mu=mu_holdout,
         family=family, power=power, excluded_zero_weight=holdout_rows.excluded,
         excluded_unknown_response=holdout_rows.excluded_unknown,
+        layer=holdout_rows,
         bandings=bandings, groupings=groupings,
     )
     finer = (
@@ -1826,7 +1851,7 @@ def compute_gbm_diagnostics(
         )
 
     report.update(0.95, "diagnostics: complexity")
-    y = train[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(train, spec)
     exposure_total = float(np.sum(_weights(spec, train)))
     claims_total = float(np.sum(y))
     complexity = ComplexityDiagnostic(
@@ -1897,6 +1922,7 @@ def compute_ebm_diagnostics(
         mu=mu_train,
         family=family, power=power, excluded_zero_weight=train_rows.excluded,
         excluded_unknown_response=train_rows.excluded_unknown,
+        layer=train_rows,
         bandings=bandings, groupings=groupings,
     )
     report.check_cancelled()
@@ -1907,6 +1933,7 @@ def compute_ebm_diagnostics(
         mu=mu_holdout,
         family=family, power=power, excluded_zero_weight=holdout_rows.excluded,
         excluded_unknown_response=holdout_rows.excluded_unknown,
+        layer=holdout_rows,
         bandings=bandings, groupings=groupings,
     )
     finer = (
@@ -1926,7 +1953,7 @@ def compute_ebm_diagnostics(
     parameter_count = sum(
         int((np.asarray(term.bin_weights) != 0).sum()) for term in result.terms
     )
-    y = train[spec.response_column].cast(pl.Float64).to_numpy()
+    y = _response(train, spec)
     exposure_total = float(np.sum(_weights(spec, train)))
     claims_total = float(np.sum(y))
     complexity = ComplexityDiagnostic(

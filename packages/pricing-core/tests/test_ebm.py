@@ -595,15 +595,40 @@ def _new_kind_treatment(kind: str) -> LossTreatment:
 
 
 @pytest.mark.req("FR-127")
-@pytest.mark.parametrize("kind", ["spliced", "excess"])
-def test_an_ebm_loss_treatment_this_slice_does_not_implement_is_refused_by_name(
-    kind: str,
-) -> None:
+def test_an_ebm_spliced_spec_is_still_refused_by_name() -> None:
     """R4, refusal limb: `EbmFitError`, code `LOSS_TREATMENT_UNIMPLEMENTED`, kind named."""
-    spec = _spec(response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment(kind))
-    with pytest.raises(EbmFitError, match=kind) as refused:
+    spec = _spec(
+        response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment("spliced")
+    )
+    with pytest.raises(EbmFitError, match="spliced") as refused:
         fit_ebm(_book(), spec, FACTORS, bandings=BANDINGS)
     assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+
+
+@pytest.mark.req("FR-127")
+def test_an_excess_ebm_spec_is_fitted_on_the_layer_response() -> None:
+    """The capped test's equivalence for `excess` (severity: rows at or below the attachment are
+    left out, the rest carry `min(s - a, L)`): every term score equals the hand-transformed
+    fit's and differs from the untreated one's. Before this commit the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`."""
+    data = _book()
+    treatment = LossTreatment(
+        kind="excess", attachment_minor=1, limit_minor=3,
+        evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+    )
+    spec = _spec(response=ResponseKind.CLAIM_SEVERITY, loss_treatment=treatment)
+    kept = data.filter(~((pl.col("claim_count") > 0.0) & (pl.col("claim_count") <= 1.0)))
+    assert 0 < kept.height < data.height
+    by_hand = fit_ebm(
+        kept.with_columns(pl.col("claim_count").sub(1.0).clip(0.0, 3.0)),
+        _spec(response=ResponseKind.CLAIM_SEVERITY), FACTORS, bandings=BANDINGS)
+    treated = fit_ebm(data, spec, FACTORS, bandings=BANDINGS)
+    untreated = fit_ebm(
+        data, _spec(response=ResponseKind.CLAIM_SEVERITY), FACTORS, bandings=BANDINGS
+    )
+    assert _scores(treated).tolist() == _scores(by_hand).tolist()
+    assert not np.allclose(_scores(treated), _scores(untreated), rtol=0, atol=1e-6)
+    assert treated.rows_excluded_at_or_below_attachment == data.height - kept.height
 
 
 # --------------------------------------------------------------------------------------

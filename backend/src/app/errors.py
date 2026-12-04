@@ -184,6 +184,11 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "SCORING_FEATURES_MISMATCH",
         "INTERACTION_FEATURE_UNKNOWN",
         "LOSS_TREATMENT_UNIMPLEMENTED",
+        # FR-127 items 3 and 10 (Work #1507, slice 3, 2026-12-04): an `excess` treatment on a
+        # response it has no meaning on, and a burning-cost `excess` whose frame lacks the
+        # claim-count column its average claim is read from.
+        "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
+        "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
         # no-op on purpose: a GLM approximating itself reports perfect fidelity, and an
         # artifact that satisfies R3 while carrying no information is worse than none.

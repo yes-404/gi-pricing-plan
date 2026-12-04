@@ -377,6 +377,32 @@
           "title": "Rows",
           "type": "integer"
         },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
+        },
         "terms": {
           "items": {
             "$ref": "#/$defs/EbmTerm"
@@ -840,6 +866,32 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         }
       },
       "required": [
@@ -1289,6 +1341,32 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         },
         "tweedie": {
           "anyOf": [

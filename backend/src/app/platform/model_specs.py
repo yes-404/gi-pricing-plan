@@ -43,6 +43,7 @@ from model_schema import (
     ObjectiveBackend,
     Principal,
     Profile,
+    ResponseKind,
     SpecProblem,
     SpecProblemKind,
     SpecValidation,
@@ -354,6 +355,7 @@ async def validate_spec(
                 )
             )
 
+    problems.extend(_loss_treatment_problems(spec, columns))
     problems.extend(await _objective_problems(session, workspace_id, spec))
     problems.extend(await _split_problems(session, workspace_id, spec))
 
@@ -397,6 +399,38 @@ async def validate_spec(
         max_factor_count=max_factors,
         min_exposure_per_parameter=min_exposure,
     )
+
+
+def _loss_treatment_problems(spec: ModelSpec, columns: set[str]) -> list[SpecProblem]:
+    """FR-127 item 10's refusals of an `excess` treatment that `fit_*` would raise, asked before a
+    Job exists. A problem has no field for a code, so each message carries it, as the offset
+    resolver's does (`MODEL_OFFSET_REF_INVALID`). Mirrors `pricing_core.modelling.loss_treatment`
+    and stays in step with it: a check the fit makes and this does not is a spec that validates
+    and then fails."""
+    treatment = spec.loss_treatment
+    if treatment.kind != "excess":
+        return []
+    if spec.response not in {ResponseKind.CLAIM_SEVERITY, ResponseKind.BURNING_COST}:
+        return _unsupported(
+            "loss_treatment",
+            "LOSS_TREATMENT_RESPONSE_UNSUPPORTED: an `excess` loss treatment applies to a "
+            "severity or a burning-cost response only (FR-127 item 3).",
+        )
+    if spec.response is ResponseKind.BURNING_COST:
+        column = treatment.claim_count_column
+        if column is None:
+            return _unsupported(
+                "loss_treatment.claim_count_column",
+                "LOSS_TREATMENT_CLAIM_COUNT_MISSING: an `excess` loss treatment on a burning-cost "
+                "response needs its `claim_count_column` (FR-127 item 3).",
+            )
+        if columns and column not in columns:
+            return _unsupported(
+                "loss_treatment.claim_count_column",
+                "LOSS_TREATMENT_CLAIM_COUNT_MISSING: this version does not have the declared "
+                "`claim_count_column` (FR-127 item 3).",
+            )
+    return []
 
 
 def _unsupported(subject: str, message: str) -> list[SpecProblem]:

@@ -1015,16 +1015,81 @@ def _new_kind_treatment(kind: str) -> LossTreatment:
 
 
 @pytest.mark.req("FR-127")
-@pytest.mark.parametrize("kind", ["spliced", "excess"])
-def test_a_glm_loss_treatment_this_slice_does_not_implement_is_refused_by_name(kind: str) -> None:
-    """R3: `spliced` and `excess` are declared and built by nothing, so the GLM refuses
-    them with the kind in the message instead of fitting uncapped under a spec that says
-    otherwise (`fit_gbm` already does this)."""
+def test_a_glm_spliced_spec_is_still_refused_by_name() -> None:
+    """R3: `spliced` is declared and built by nothing yet, so the GLM refuses it with the kind
+    in the message instead of fitting uncapped under a spec that says otherwise."""
     spec = _spec(family="gamma", response_column="severity", offset=OffsetSpec(kind="none"),
-                 response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment(kind))
-    with pytest.raises(GlmFitError, match=kind) as refused:
+                 response=ResponseKind.CLAIM_SEVERITY,
+                 loss_treatment=_new_kind_treatment("spliced"))
+    with pytest.raises(GlmFitError, match="spliced") as refused:
         fit_glm(_severity_in_pence(), spec, [_factor("area", "area")])
     assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+
+
+EXCESS_ATTACHMENT, EXCESS_LIMIT = 250, 400
+
+
+def _excess_treatment(column: str | None) -> LossTreatment:
+    return LossTreatment(
+        kind="excess", attachment_minor=EXCESS_ATTACHMENT, limit_minor=EXCESS_LIMIT,
+        claim_count_column=column,
+        evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("arm", ["fixed", "cv", "tweedie"])
+def test_an_excess_glm_spec_is_fitted_on_the_layer_response(arm: str) -> None:
+    """FR-127 items 3 and 4, as the capped test above asserts the cap: `excess` fitted on raw
+    data equals `none` fitted on hand-transformed data, bit for bit, and differs from the
+    untreated fit. Severity (arms `fixed` and `cv`): the rows whose average claim is at or
+    below the attachment are left out and the response is `min(s - a, L)`. Burning cost (arm
+    `tweedie`, one claim per row): every row stays and the response is the layer of the row's
+    amount. Before this commit the subject raises `LOSS_TREATMENT_UNIMPLEMENTED`: a red by the
+    absence of the behaviour the change adds."""
+    over: dict[str, object] = {"family": "gamma", "response_column": "severity",
+                               "offset": OffsetSpec(kind="none")}
+    layer = pl.col("severity").sub(EXCESS_ATTACHMENT).clip(0.0, float(EXCESS_LIMIT))
+    if arm == "tweedie":
+        over.update(
+            family="tweedie", response=ResponseKind.BURNING_COST,
+            weight=WeightSpec(kind="column", column="exposure_years"),
+            tweedie=TweediePowerSpec(p_grid=(1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9)),
+        )
+        data = _pure_premium_in_pence()
+        treatment = _excess_treatment("claim_count")
+        by_hand_data = data.with_columns(layer.alias("severity"))
+    else:
+        over["response"] = ResponseKind.CLAIM_SEVERITY
+        over["weight"] = WeightSpec(kind="column", column="claim_count")
+        if arm == "cv":
+            over.update(select_by="cv", cv=GlmCvSpec(method="random", folds=4,
+                                                     alphas=(0.0, 0.01, 0.1, 1.0)))
+        data = _severity_in_pence()
+        treatment = _excess_treatment(None)
+        by_hand_data = data.filter(pl.col("severity") > EXCESS_ATTACHMENT).with_columns(
+            layer.alias("severity")
+        )
+    factors = [_factor("area", "area")]
+
+    treated = fit_glm(data, _spec(loss_treatment=treatment, **over), factors)
+    by_hand = fit_glm(by_hand_data, _spec(**over), factors)
+    untreated = fit_glm(data, _spec(**over), factors)
+
+    assert _coefficients(treated).tolist() == _coefficients(by_hand).tolist()
+    assert not np.allclose(_coefficients(treated), _coefficients(untreated), rtol=0, atol=1e-6)
+    if arm == "cv":
+        assert treated.cv.selected_alpha == by_hand.cv.selected_alpha  # type: ignore[union-attr]
+    if arm == "tweedie":
+        assert treated.result.tweedie.estimated_power == by_hand.result.tweedie.estimated_power  # type: ignore[union-attr]
+        assert treated.result.rows_excluded_at_or_below_attachment is None
+    else:
+        left_out = int((data["severity"] <= EXCESS_ATTACHMENT).sum())
+        assert left_out > 0
+        assert treated.result.rows_excluded_at_or_below_attachment == left_out
+        assert treated.result.rows == data.height - left_out
+    assert treated.result.rows_with_multiple_claims == 0
+    assert untreated.result.rows_excluded_at_or_below_attachment is None
 
 
 # --------------------------------------------------------------------------------------

@@ -1,0 +1,304 @@
+"""`excess` in `apply_loss_treatment` and in the severity population (`02` FR-127, 2026-12-04).
+
+Every expected number is a hand figure frozen before the code: the table of the plan's slice 3
+(attachment 100 000, limit 500 000, one claim per row so that the average claim is the amount),
+the four-row example of the average-claim cut, and the limit shortfall. Money is integer minor
+units, so each is an exact integer and is asserted with `==`, never a tolerance.
+"""
+
+from __future__ import annotations
+
+from uuid import uuid4
+
+import numpy as np
+import polars as pl
+import pytest
+
+from model_schema import (
+    BlobRef,
+    GlmSpec,
+    LossTreatment,
+    OffsetSpec,
+    ResponseKind,
+    WeightSpec,
+)
+from pricing_core.modelling import GlmFitError
+from pricing_core.modelling.loss_treatment import apply_loss_treatment
+from pricing_core.modelling.weights import drop_zero_weight_rows, require_usable_weights
+
+EVIDENCE = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+ATTACHMENT, LIMIT = 100_000, 500_000
+
+#: x -> (excess with L = 500 000, excess with no limit): the plan's table, hand-checked.
+TABLE = {
+    0: (0, 0),
+    50_000: (0, 0),
+    100_000: (0, 0),
+    100_001: (1, 1),
+    250_000: (150_000, 150_000),
+    599_999: (499_999, 499_999),
+    600_000: (500_000, 500_000),
+    600_001: (500_000, 500_001),
+    1_000_000: (500_000, 900_000),
+}
+
+
+def _excess(
+    attachment: int = ATTACHMENT, limit: int | None = LIMIT, column: str | None = None
+) -> LossTreatment:
+    return LossTreatment(
+        kind="excess", attachment_minor=attachment, limit_minor=limit,
+        claim_count_column=column, evidence_blob=EVIDENCE,
+    )
+
+
+def _spec(response: ResponseKind, treatment: LossTreatment, **over: object) -> GlmSpec:
+    base: dict[str, object] = {
+        "model_family_slug": "excess-test",
+        "dataset_version_id": uuid4(),
+        "response_column": "amount",
+        "response": response,
+        "offset": OffsetSpec(kind="none"),
+        "family": "tweedie" if response is ResponseKind.BURNING_COST else "gamma",
+        "link": "log",
+        "loss_treatment": treatment,
+    }
+    base.update(over)
+    return GlmSpec(**base)  # type: ignore[arg-type]
+
+
+def _severity_spec(treatment: LossTreatment) -> GlmSpec:
+    return _spec(
+        ResponseKind.CLAIM_SEVERITY, treatment, weight=WeightSpec(kind="column", column="n")
+    )
+
+
+def _burning_spec(treatment: LossTreatment) -> GlmSpec:
+    return _spec(
+        ResponseKind.BURNING_COST, treatment, weight=WeightSpec(kind="column", column="exposure")
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("limit", [LIMIT, None], ids=["limit", "no-limit"])
+def test_the_excess_table_holds_to_the_unit_on_a_severity_response(limit: int | None) -> None:
+    """Red by the absence of the behaviour: before this commit the function raises
+    `LOSS_TREATMENT_UNIMPLEMENTED` for `excess`, whatever the response."""
+    xs = np.array(list(TABLE), dtype=np.float64)
+    got = apply_loss_treatment(
+        xs, _excess(limit=limit), GlmFitError, response_kind=ResponseKind.CLAIM_SEVERITY
+    )
+    want = [row[0] if limit is not None else row[1] for row in TABLE.values()]
+    assert got.tolist() == [float(w) for w in want]
+
+
+@pytest.mark.req("FR-127")
+def test_the_four_row_example_cuts_the_average_claim_not_the_amount_over_exposure() -> None:
+    """Attachment 500, no limit. A (exposure 1/2, one claim 300), B (1, one claim 900), C (1,
+    none), D (1, two claims of 400, amount 800). Row D's amount over exposure is 800, above
+    the attachment, and its average claim 400 is below it: the cut is on the average claim."""
+    treatment = _excess(500, None, "n")
+    amount = np.array([300.0, 900.0, 0.0, 800.0])
+    exposure = np.array([0.5, 1.0, 1.0, 1.0])
+    count = np.array([1.0, 1.0, 0.0, 2.0])
+    response = amount / exposure
+    excess = apply_loss_treatment(
+        response, treatment, GlmFitError, response_kind=ResponseKind.BURNING_COST,
+        claim_count=count, exposure=exposure,
+    )
+    assert (excess * exposure).tolist() == [0.0, 400.0, 0.0, 0.0]
+    assert float((excess * exposure).sum()) == 400.0
+    base = count * np.minimum(amount / np.where(count > 0, count, 1.0), 500.0)
+    assert base.tolist() == [300.0, 500.0, 0.0, 800.0]
+    assert float(base.sum()) == 1600.0
+    assert float(base.sum() + (excess * exposure).sum()) == 2000.0 == float(amount.sum())
+
+
+@pytest.mark.req("FR-127")
+def test_a_limit_leaves_a_stated_shortfall_on_a_row_whose_average_claim_runs_past_it() -> None:
+    """One row of claims 100 and 1500, attachment 500, limit 200: s = 800, base 1000, excess
+    `2 * min(300, 200)` = 400, total 1400 against an amount of 1600, short by
+    `2 * max(800 - 500 - 200, 0)` = 200."""
+    treatment = _excess(500, 200, "n")
+    out = apply_loss_treatment(
+        np.array([1600.0]), treatment, GlmFitError, response_kind=ResponseKind.BURNING_COST,
+        claim_count=np.array([2.0]), exposure=np.array([1.0]),
+    )
+    assert out.tolist() == [400.0]
+    base = 2.0 * min(1600.0 / 2.0, 500.0)
+    assert base == 1000.0
+    assert 1600.0 - (base + out[0]) == 200.0
+
+
+@pytest.mark.req("FR-127")
+def test_a_row_with_no_claims_contributes_nothing_and_is_not_refused() -> None:
+    out = apply_loss_treatment(
+        np.array([0.0, 0.0]), _excess(500, None, "n"), GlmFitError,
+        response_kind=ResponseKind.BURNING_COST,
+        claim_count=np.array([0.0, 0.0]), exposure=np.array([1.0, 0.25]),
+    )
+    assert out.tolist() == [0.0, 0.0]
+
+
+@pytest.mark.req("FR-127")
+def test_an_average_claim_on_the_attachment_is_outside_the_layer_at_a_non_dyadic_exposure() -> None:
+    """The boundary of O11, which stops the slice if it fails: amount = attachment, one claim,
+    exposure 1/3. The response is `amount / exposure` in float64 and the average claim is
+    rebuilt as `response * exposure / count`; it must land on the attachment, not one ulp
+    above it (which would turn a 0 into a tiny positive excess)."""
+    exposure = np.array([1 / 3])
+    response = np.array([float(ATTACHMENT)]) / exposure
+    out = apply_loss_treatment(
+        response, _excess(ATTACHMENT, None, "n"), GlmFitError,
+        response_kind=ResponseKind.BURNING_COST, claim_count=np.array([1.0]), exposure=exposure,
+    )
+    assert out.tolist() == [0.0]
+
+
+@pytest.mark.req("FR-127")
+def test_the_severity_population_leaves_out_the_rows_at_or_below_the_attachment() -> None:
+    """Rows 50 000 to 1 000 000 (no 0, a recorded zero, FR-111's): 2 left out (50 000 and
+    100 000), 6 kept."""
+    amounts = [50_000, 100_000, 100_001, 250_000, 599_999, 600_000, 600_001, 1_000_000]
+    data = pl.DataFrame({"amount": [float(a) for a in amounts], "n": [1.0] * len(amounts)})
+    spec = _severity_spec(_excess())
+    kept = require_usable_weights(data, spec, GlmFitError)
+    assert kept.excluded_at_or_below_attachment == 2
+    assert kept.data["amount"].to_list() == [float(a) for a in amounts[2:]]
+    assert kept.excluded == 0
+    assert kept.excluded_unknown == 0
+    assert kept.multi_claim_rows == 0
+    assert drop_zero_weight_rows(data, spec).excluded_at_or_below_attachment == 2
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    got = treated_response(kept.data, spec, GlmFitError)
+    assert got.tolist() == [1.0, 150_000.0, 499_999.0, 500_000.0, 500_000.0, 500_000.0]
+
+
+@pytest.mark.req("FR-111")
+@pytest.mark.req("FR-127")
+def test_a_recorded_zero_amount_is_not_silently_excluded_by_the_attachment() -> None:
+    """FR-111's refusal of a known non-positive amount comes first: only positive known amounts
+    reach the exclusion, so a zero (or a negative) stays in the frame for the family's own
+    refusal, never counted as 'at or below the attachment'."""
+    data = pl.DataFrame({"amount": [0.0, -5.0, 50_000.0, 200_000.0], "n": [1.0] * 4})
+    kept = require_usable_weights(data, _severity_spec(_excess()), GlmFitError)
+    assert kept.data["amount"].to_list() == [0.0, -5.0, 200_000.0]
+    assert kept.excluded_at_or_below_attachment == 1
+
+
+@pytest.mark.req("FR-127")
+def test_the_rows_with_more_than_one_claim_are_counted() -> None:
+    severity = pl.DataFrame({"amount": [150_000.0, 200_000.0, 300_000.0], "n": [1.0, 2.0, 3.0]})
+    assert require_usable_weights(
+        severity, _severity_spec(_excess()), GlmFitError
+    ).multi_claim_rows == 2
+    burning = pl.DataFrame({
+        "amount": [300.0, 900.0, 0.0, 800.0], "exposure": [0.5, 1.0, 1.0, 1.0],
+        "n": [1.0, 1.0, 0.0, 2.0],
+    })
+    kept = require_usable_weights(burning, _burning_spec(_excess(500, None, "n")), GlmFitError)
+    assert kept.multi_claim_rows == 1
+    assert kept.excluded_at_or_below_attachment is None
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    "response",
+    [ResponseKind.CLAIM_COUNT, ResponseKind.CONVERSION, ResponseKind.RETENTION],
+)
+def test_excess_on_a_response_it_has_no_meaning_on_is_refused_by_name(
+    response: ResponseKind,
+) -> None:
+    with pytest.raises(GlmFitError) as refused:
+        apply_loss_treatment(
+            np.array([1.0]), _excess(), GlmFitError, response_kind=response
+        )
+    assert refused.value.code == "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"
+    assert "excess" in str(refused.value)
+
+
+@pytest.mark.req("FR-127")
+def test_a_burning_cost_excess_without_its_claim_count_is_refused_by_name() -> None:
+    with pytest.raises(GlmFitError) as refused:
+        apply_loss_treatment(
+            np.array([1.0]), _excess(), GlmFitError, response_kind=ResponseKind.BURNING_COST,
+            exposure=np.array([1.0]),
+        )
+    assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"
+
+
+@pytest.mark.req("FR-127")
+def test_a_frame_without_the_declared_claim_count_column_is_refused_by_name() -> None:
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    data = pl.DataFrame({"amount": [1.0], "exposure": [1.0]})
+    with pytest.raises(GlmFitError) as refused:
+        treated_response(data, _burning_spec(_excess(500, None, "n")), GlmFitError)
+    assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"
+
+
+@pytest.mark.req("FR-127")
+def test_spliced_stays_refused_by_name_in_this_slice() -> None:
+    spliced = LossTreatment(
+        kind="spliced", attachment_minor=3, excess_model="model:upper@1",
+        exceed_model="model:exceed@1", evidence_blob=EVIDENCE,
+    )
+    with pytest.raises(GlmFitError) as refused:
+        apply_loss_treatment(np.array([1.0]), spliced, GlmFitError)
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+
+
+@pytest.mark.req("FR-127")
+def test_the_diagnostics_of_an_excess_fit_read_the_layer_response_and_name_the_treatment() -> None:
+    """FR-127 item 7: the A/E, lift and the rest measure the response the fit estimated, over
+    the rows it left out and counted. A Gamma log-link fit with a single level matches its
+    weighted mean, so the train A/E is exactly 1 only if the diagnostics read the layer."""
+    from model_schema import Factor, FactorType
+    from pricing_core.modelling import compute_diagnostics, fit_glm
+
+    rng = np.random.default_rng(20261204)
+    n = 3_000
+    frame = pl.DataFrame({
+        "area": ["a", "b"] * (n // 2),
+        "amount": rng.gamma(shape=2.0, scale=150_000.0, size=n),
+        "n": np.where(np.arange(n) % 9 == 0, 2.0, 1.0),
+    })
+    train, holdout = frame[: n // 2], frame[n // 2 :]
+    treatment = _excess()
+    spec = _spec(
+        ResponseKind.CLAIM_SEVERITY, treatment, weight=WeightSpec(kind="column", column="n")
+    )
+    factor = Factor(
+        id=uuid4(), slug="area", dataset_id=uuid4(), version=1, source_columns=("area",),
+        type=FactorType.IDENTITY,
+    )
+    fit = fit_glm(train, spec, [factor])
+    result = compute_diagnostics(fit.result, spec, [factor], train=train, holdout=holdout)
+    part = result.universal.train
+    left_out = int((train["amount"] <= ATTACHMENT).sum())
+    assert left_out > 0
+    assert part.rows_excluded_at_or_below_attachment == left_out
+    assert part.rows == train.height - left_out
+    assert part.rows_with_multiple_claims == fit.result.rows_with_multiple_claims
+    assert part.rows_with_multiple_claims is not None
+    assert part.rows_with_multiple_claims > 0
+    assert part.loss_treatment == treatment
+    assert result.universal.holdout.loss_treatment == treatment
+    assert part.ae_overall == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.req("FR-127")
+def test_a_diagnostics_read_of_a_frame_without_the_claim_count_column_is_a_prediction_refusal() -> (
+    None
+):
+    """The backtest and the fit's diagnostics catch `PredictionError` and keep its code, so the
+    refusal of a frame that lacks the column reaches the Job coded rather than as Polars' own
+    `ColumnNotFoundError` (which the worker stores as `JOB_HANDLER_FAILED`)."""
+    from pricing_core.modelling.diagnostics import _response
+    from pricing_core.modelling.predict import PredictionError
+
+    spec = _burning_spec(_excess(500, None, "n"))
+    with pytest.raises(PredictionError) as refused:
+        _response(pl.DataFrame({"amount": [1.0], "exposure": [1.0]}), spec)
+    assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"

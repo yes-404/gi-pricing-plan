@@ -1842,6 +1842,12 @@ class GlmFitResult(BaseModel):
     fit_seconds: float = Field(ge=0.0)
     coefficients: tuple[Coefficient, ...] = ()
     banding_warnings: tuple[BandingWarning, ...] = ()
+    #: FR-127 items 3 and 4 (Work #1507, slice 3): under an `excess` treatment, the rows left
+    #: out of the fit because their average claim is at or below the attachment (a severity
+    #: fit), and the fitted rows whose claim count exceeds 1, whose layer is the layer of their
+    #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
     relativities: dict[str, tuple[RelativityLevel, ...]] = Field(default_factory=dict)
     #: The scale parameter φ. Estimated for Gamma, Gaussian, inverse-Gaussian and
     #: Tweedie; fixed at 1 for Poisson and binomial, where it is not a free parameter.
@@ -1975,6 +1981,12 @@ class GbmFitResult(BaseModel):
     #: FR-100. One record per breached floor per band under `warn`; empty on every fit with
     #: no violation and on every artifact written before 2026-10-17.
     banding_warnings: tuple[BandingWarning, ...] = ()
+    #: FR-127 items 3 and 4 (Work #1507, slice 3): under an `excess` treatment, the rows left
+    #: out of the fit because their average claim is at or below the attachment (a severity
+    #: fit), and the fitted rows whose claim count exceeds 1, whose layer is the layer of their
+    #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _the_constraint_vector_is_aligned_with_the_feature_order(self) -> GbmFitResult:
@@ -2100,6 +2112,12 @@ class EbmFitResult(BaseModel):
     library_versions: dict[str, str] = Field(default_factory=dict)
     #: FR-100; see `GbmFitResult.banding_warnings`.
     banding_warnings: tuple[BandingWarning, ...] = ()
+    #: FR-127 items 3 and 4 (Work #1507, slice 3): under an `excess` treatment, the rows left
+    #: out of the fit because their average claim is at or below the attachment (a severity
+    #: fit), and the fitted rows whose claim count exceeds 1, whose layer is the layer of their
+    #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _bins_align_with_the_feature_order(self) -> EbmFitResult:

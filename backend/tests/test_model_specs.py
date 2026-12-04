@@ -428,3 +428,76 @@ async def test_a_model_offset_whose_source_has_a_model_offset_is_refused_by_vali
     )
     assert problem.subject == chained_ref
     assert "MODEL_OFFSET_REF_INVALID" in problem.message
+
+
+def _excess_spec(response, **treatment):
+    from uuid import uuid4
+
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec
+
+    return GlmSpec(
+        model_family_slug="excess-validation",
+        dataset_version_id=uuid4(),
+        response_column="amount",
+        response=response,
+        offset=OffsetSpec(kind="none"),
+        family="gamma",
+        link="log",
+        loss_treatment=LossTreatment(
+            kind="excess", attachment_minor=1000,
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+            **treatment,
+        ),
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("response", "treatment", "columns", "code"),
+    [
+        ("claim_count", {}, set(), "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"),
+        ("conversion", {}, set(), "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"),
+        ("retention", {}, set(), "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"),
+        ("burning_cost", {}, set(), "LOSS_TREATMENT_CLAIM_COUNT_MISSING"),
+        (
+            "burning_cost", {"claim_count_column": "n"}, {"amount", "exposure"},
+            "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        ),
+    ],
+)
+def test_validation_reports_an_excess_refusal_with_its_code_and_no_value(
+    response, treatment, columns, code
+) -> None:
+    """FR-127 item 10: the refusals the fit raises are reported before a Job exists, each with its
+    code in the message (a problem has no field for one), naming the field and never a value."""
+    from model_schema import ResponseKind
+
+    problems = spec_service._loss_treatment_problems(
+        _excess_spec(ResponseKind(response), **treatment), columns
+    )
+    assert [p.message.split(":")[0] for p in problems] == [code]
+    assert "1000" not in problems[0].message
+
+
+@pytest.mark.req("FR-127")
+def test_validation_accepts_an_excess_spec_whose_column_and_response_are_sound() -> None:
+    from model_schema import ResponseKind
+
+    sound = _excess_spec(ResponseKind.BURNING_COST, claim_count_column="n")
+    assert spec_service._loss_treatment_problems(sound, {"amount", "n"}) == []
+    assert spec_service._loss_treatment_problems(
+        _excess_spec(ResponseKind.CLAIM_SEVERITY), {"amount"}
+    ) == []
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    "code", ["LOSS_TREATMENT_RESPONSE_UNSUPPORTED", "LOSS_TREATMENT_CLAIM_COUNT_MISSING"]
+)
+def test_the_codes_the_excess_fit_raises_are_registered_and_make_a_platform_error(code) -> None:
+    """A code a fit raises reaches the Job through `PlatformError(code, ...)`, which refuses an
+    unregistered one: without this the Job stores the generic `JOB_HANDLER_FAILED`."""
+    from app.errors import MODELLING_ERROR_CODES
+
+    assert code in MODELLING_ERROR_CODES
+    assert PlatformError(code, "title", 409, "detail").code == code

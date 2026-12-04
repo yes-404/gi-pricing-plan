@@ -71,6 +71,16 @@
       "title": "AeCell",
       "type": "object"
     },
+    "ArtifactRef": {
+      "description": "Canonical artifact reference {type}:{slug}@{version} (ID-3).",
+      "examples": [
+        "model:motor-ad-frequency@7",
+        "rating_version:motor-gb@27"
+      ],
+      "pattern": "^((banding|custom_metric|custom_objective|dataset|dataset_version|deployment|dossier|gipp_check|grouping|model|monitor|optimisation_run|peril_structure|rate_table|rating_algorithm|rating_version|reference_table|regression_suite|sub_graph|validation_rule|validation_rule_set):[a-z0-9][a-z0-9-]{1,62}|factor:[a-z0-9][a-z0-9_-]{1,62})@[1-9][0-9]*$",
+      "title": "ArtifactRef",
+      "type": "string"
+    },
     "BacktestSummary": {
       "additionalProperties": false,
       "description": "What a backtest found, before the platform gives it an identity.\n\nThe `DiagnosticsResult` and `ComparisonSummary` split, for the same reason:\n`pricing-core` computes, and does not allocate ids, know about rows in a database, or\nread a clock (ADR-703).\n\nThe weighting scheme is inside `partition` and is not restated: it is a function of the\nmodel's spec (FR-184), and a backtest scores its own model's spec, so it cannot\ndiffer from the fit-time scheme the reader will compare against.",
@@ -124,6 +134,45 @@
         "partition"
       ],
       "title": "BacktestSummary",
+      "type": "object"
+    },
+    "BlobRef": {
+      "description": "A content-addressed object reference (ID-4).",
+      "properties": {
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
+        },
+        "media_type": {
+          "title": "Media Type",
+          "type": "string"
+        },
+        "part_count": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Part Count"
+        },
+        "sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sha256",
+        "bytes",
+        "media_type"
+      ],
+      "title": "BlobRef",
       "type": "object"
     },
     "CalibrationBin": {
@@ -204,6 +253,127 @@
       "title": "LiftBin",
       "type": "object"
     },
+    "LossTreatment": {
+      "additionalProperties": false,
+      "description": "How large losses are treated **as the model is fitted** (FR-127).\n\nA modelling decision, not a property of the data: `01` VR-ACT-10 flags large losses and\nnever removes them, so one validated Dataset Version serves many capping assumptions\nwithout re-ingestion. That is only true while the assumption lives here, inside the\nspec — and therefore inside `spec_hash`, so two models differing only in their cap are\ntwo models rather than a collision (FR-204).\n\n`cap_minor` is **integer minor units** (`CLAUDE.md` §7). A cap is a money threshold\ncompared against a money column, and a float one compares unequal to itself at the\nboundary — which decides whether the largest claim in the book was capped.",
+      "properties": {
+        "attachment_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Minor"
+        },
+        "cap_minor": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cap Minor"
+        },
+        "claim_count_column": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Count Column"
+        },
+        "evidence_blob": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "exceed_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excess_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "default": "none",
+          "enum": [
+            "none",
+            "capped",
+            "spliced",
+            "excess"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "limit_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Minor"
+        },
+        "restoration_loading": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Restoration Loading"
+        }
+      },
+      "title": "LossTreatment",
+      "type": "object"
+    },
     "PartitionDiagnostics": {
       "additionalProperties": false,
       "description": "Every universal metric, for one partition (FR-171).\n\nAt fit time one of these describes train and another describes holdout, and neither is\nmeaningful without the other — which is why a *fit* only ever holds them together\n(`UniversalDiagnostics`).\n\nA backtest holds exactly one (`backtests.BacktestSummary`, FR-187), and that is not\nthe same defect: its population was never split, so there is no counterpart to withhold,\nand what it is read against is the model's own fit-time holdout on a different artifact.",
@@ -259,6 +429,17 @@
           "title": "Lift",
           "type": "array"
         },
+        "loss_treatment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LossTreatment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "residual_summary": {
           "anyOf": [
             {
@@ -274,6 +455,19 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
         },
         "rows_excluded_unknown_response": {
           "anyOf": [
@@ -313,6 +507,19 @@
           ],
           "default": null,
           "title": "Rows Excluded Zero Weight"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         },
         "weighting": {
           "$ref": "#/$defs/Weighting"

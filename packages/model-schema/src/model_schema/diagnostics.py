@@ -28,6 +28,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from model_schema.input_free import InputFreeError
+from model_schema.modelling import LossTreatment
 from model_schema.money import DecimalStr
 
 __all__ = [
@@ -265,6 +266,15 @@ class PartitionDiagnostics(BaseModel):
     #: the artifact predates the rule or the fit is not a severity fit; `0` means the rule ran
     #: and removed nothing. A known amount that is not positive is refused, never counted here.
     rows_excluded_unknown_response: int | None = Field(default=None, ge=0)
+    #: FR-127 items 3, 4 and 7 (Work #1507, slice 3). Under an `excess` treatment: the rows left
+    #: out because their average claim is at or below the attachment (a severity fit), the
+    #: measured rows whose claim count exceeds 1 (their layer is the layer of their average
+    #: claim), and the treatment with its parameters, so that an approver sees which response
+    #: these metrics read. `None` on every other fit and on every artifact written before
+    #: 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    loss_treatment: LossTreatment | None = None
     #: FR-2143. How many rows were left out of this partition because a Factor that does not
     #: declare `map_to_base` carries a level (or cell) the fit has no relativity for, and the
     #: exposure of those rows (`exposure_excluded_unseen_level`). Such a row is refused at quote
