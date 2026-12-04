@@ -1152,10 +1152,12 @@ stopped (`worker-compute`, `worker-scoring`, `worker-io`, `worker-default`): the
 each runs the queue it names, which together are the queues of the job-to-queue map in
 `backend/src/app/platform/jobs.py` (a rate-table cell-diff job runs on `compute`, a score batch on `scoring`, a blob
 promotion and the collector on `io`, a rating compile on `default`). A service added to the file is added here. **The scheduler (`scheduler`, `celery … beat`) is stopped too.**
-Its one schedule entry, `relay-outbox` (`backend/src/app/worker/entrypoint.py:60-66`), publishes every committed Job to
-the broker every second, whatever its kind, so a rate-table cell-diff job submitted during the release would be enqueued by
-it: it is stopped with the workers and started with them. A Job submitted while it is stopped stays `queued` in the outbox
-and runs after step (E).
+Its one schedule entry, `relay-outbox` (`backend/src/app/worker/entrypoint.py:60-66`), only SENDS the relay task every
+second; a worker runs that task, on the `default` queue (`backend/src/app/worker/tasks.py:332-343`), and the task publishes
+the committed Jobs. With the workers stopped nothing is relayed or run, and the scheduler is stopped all the same: it is the
+only sender of the relay task, so no celery process of the app is left running (the `pgrep` line below can then print
+nothing), and nothing is sent to a worker that is being replaced. A Job submitted while it is stopped stays `queued` in the
+outbox and is relayed after step (E).
 
 ```bash
 docker compose -f deploy/docker-compose.yml stop scheduler worker-compute worker-scoring worker-io worker-default
@@ -1182,10 +1184,17 @@ The next run finds the row at count 0 and collects it if no place names it by th
 whatever the count holds. The command lowers one count and touches no other column. It is an operator's act outside
 the audit trail: it writes no audit event. An audited release is a later Work.
 
-Step (E): start the workers and the scheduler again, `docker compose -f deploy/docker-compose.yml start scheduler
-worker-compute worker-scoring worker-io worker-default`, and read `ps --status running` for the five services. After the migration that installs the
-collector's function (the same step (A) applied before it), start ONLY workers of the new release: an old-release worker
-started again writes places without the rules this release adds.
+Step (E): start the five services again, and read `ps --status running` for them. Two cases, and the step says which
+applies:
+
+- **A release only** (no new image, no migration since step (A)): the stopped containers are the ones to start,
+  `docker compose -f deploy/docker-compose.yml start scheduler worker-compute worker-scoring worker-io worker-default`.
+- **After the migration that installs the collector's function** (the same step (A) was taken before it): `start` would
+  restart the OLD containers, whose workers write places without the rules this release adds. Start the new release's
+  services instead, with `GIP_BUILD` set to the new build (`image: gi-pricing-app:${GIP_BUILD:-unset}`), so compose
+  recreates them from the new image: `docker compose -f deploy/docker-compose.yml up -d --no-deps scheduler
+  worker-compute worker-scoring worker-io worker-default`. Then `ps --status running` must list the five, and none is a
+  container of the old image.
 
 Not verified by a run: the six checks and the worker steps were not run against a database; the release command's text
 is the one a throwaway database copy was given in an earlier window.

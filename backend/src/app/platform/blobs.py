@@ -1166,9 +1166,9 @@ class BlobKind:
     Job's transition) and a score batch output (named by an edge in the handler's last unit of
     work). No same-transaction rule covers those four; for a new blob the age floor does: a blob
     younger than the one-day cutoff is outside the collector's first statement until its naming
-    row commits, and a blob whose bytes were already stored keeps its earlier creation time and is
-    held while no place names it. A kind with no `named_by` holds no reference when its writer
-    finishes: the writer releases the one `put` took.
+    row commits, unless the Job outlives the cutoff; a blob whose bytes were already stored keeps
+    its earlier creation time and is held while no place names it. A kind with no `named_by` holds
+    no reference when its writer finishes: the writer releases the one `put` took.
     """
 
     kind: str

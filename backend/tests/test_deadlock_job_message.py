@@ -22,10 +22,10 @@ domain row and are left out.
 - `blob.promote` (`data_handlers.py:160`): the unit is in another module, `blobs.py:449`
   (`promote_upload`; its reads are `database.session()` at `blobs.py:421`, `:438`). One writing
   unit. The risk does not exist.
-- `rate_table.diff` (handler `rate_table_handlers.py:33`): `rate_tables.py:509` (`diff`, a unit that
+- `rate_table.diff` (handler `rate_table_handlers.py:25`): `rate_tables.py:509` (`diff`, a unit that
   only reads) and the unit at `rate_table_handlers.py:57` (the document's `put`). One writing
   unit. No risk.
-- `rate_table.diff_cells` (`rate_table_handlers.py:67`): `rate_tables.py:825`
+- `rate_table.diff_cells` (`rate_table_handlers.py:66`): `rate_tables.py:825`
   (`build_cells_artifact`: chunks, manifest and edges in one unit). One writing unit. No risk.
 - `dislocation.run` (`dislocation_handlers.py:346`, the persist): one writing unit; a bundle
   refusal commits an Audit Event in its own unit first (`bundle_hydration.py:107`) and then the
