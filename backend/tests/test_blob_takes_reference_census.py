@@ -37,6 +37,13 @@ and `_disagreements`: if no other writer of its place reaches and the place is d
 place derives False and the test FAILS against the declared flag; if another writer of the place
 reaches, the place derives True and the omitted writer is invisible (nothing fails); if the place
 is declared False, it passes. So an unlisted cross-module writer is caught only in the first case.
+The same holds when ANOTHER LISTED writer is on the place: if no writer of the place reaches and a
+listed one is undecidable, the place is not derived at all (`None`), so the omitted writer is
+invisible and only the pinned flag (`UNDERIVABLE_PLACES`, `PINNED_FLAGS`) holds the place.
+`UNDECIDABLE` can declare only the three `takes` values it lists (`callers`,
+`earlier unit of work`, `written once by its migration`): a cross-module writer labelled with
+any other value (`read by the function`, `names nothing`, `put`, ...) cannot be listed there, and
+the exact-set test compares only writers carrying one of the three.
 
 No database; it reads source.
 """
@@ -48,7 +55,7 @@ import ast
 import pytest
 from backend.tests.test_blob_owner_writers import _calls_including_nested, _takes_a_reference, _walk
 
-from app.platform.blobs import BLOB_OWNERS, OWNER_WRITERS
+from app.platform.blobs import BLOB_OWNERS, OWNER_WRITERS, reference_owners
 
 #: Declared ways a body cannot show.
 _UNREADABLE_WAYS = frozenset({"callers", "earlier unit of work", "written once by its migration"})
@@ -192,6 +199,21 @@ def _real() -> tuple[dict[str, bool], dict[str, list[tuple[bool, bool]]]]:
 def test_every_place_flag_agrees_with_what_its_writers_do() -> None:
     declared, rows = _real()
     assert _disagreements(declared, _derive(rows)) == []
+
+
+@pytest.mark.req("FR-420")
+def test_the_registry_has_one_entry_per_place_and_as_many_as_the_literal() -> None:
+    names = [owner.name for owner in BLOB_OWNERS]
+    assert len(names) == len(set(names)), "a place is listed twice in BLOB_OWNERS"
+    assert len(BLOB_OWNERS) == len(PINNED_FLAGS), "BLOB_OWNERS and PINNED_FLAGS differ in length"
+
+
+@pytest.mark.req("FR-420")
+def test_the_release_guards_real_list_is_the_true_entries_of_the_literal() -> None:
+    guarded = sorted(owner.name for owner in reference_owners())
+    assert guarded == sorted(place for place, flag in PINNED_FLAGS.items() if flag), (
+        "the places the release guard reads differ from the True entries of PINNED_FLAGS"
+    )
 
 
 @pytest.mark.req("FR-420")
