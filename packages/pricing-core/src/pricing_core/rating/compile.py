@@ -663,7 +663,7 @@ class Bundle(BaseModel):
     purpose_graphs: dict[str, JdmGraph] = Field(default_factory=dict)
     #: Each chained Grouping a GLM pin carries, with its ancestors as the compile resolved them
     #: (`03` FR-239). Scoring reads whether a value is at an ancestor's level from this record
-    #: and nothing else. Not hashed: `bundle_hash` covers the graph and the pins.
+    #: and nothing else. Hashed when not empty (FR-239).
     grouping_ancestry: tuple[GroupingAncestry, ...] = ()
     content_hash: str
     compiled_at: datetime
@@ -704,7 +704,10 @@ def _canonical_default(value: object) -> str:
 
 
 def bundle_hash(
-    graph: JdmGraph, pins: Pins, purpose_graphs: Mapping[str, JdmGraph] | None = None
+    graph: JdmGraph,
+    pins: Pins,
+    purpose_graphs: Mapping[str, JdmGraph] | None = None,
+    grouping_ancestry: Sequence[GroupingAncestry] = (),
 ) -> str:
     """A reproducible content hash from the graph and the pins (FR-239).
 
@@ -713,6 +716,9 @@ def bundle_hash(
     DP1 and FR-239, the hash is reproducible from the pins and the graph (03 §5.2,
     corrected 2026-08-27, F-W9-3-2). The purpose graphs (FR-218; `RL-1628` DP-S3-2 (a)) are
     covered only when there are any, so a version with no purpose mount hashes as it always did.
+    The ancestry record (`grouping_ancestry`, FR-239 as amended 2026-11-24) is covered the same
+    way: a Bundle with no record hashes as it always did, and one that carries a record has a
+    hash that covers it.
 
     A `Decimal` in the graph hashes as its string (`_canonical_default`). No stored hash
     changes: a `Decimal` there made `json.dumps` raise before, so no bundle containing one was
@@ -726,6 +732,8 @@ def bundle_hash(
     hashed: dict[str, Any] = {"graph": graph.model_dump(), "pins": pins_dump}
     if purpose_graphs:
         hashed["purpose_graphs"] = {p: g.model_dump() for p, g in purpose_graphs.items()}
+    if grouping_ancestry:
+        hashed["grouping_ancestry"] = [a.model_dump() for a in grouping_ancestry]
     canonical = json.dumps(
         hashed,
         sort_keys=True,
@@ -1436,17 +1444,18 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
 
     graph = to_jdm(inlined)
     purpose_graphs = {p: to_jdm(a) for p, a in purpose_inlined.items()}
+    records = tuple(
+        GroupingAncestry(grouping=grouping, ancestors=ancestors)
+        for grouping, ancestors in sorted(ancestry.items())
+    )
     return Bundle(
         algorithm_ref=str(version.algorithm_ref),
         graph=graph,
         resolved_payloads=payloads,
         pins=pins,
         purpose_graphs=purpose_graphs,
-        grouping_ancestry=tuple(
-            GroupingAncestry(grouping=grouping, ancestors=ancestors)
-            for grouping, ancestors in sorted(ancestry.items())
-        ),
-        content_hash=bundle_hash(graph, pins, purpose_graphs),
+        grouping_ancestry=records,
+        content_hash=bundle_hash(graph, pins, purpose_graphs, records),
         compiled_at=datetime.now(UTC),
     )
 

@@ -1032,7 +1032,7 @@ async def test_a_bundle_that_records_the_parent_refuses_a_value_at_its_level() -
 
 
 @pytest.mark.req("FR-239")
-async def test_the_record_is_outside_the_hash_and_absent_from_the_bytes_when_empty() -> None:
+async def test_the_record_is_in_the_hash_and_absent_from_the_bytes_when_empty() -> None:
     plain = await compiled_bundle(glm_world())
     assert plain.grouping_ancestry == ()
     assert "grouping_ancestry" not in plain.model_dump(mode="json")
@@ -1041,7 +1041,7 @@ async def test_the_record_is_outside_the_hash_and_absent_from_the_bytes_when_emp
     assert dumped["grouping_ancestry"][0]["ancestors"] == ["grouping:fine@1"]
     assert Bundle.model_validate_json(chained.model_dump_json()) == chained
     without = await _two_model_bundle(a_sees_parent=False)
-    assert chained.content_hash == without.content_hash
+    assert chained.content_hash != without.content_hash
 
 
 def _with_record(bundle: Bundle, *records: GroupingAncestry) -> Bundle:

@@ -204,7 +204,9 @@ async def verify_bundle(
     def bare(value: str | None) -> str | None:
         return None if value is None else value.removeprefix("sha256:")
 
-    recomputed = bundle_hash(bundle.graph, bundle.pins, bundle.purpose_graphs)
+    recomputed = bundle_hash(
+        bundle.graph, bundle.pins, bundle.purpose_graphs, bundle.grouping_ancestry
+    )
     pairs = {
         "recorded": recorded,
         "bundle": bundle.content_hash,
