@@ -36,6 +36,7 @@ from app.db.models import (
     ValidationRuleSetRow,
 )
 from app.db.session import Database
+from app.errors import PlatformError
 from app.platform import datasets as dataset_service
 from app.platform import jobs as job_service
 from app.platform import profiles
@@ -253,8 +254,17 @@ async def test_the_worker_treats_a_reference_without_a_profile_as_no_reference_p
             actor=principal,
             dataset_id=world.dataset_id["x"],
         )
+    # The call's outcome is taken in its own statement, so a fallback that raises fails the
+    # assertion below, at this test's own line, and not inside the call.
+    error: PlatformError | None = None
+    profile: Any = None
     with caplog.at_level(logging.WARNING, logger="app.worker.data"):
-        assert await _worker_reference(database, workspace_id, unprofiled.id) is None
+        try:
+            profile = await _worker_reference(database, workspace_id, unprofiled.id)
+        except PlatformError as exc:
+            error = exc
+    assert error is None
+    assert profile is None
     assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
 
 
