@@ -230,6 +230,53 @@ async def test_a_reference_the_caller_can_read_but_not_write_is_accepted(
 
 
 @pytest.mark.req("FR-57")
+@pytest.mark.asyncio
+async def test_a_reference_whose_dataset_the_caller_holds_other_read_permissions_on_is_refused(
+    client: TestClient, membership: Any, workspace_id: UUID, world: World
+) -> None:
+    # Every built-in role holds `dataset:read`, so a custom role is the only way to hold the
+    # other read permissions without it. The caller writes Dataset X and holds `model:read`,
+    # `rating:read`, `audit:read`, `job:read` and `settings:read` on Dataset Y, but not
+    # `dataset:read`: naming Y's version is refused, so a check that asked for any one of
+    # those permissions instead would accept it.
+    member = new_uuid7()
+    await membership(principal_id=member)
+
+    async def seed(session: AsyncSession) -> None:
+        actuary = (
+            await session.execute(
+                select(RoleRow).where(
+                    RoleRow.workspace_id == workspace_id, RoleRow.slug == "pricing_actuary"
+                )
+            )
+        ).scalar_one()
+        other_reads = RoleRow(
+            workspace_id=workspace_id,
+            slug="other-reads",
+            permissions=["model:read", "rating:read", "audit:read", "job:read", "settings:read"],
+        )
+        session.add(other_reads)
+        await session.flush()
+        for role_id, dataset in ((actuary.id, "x"), (other_reads.id, "y")):
+            session.add(
+                RoleAssignmentRow(
+                    workspace_id=workspace_id,
+                    principal_kind="user",
+                    principal_id=member,
+                    role_id=role_id,
+                    scope_type=ScopeType.DATASET.value,
+                    scope_id=world.dataset_id[dataset],
+                )
+            )
+
+    await seed_as_owner(seed)
+    world.headers["other-reads"] = _headers(member, workspace_id)
+    response = _put(client, world, "x", "other-reads", world.version["y"])
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "NOT_FOUND"
+
+
+@pytest.mark.req("FR-57")
 def test_a_readable_reference_is_accepted(client: TestClient, world: World) -> None:
     own = _put(client, world, "x", "scoped", world.version["x"])
     assert own.status_code == 200, own.text
