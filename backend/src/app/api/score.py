@@ -374,7 +374,11 @@ async def _shadow_score(
     precedent, sanitised because the failing call carries the quote context, NFR-499)."""
     try:
         compiled = await _compiled_for(
-            database, blob_store, slot, database=database, workspace_id=workspace_id,
+            database,
+            blob_store,
+            slot,
+            database=database,
+            workspace_id=workspace_id,
             ref=candidate_ref,
         )
         options = (ctx.options or QuoteContextOptions()).model_copy(
@@ -468,7 +472,7 @@ async def _read_row(
     source: Database | AsyncSession, *, workspace_id: UUID, ref: ArtifactRef
 ) -> Any:
     """The version's `bundle` metadata as the row holds it: the one read whose failure degrades
-    (`_compiled_held_for`). Nothing is judged here; `_row_pair` judges it after the guard."""
+    (`_compiled_held_for`). Nothing is judged here; `_row_bundle` judges it after the guard."""
     async with reading(source) as session:
         row = await rating_versions_service.resolve_rating_version_ref(
             session, workspace_id=workspace_id, ref=ref
@@ -476,9 +480,10 @@ async def _read_row(
         return row.bundle
 
 
-def _row_pair(metadata: Any, ref: ArtifactRef) -> tuple[str | None, str]:
-    """`(content_hash, blob_sha256)` of a row's bundle metadata. A version with no compiled bundle
-    is refused, and so is metadata of a shape the row never holds."""
+def _row_bundle(metadata: Any, ref: ArtifactRef) -> dict[str, Any]:
+    """A row's bundle metadata once its shape is judged: `blob_sha256` is a non-empty string and
+    `content_hash` is absent or a string. A version with no compiled bundle is refused, and so is
+    metadata of a shape the row never holds."""
     if not metadata:
         raise PlatformError(
             "BUNDLE_COMPILE_FAILED",
@@ -498,7 +503,7 @@ def _row_pair(metadata: Any, ref: ArtifactRef) -> tuple[str | None, str]:
         )
     if content_hash is not None and not isinstance(content_hash, str):
         raise unreadable_bundle(ref, "its stored metadata names no valid content hash")
-    return content_hash, blob_sha256
+    return metadata
 
 
 async def _fetch_held(
@@ -511,7 +516,7 @@ async def _fetch_held(
     ref: ArtifactRef,
     requester: Principal | None = None,
     deployment_hash: str | None = None,
-    row: tuple[str | None, str] | None = None,
+    row: dict[str, Any] | None = None,
 ) -> tuple[CompiledBundle, str]:
     """Resolve a ref to its hydrated `CompiledBundle` **and the payload digest it is held
     under**: one metadata read, then either a slot hit or the blob store (RL-921,
@@ -545,9 +550,9 @@ async def _fetch_held(
     asks the slot's ref memo afterwards: another request's eviction between the `put` and that
     question would drop the memo and leave the bundle without its digest (#1947, `07` §5.1).
     """
-    content_hash, blob_sha256 = row or _row_pair(
-        await _read_row(source, workspace_id=workspace_id, ref=ref), ref
-    )
+    metadata = row or _row_bundle(await _read_row(source, workspace_id=workspace_id, ref=ref), ref)
+    content_hash: str | None = metadata.get("content_hash")
+    blob_sha256: str = metadata["blob_sha256"]
     if content_hash is not None:
         compiled = slot.get(content_hash, blob_sha256)
         if compiled is not None:
@@ -707,7 +712,7 @@ async def _compiled_held_for(
         ref=ref,
         requester=requester,
         deployment_hash=deployment_hash,
-        row=_row_pair(metadata, ref),
+        row=_row_bundle(metadata, ref),
     )
 
 

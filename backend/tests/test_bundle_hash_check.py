@@ -967,15 +967,17 @@ class _BlobReadReachedError(Exception):
 async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Characterisation of the scoring fetch's slot-hit path (ADR-2157 decision 6: the hold is
-    made at load; a process that holds a bundle keeps it until it loads again).
+    """Characterisation of the scoring fetch's slot-hit path (ADR-2183: a held bundle serves only
+    on a match of the row's pair, and a row naming a pair the process does not hold reads the
+    stored bytes, which refuse when they cannot be read).
 
     What it compares: the content hash recorded on the version's row (read on this call) with the
     hash the slot holds the bundle under. What it does not compare: the Deployment's hash
     (`deployment_hash`), nor the stored bytes, which it does not read. A hit is served as held;
-    a row whose recorded hash the slot does not hold goes on to read the blob, where
-    `load_stored_bundle` compares every hash. The switch's PREPARE has its own explicit check
-    (`hydrate_for_switch`). Database-free: the session and the row are stand-ins.
+    a row whose recorded hash the slot does not hold goes on to read the blob (refused
+    `BLOB_NOT_FOUND` 404 when that read fails), where `load_stored_bundle` compares every hash.
+    The switch's PREPARE has its own explicit check (`hydrate_for_switch`).
+    Database-free: the session and the row are stand-ins.
     """
     held = "sha256:" + "a" * 64
     row = SimpleNamespace(bundle={"content_hash": held, "blob_sha256": "b" * 64})
@@ -985,7 +987,13 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
 
     monkeypatch.setattr(score_api.rating_versions_service, "resolve_rating_version_ref", resolve)
     session = create_autospec(AsyncSession, instance=True)
-    session.get.side_effect = _BlobReadReachedError
+    reached: list[bool] = []
+
+    async def read_blob(*_a: object) -> object:
+        reached.append(True)
+        raise _BlobReadReachedError
+
+    session.get.side_effect = read_blob
     compiled = SimpleNamespace(content_hash=held)
     slot = BundleSlot()
     ref = ArtifactRef(type="rating_version", slug="slot-hit", version=1)
@@ -1007,11 +1015,16 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     session.get.assert_not_called()  # no blob read on a hit
 
     row.bundle["content_hash"] = "sha256:" + "c" * 64  # the row now records a hash it does not hold
-    with pytest.raises(_BlobReadReachedError):
+    with pytest.raises(PlatformError) as refused:
         await fetch(None)
+    assert reached == [True]  # the blob read was reached
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
 
     row.bundle["content_hash"] = held  # the hash is held again, under the digest it was held with
     assert await fetch(None) is compiled
     row.bundle["blob_sha256"] = "e" * 64  # a payload digest the slot does not hold it under
-    with pytest.raises(_BlobReadReachedError):
+    reached.clear()
+    with pytest.raises(PlatformError) as refused:
         await fetch(None)
+    assert reached == [True]
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
