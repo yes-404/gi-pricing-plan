@@ -653,3 +653,59 @@ async def test_a_bundle_carrying_a_whole_offset_chain_loads_and_each_quote_is_re
         await score_one(compiled, context)
     assert str(refused.value).startswith("MODEL_CALL_FAILED")
     assert "MODEL_OFFSET_MISSING" in str(refused.value)
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.asyncio
+async def test_a_refused_pin_re_resolution_records_the_payload_digest_of_the_stored_bundle(
+    events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal event of a pin the resolver refuses names the pair: the hash and the digest."""
+    from types import SimpleNamespace
+
+    from model_schema import ActorKind, Principal
+
+    bundle = _bundle("clean.bundle.json")
+
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle={"blob_sha256": DIGEST, "content_hash": bundle.content_hash})
+
+    async def stored(*_a: object, **_k: object) -> Bundle:
+        return bundle
+
+    async def hydrated(*_a: object, **_k: object) -> None:
+        return None
+
+    async def refused(*_a: object, **_k: object) -> None:
+        raise PlatformError("NOT_FOUND", "Factor not found", 404)
+
+    class _Session:
+        async def get(self, *_a: object) -> object:
+            return object()
+
+    class _Blobs:
+        async def read(self, _ref: object) -> bytes:
+            return b""
+
+    service = bundle_hydration.rating_versions_service
+    monkeypatch.setattr(service, "resolve_rating_version_ref", resolved)
+    monkeypatch.setattr(
+        service, "to_schema", lambda _row: SimpleNamespace(algorithm_ref="a", pins="p")
+    )
+    monkeypatch.setattr(service, "WorkspaceResolver", lambda *_a: None)
+    monkeypatch.setattr(bundle_hydration, "to_ref", lambda row: row)
+    monkeypatch.setattr(bundle_hydration, "load_stored_bundle", stored)
+    monkeypatch.setattr(bundle_hydration, "hydrate", hydrated)
+    monkeypatch.setattr(bundle_hydration, "check_rateable_intent", refused)
+
+    with pytest.raises(PlatformError):
+        await bundle_hydration.revalidate(
+            _Session(),  # type: ignore[arg-type]
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            blob_store=_Blobs(),  # type: ignore[arg-type]
+            slot=BundleSlot(),
+            workspace_id=uuid4(),
+            ref=REF,
+            actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
+        )
+    assert [e["after"].get("payload_sha256") for e in events] == [DIGEST]

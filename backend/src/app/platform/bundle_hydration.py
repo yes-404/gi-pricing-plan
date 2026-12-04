@@ -458,6 +458,7 @@ async def revalidate(
             refusal=f"{exc.code}: {exc.detail or exc.title}",
             acting=actor,
             requester=None,
+            payload_sha256=blob_sha256,
         )
         raise
 
