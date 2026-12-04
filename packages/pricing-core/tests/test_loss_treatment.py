@@ -156,6 +156,45 @@ def test_an_average_claim_on_the_attachment_is_outside_the_layer_at_a_non_dyadic
 
 
 @pytest.mark.req("FR-127")
+def test_the_amount_is_recovered_as_an_integer_before_the_layer_is_cut() -> None:
+    """Exposure 0.3 with attachment 100 000 (#1507, O11): `(100000 / 0.3) * 0.3` is not 100000
+    in float64 but about 1.5e-11 above it, so a comparison at the attachment gave a positive
+    excess for a row exactly on it. The amount is rounded to its integer first."""
+    exposure = np.array([0.3, 0.3])
+    amount = np.array([float(ATTACHMENT), float(ATTACHMENT + 1)])
+    response = amount / exposure
+    assert (response * exposure)[0] != ATTACHMENT  # the premise: the float product is off
+    out = apply_loss_treatment(
+        response, _excess(ATTACHMENT, None, "n"), GlmFitError,
+        response_kind=ResponseKind.BURNING_COST, claim_count=np.ones(2), exposure=exposure,
+    )
+    assert out.tolist() == [0.0, 1 / 0.3]
+
+
+@pytest.mark.req("FR-127")
+def test_a_burning_cost_response_that_is_not_an_integer_amount_over_its_exposure_is_counted() -> (
+    None
+):
+    """Two of four kept rows carry an amount 0.5 minor units off an integer: rounded, and
+    reported by count rather than silently (FR-127 item 3). The weight-0 row is not counted."""
+    frame = pl.DataFrame({
+        "amount": [200_000.0 / 0.5, 200_000.5 / 0.5, 150_000.5, 150_000.0, 999.5],
+        "exposure": [0.5, 0.5, 1.0, 1.0, 0.0],
+        "n": [1.0, 1.0, 1.0, 1.0, 0.0],
+    })
+    kept = require_usable_weights(frame, _burning_spec(_excess(100, None, "n")), GlmFitError)
+    assert kept.non_integer_amount_rows == 2
+    clean = frame.head(1)
+    assert require_usable_weights(
+        clean, _burning_spec(_excess(100, None, "n")), GlmFitError
+    ).non_integer_amount_rows == 0
+    severity = pl.DataFrame({"amount": [150_000.0], "n": [1.0]})
+    assert require_usable_weights(
+        severity, _severity_spec(_excess()), GlmFitError
+    ).non_integer_amount_rows is None
+
+
+@pytest.mark.req("FR-127")
 def test_the_severity_population_leaves_out_the_rows_at_or_below_the_attachment() -> None:
     """Rows 50 000 to 1 000 000 (no 0, a recorded zero, FR-111's): 2 left out (50 000 and
     100 000), 6 kept."""
@@ -278,6 +317,40 @@ def test_the_diagnostics_of_an_excess_fit_read_the_layer_response_and_name_the_t
 
 
 @pytest.mark.req("FR-127")
+def test_the_diagnostics_of_a_spliced_fit_count_the_rows_above_the_splice_point() -> None:
+    """FR-127 item 2: the partition says how many of its rows lie above the splice point, as the
+    fit result does, and names the treatment."""
+    from model_schema import Factor, FactorType
+    from pricing_core.modelling import compute_diagnostics, fit_glm
+
+    rng = np.random.default_rng(20261204)
+    n = 3_000
+    frame = pl.DataFrame({
+        "area": ["a", "b"] * (n // 2),
+        "amount": rng.gamma(shape=2.0, scale=150_000.0, size=n),
+        "n": np.ones(n),
+    })
+    train, holdout = frame[: n // 2], frame[n // 2 :]
+    treatment = _spliced(300_000)
+    spec = _severity_spec(treatment)
+    factor = Factor(
+        id=uuid4(), slug="area", dataset_id=uuid4(), version=1, source_columns=("area",),
+        type=FactorType.IDENTITY,
+    )
+    fit = fit_glm(train, spec, [factor])
+    result = compute_diagnostics(fit.result, spec, [factor], train=train, holdout=holdout)
+    above = int((train["amount"] > 300_000).sum())
+    assert above > 0
+    assert fit.result.rows_excluded_above_splice_point == above
+    assert result.universal.train.rows_excluded_above_splice_point == above
+    assert result.universal.train.rows == train.height - above
+    assert result.universal.holdout.rows_excluded_above_splice_point == int(
+        (holdout["amount"] > 300_000).sum()
+    )
+    assert result.universal.train.loss_treatment == treatment
+
+
+@pytest.mark.req("FR-127")
 def test_a_diagnostics_read_of_a_frame_without_the_claim_count_column_is_a_prediction_refusal() -> (
     None
 ):
@@ -341,7 +414,11 @@ def test_the_lower_part_of_a_splice_is_fitted_on_the_rows_at_or_below_the_splice
     kept = require_usable_weights(data, _severity_spec(_spliced()), GlmFitError)
     assert kept.data["amount"].to_list() == [100.0, 200.0, 300.0, 500.0, 0.0]
     assert kept.excluded_at_or_below_attachment is None
+    assert kept.excluded_above_splice_point == 2
     assert kept.multi_claim_rows == 0
+    assert require_usable_weights(
+        data, _severity_spec(_excess()), GlmFitError
+    ).excluded_above_splice_point is None
 
 
 def _three_parts(

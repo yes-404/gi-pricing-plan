@@ -274,6 +274,13 @@ class PartitionDiagnostics(BaseModel):
     #: 2026-12-04.
     rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
     rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
     loss_treatment: LossTreatment | None = None
     #: FR-2143. How many rows were left out of this partition because a Factor that does not
     #: declare `map_to_base` carries a level (or cell) the fit has no relativity for, and the

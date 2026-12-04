@@ -6032,6 +6032,18 @@
             "title": "Model Type",
             "type": "string"
           },
+          "non_integer_amount_rows": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Non Integer Amount Rows"
+          },
           "objective": {
             "enum": [
               "rmse",
@@ -6045,6 +6057,18 @@
             "minimum": 0.0,
             "title": "Rows",
             "type": "integer"
+          },
+          "rows_excluded_above_splice_point": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows Excluded Above Splice Point"
           },
           "rows_excluded_at_or_below_attachment": {
             "anyOf": [
@@ -7443,11 +7467,35 @@
             "title": "Monotone Constraints",
             "type": "array"
           },
+          "non_integer_amount_rows": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Non Integer Amount Rows"
+          },
           "rows": {
             "default": 0,
             "minimum": 0.0,
             "title": "Rows",
             "type": "integer"
+          },
+          "rows_excluded_above_splice_point": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows Excluded Above Splice Point"
           },
           "rows_excluded_at_or_below_attachment": {
             "anyOf": [
@@ -8076,6 +8124,18 @@
             "title": "Model Type",
             "type": "string"
           },
+          "non_integer_amount_rows": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Non Integer Amount Rows"
+          },
           "offset_model_ref": {
             "anyOf": [
               {
@@ -8103,6 +8163,18 @@
             "minimum": 0.0,
             "title": "Rows",
             "type": "integer"
+          },
+          "rows_excluded_above_splice_point": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows Excluded Above Splice Point"
           },
           "rows_excluded_at_or_below_attachment": {
             "anyOf": [
@@ -13077,6 +13149,18 @@
               }
             ]
           },
+          "non_integer_amount_rows": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Non Integer Amount Rows"
+          },
           "residual_summary": {
             "anyOf": [
               {
@@ -13091,6 +13175,18 @@
             "minimum": 0.0,
             "title": "Rows",
             "type": "integer"
+          },
+          "rows_excluded_above_splice_point": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows Excluded Above Splice Point"
           },
           "rows_excluded_at_or_below_attachment": {
             "anyOf": [

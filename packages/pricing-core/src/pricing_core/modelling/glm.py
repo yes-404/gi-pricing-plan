@@ -791,6 +791,8 @@ def fit_glm(
             banding_warnings=banding_warnings,
             rows_excluded_at_or_below_attachment=rows.excluded_at_or_below_attachment,
             rows_with_multiple_claims=rows.multi_claim_rows,
+            rows_excluded_above_splice_point=rows.excluded_above_splice_point,
+            non_integer_amount_rows=rows.non_integer_amount_rows,
             relativities=relativities,
             dispersion=_dispersion(estimator, x, response, weights=weights, offset=offset),
             deviance=None,

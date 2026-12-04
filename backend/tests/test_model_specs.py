@@ -646,3 +646,25 @@ def test_the_splice_code_is_registered_and_makes_a_platform_error() -> None:
     assert PlatformError("SPLICE_EXCESS_MODEL_INVALID", "t", 409, "d").code == (
         "SPLICE_EXCESS_MODEL_INVALID"
     )
+
+
+@pytest.mark.req("FR-127")
+def test_a_backtest_of_a_spliced_model_is_refused_by_name_until_it_is_built() -> None:
+    """Its fit is the lower part alone, so scoring it would price every row at the lower mean:
+    refused with the registered unbuilt code, whose message names the treatment and no value."""
+    from app.platform.backtests import refuse_unbuilt_backtest
+
+    with pytest.raises(PlatformError) as refused:
+        refuse_unbuilt_backtest(_splice_spec())
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    assert refused.value.status_code == 409
+    assert "spliced" in refused.value.detail
+    assert "500" not in refused.value.detail
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("kind", ["none", "excess"])
+def test_a_backtest_of_a_model_that_is_not_spliced_is_not_refused_by_that_rule(kind) -> None:
+    from app.platform.backtests import refuse_unbuilt_backtest
+
+    refuse_unbuilt_backtest(_upper_spec(kind=kind))

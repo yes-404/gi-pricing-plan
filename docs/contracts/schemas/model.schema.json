@@ -32,6 +32,14 @@
         "rows_with_multiple_claims": {
           "type": ["integer", "null"], "minimum": 0,
           "description": "FR-127 item 4 (Work #1507, 2026-12-04): under an `excess` treatment, the fitted rows whose claim count exceeds 1, whose layer is the layer of their average claim. null on every other fit and on every artifact written before that date."
+        },
+        "rows_excluded_above_splice_point": {
+          "type": ["integer", "null"], "minimum": 0,
+          "description": "FR-127 item 2 (Work #1507, 2026-12-04): under a `spliced` treatment, the rows left out of the lower part's fit because their average claim is above the splice point. null on every other fit and before that date."
+        },
+        "non_integer_amount_rows": {
+          "type": ["integer", "null"], "minimum": 0,
+          "description": "FR-127 item 3 (Work #1507, 2026-12-04): under an `excess` treatment on a burning-cost response, the fitted rows whose response times exposure is further than 1e-6 from an integer of minor units, rounded to one and counted. null elsewhere and before that date."
         }
       },
       "allOf": [

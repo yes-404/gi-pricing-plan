@@ -611,6 +611,8 @@ def test_an_ebm_spliced_lower_part_is_fitted_on_the_rows_at_or_below_the_splice_
     )
     assert _scores(treated).tolist() == _scores(by_hand).tolist()
     assert treated.rows == kept.height
+    assert treated.rows_excluded_above_splice_point == data.height - kept.height
+    assert by_hand.rows_excluded_above_splice_point is None
 
 
 @pytest.mark.req("FR-127")

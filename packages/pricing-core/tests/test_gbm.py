@@ -703,6 +703,8 @@ def test_a_spliced_lower_part_is_fitted_on_the_rows_at_or_below_the_splice_point
     plain = fit_gbm(kept, _spec(backend, response=ResponseKind.CLAIM_SEVERITY), FACTORS)
     assert treated.result.booster_blob.sha256 == plain.result.booster_blob.sha256
     assert treated.result.rows == kept.height
+    assert treated.result.rows_excluded_above_splice_point == data.height - kept.height
+    assert plain.result.rows_excluded_above_splice_point is None
 
 
 @pytest.mark.req("FR-127")

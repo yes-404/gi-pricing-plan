@@ -1133,6 +1133,19 @@
           ],
           "default": null
         },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
+        },
         "residual_summary": {
           "anyOf": [
             {
@@ -1148,6 +1161,19 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
         },
         "rows_excluded_at_or_below_attachment": {
           "anyOf": [

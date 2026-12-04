@@ -26,6 +26,7 @@ import numpy.typing as npt
 import polars as pl
 
 from model_schema import ModelSpecCommon, ResponseKind
+from pricing_core.modelling.loss_treatment import recovered_amounts
 
 #: The platform error code for a weight column that cannot be fitted on (`02` §5.1).
 WEIGHT_INVALID_CODE = "DECLARED_WEIGHT_INVALID"
@@ -53,6 +54,14 @@ class WeightExclusion:
     #: of such a row is the layer of its average claim, an approximation an approver is told of
     #: (FR-127 item 4). `None` where the rule does not apply or its column is not in the frame.
     multi_claim_rows: int | None = None
+    #: Rows, of those kept, whose burning-cost response times exposure is further than 1e-6 from an
+    #: integer of minor units under an `excess` treatment: rounded and counted, never silently
+    #: (FR-127 item 3). `None` where the rule does not apply.
+    non_integer_amount_rows: int | None = None
+    #: Rows, of those otherwise kept, whose average claim is above a `spliced` splice point: left
+    #: out of the lower part's fit and counted (FR-127 item 2). `None` unless the spec is a
+    #: `spliced` severity fit.
+    excluded_above_splice_point: int | None = None
 
     def take(self, array: np.ndarray | None) -> np.ndarray | None:
         """`array` restricted to the kept rows; `None` stays `None`.
@@ -95,6 +104,7 @@ def _exclude(
         unknown = int(np.count_nonzero(unknown_rows))
         keep = keep & ~null
     below: int | None = None
+    above: int | None = None
     treatment = spec.loss_treatment
     if (
         treatment.kind == "spliced"
@@ -106,7 +116,9 @@ def _exclude(
         # model's observations, the upper model's population).
         average_claim = data[spec.response_column].cast(pl.Float64).to_numpy()
         with np.errstate(invalid="ignore"):
-            keep = keep & ~(average_claim > float(treatment.attachment_minor or 0))
+            over = keep & (average_claim > float(treatment.attachment_minor or 0))
+        above = int(np.count_nonzero(over))
+        keep = keep & ~over
     if (
         treatment.kind == "excess"
         and spec.response is ResponseKind.CLAIM_SEVERITY
@@ -128,7 +140,28 @@ def _exclude(
         excluded_unknown=unknown,
         excluded_at_or_below_attachment=below,
         multi_claim_rows=_multi_claim_rows(data, keep, spec),
+        non_integer_amount_rows=_non_integer_amount_rows(data, keep, spec),
+        excluded_above_splice_point=above,
     )
+
+
+def _non_integer_amount_rows(
+    data: pl.DataFrame, keep: npt.NDArray[np.bool_], spec: ModelSpecCommon
+) -> int | None:
+    """FR-127 item 3: kept rows whose amount is not an integer (`excess`, burning cost)."""
+    if spec.loss_treatment.kind != "excess" or spec.response is not ResponseKind.BURNING_COST:
+        return None
+    if spec.response_column not in data.columns:
+        return None
+    exposure = (
+        _weights(data, spec)
+        if spec.weight.kind == "column"
+        else np.ones(data.height, dtype=np.float64)
+    )
+    assert exposure is not None
+    response = data[spec.response_column].cast(pl.Float64).to_numpy()
+    _, off = recovered_amounts(response, exposure)
+    return int(np.count_nonzero(keep & off))
 
 
 def _multi_claim_rows(

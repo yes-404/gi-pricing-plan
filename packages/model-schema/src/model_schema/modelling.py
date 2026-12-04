@@ -1848,6 +1848,13 @@ class GlmFitResult(BaseModel):
     #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
     rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
     rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
     relativities: dict[str, tuple[RelativityLevel, ...]] = Field(default_factory=dict)
     #: The scale parameter φ. Estimated for Gamma, Gaussian, inverse-Gaussian and
     #: Tweedie; fixed at 1 for Poisson and binomial, where it is not a free parameter.
@@ -1987,6 +1994,13 @@ class GbmFitResult(BaseModel):
     #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
     rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
     rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _the_constraint_vector_is_aligned_with_the_feature_order(self) -> GbmFitResult:
@@ -2118,6 +2132,13 @@ class EbmFitResult(BaseModel):
     #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
     rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
     rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def _bins_align_with_the_feature_order(self) -> EbmFitResult:

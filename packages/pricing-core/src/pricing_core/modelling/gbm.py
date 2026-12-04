@@ -714,6 +714,8 @@ def fit_gbm(
             banding_warnings=banding_warnings,
             rows_excluded_at_or_below_attachment=kept.excluded_at_or_below_attachment,
             rows_with_multiple_claims=kept.multi_claim_rows,
+            rows_excluded_above_splice_point=kept.excluded_above_splice_point,
+            non_integer_amount_rows=kept.non_integer_amount_rows,
         ),
         booster_bytes=payload,
         eval_curve=curve,

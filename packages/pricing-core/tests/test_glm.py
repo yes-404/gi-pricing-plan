@@ -1050,6 +1050,11 @@ def test_a_spliced_glm_spec_is_fitted_on_the_rows_at_or_below_the_splice_point(a
     if arm == "cv":
         assert treated.cv.selected_alpha == by_hand.cv.selected_alpha  # type: ignore[union-attr]
     assert treated.result.rows == int((data["severity"] <= SPLICE_POINT).sum())
+    assert treated.result.rows_excluded_above_splice_point == int(
+        (data["severity"] > SPLICE_POINT).sum()
+    )
+    assert treated.result.rows_excluded_above_splice_point > 0  # type: ignore[operator]
+    assert untreated.result.rows_excluded_above_splice_point is None
     assert treated.result.rows_with_multiple_claims == 0
     assert treated.result.rows_excluded_at_or_below_attachment is None
 
@@ -1084,7 +1089,8 @@ def test_an_excess_glm_spec_is_fitted_on_the_layer_response(arm: str) -> None:
             weight=WeightSpec(kind="column", column="exposure_years"),
             tweedie=TweediePowerSpec(p_grid=(1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9)),
         )
-        data = _pure_premium_in_pence()
+        # The response of the spec is an integer amount of minor units over its exposure (1 here).
+        data = _pure_premium_in_pence().with_columns(pl.col("severity").round(0))
         treatment = _excess_treatment("claim_count")
         by_hand_data = data.with_columns(layer.alias("severity"))
     else:
@@ -1113,6 +1119,7 @@ def test_an_excess_glm_spec_is_fitted_on_the_layer_response(arm: str) -> None:
     if arm == "tweedie":
         assert treated.result.tweedie.estimated_power == by_hand.result.tweedie.estimated_power  # type: ignore[union-attr]
         assert treated.result.rows_excluded_at_or_below_attachment is None
+        assert treated.result.non_integer_amount_rows == 0
     else:
         left_out = int((data["severity"] <= EXCESS_ATTACHMENT).sum())
         assert left_out > 0
@@ -1120,6 +1127,32 @@ def test_an_excess_glm_spec_is_fitted_on_the_layer_response(arm: str) -> None:
         assert treated.result.rows == data.height - left_out
     assert treated.result.rows_with_multiple_claims == 0
     assert untreated.result.rows_excluded_at_or_below_attachment is None
+
+
+@pytest.mark.req("FR-127")
+def test_one_non_integer_burning_cost_row_is_counted_and_the_fit_is_not_refused() -> None:
+    """FR-127 item 3 (follow-up of 2026-12-04): the response is made an integer amount over its
+    exposure on every row, so the count is 0; one row is then planted half a minor unit off an
+    integer. The count is 1, the fit runs, and the clean fit reports 0."""
+    over: dict[str, object] = {
+        "family": "tweedie", "response_column": "severity", "offset": OffsetSpec(kind="none"),
+        "response": ResponseKind.BURNING_COST,
+        "weight": WeightSpec(kind="column", column="exposure_years"),
+        "tweedie": TweediePowerSpec(p_grid=(1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9)),
+    }
+    base = _pure_premium_in_pence().filter(pl.col("exposure_years") > 0)
+    amount = (pl.col("severity") * pl.col("exposure_years")).round(0)
+    clean = base.with_columns((amount / pl.col("exposure_years")).alias("severity"))
+    planted = clean.with_columns(
+        pl.when(pl.int_range(pl.len()) == 7)
+        .then((amount + 0.5) / pl.col("exposure_years"))
+        .otherwise(pl.col("severity"))
+        .alias("severity")
+    )
+    spec = _spec(loss_treatment=_excess_treatment("claim_count"), **over)
+    factors = [_factor("area", "area")]
+    assert fit_glm(clean, spec, factors).result.non_integer_amount_rows == 0
+    assert fit_glm(planted, spec, factors).result.non_integer_amount_rows == 1
 
 
 # --------------------------------------------------------------------------------------

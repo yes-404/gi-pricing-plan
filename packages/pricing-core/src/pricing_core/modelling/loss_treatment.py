@@ -19,7 +19,7 @@ import polars as pl
 
 from model_schema import LossTreatment, ModelSpecCommon, ResponseKind
 
-__all__ = ["apply_loss_treatment", "treated_response"]
+__all__ = ["apply_loss_treatment", "recovered_amounts", "treated_response"]
 
 
 def apply_loss_treatment(
@@ -80,6 +80,28 @@ def _layer(average_claim: np.ndarray, treatment: LossTreatment) -> np.ndarray:
     return np.asarray(layer, dtype=np.float64)
 
 
+#: How far `response * exposure` may sit from an integer before the row is reported (FR-127 item 3).
+NON_INTEGER_AMOUNT_TOLERANCE = 1e-6
+
+
+def recovered_amounts(
+    response: np.ndarray, exposure: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """A burning-cost row's amount in integer minor units, and which rows were not near one.
+
+    The response is `amount / exposure` with the amount an integer, so `response * exposure`
+    differs from it by float rounding only; it is rounded to the integer, never compared as it
+    stands. A row further than `NON_INTEGER_AMOUNT_TOLERANCE` from an integer is rounded all
+    the same and flagged in the second array, for the fit to report by count: that is not float
+    error but a response that is not an integer amount over its exposure.
+    """
+    with np.errstate(invalid="ignore"):
+        raw = response * exposure
+        amount = np.rint(raw)
+        off = np.abs(raw - amount) > NON_INTEGER_AMOUNT_TOLERANCE
+    return np.asarray(amount, dtype=np.float64), np.asarray(off, dtype=np.bool_)
+
+
 def _excess(
     response: np.ndarray,
     treatment: LossTreatment,
@@ -99,11 +121,17 @@ def _excess(
                 "the claim count, and neither can be read without it.",
                 terms=["excess"],
             )
+        # The amount is an integer of minor units (CLAUDE.md section 5), so it is recovered as one
+        # before the layer is cut: `claim_count * min(max(s - a, 0), L)` with `s = amount /
+        # claim_count` is `min(max(amount - claim_count * a, 0), claim_count * L)`, which never
+        # divides before it compares and so never compares a float to the attachment (#1507, O11).
         has_claims = claim_count > 0
         safe_count = np.where(has_claims, claim_count, 1.0)
-        average_claim = response * exposure / safe_count
-        layer = safe_count * _layer(average_claim, treatment) / exposure
-        return np.asarray(np.where(has_claims, layer, 0.0), dtype=np.float64)
+        amount, _ = recovered_amounts(response, exposure)
+        layer = np.maximum(amount - safe_count * float(treatment.attachment_minor or 0), 0.0)
+        if treatment.limit_minor is not None:
+            layer = np.minimum(layer, safe_count * float(treatment.limit_minor))
+        return np.asarray(np.where(has_claims, layer / exposure, 0.0), dtype=np.float64)
     raise error(
         "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
         "an `excess` loss treatment applies to a severity or a burning-cost response only "

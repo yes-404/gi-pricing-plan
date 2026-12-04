@@ -696,6 +696,10 @@ def _partition(
             layer.excluded_at_or_below_attachment if layer is not None else None
         ),
         rows_with_multiple_claims=layer.multi_claim_rows if layer is not None else None,
+        rows_excluded_above_splice_point=(
+            layer.excluded_above_splice_point if layer is not None else None
+        ),
+        non_integer_amount_rows=layer.non_integer_amount_rows if layer is not None else None,
         loss_treatment=(
             spec.loss_treatment if spec.loss_treatment.kind in {"excess", "spliced"} else None
         ),
