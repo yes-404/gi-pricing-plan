@@ -41,7 +41,7 @@ alone.
 4. **The batch scoring scratch key is identified by the pair:**
    `score-batch/{content_hash}/{payload_sha256}/{dataset_version_id}/{chunk_index}`, written and
    read alike.
-5. **The content hash is not widened.** `bundle_hash`, `Bundle.content_hash`, `BundleMetadata`,
+5. **The slot's key is not obtained by widening the content hash.** `bundle_hash`, `Bundle.content_hash`, `BundleMetadata`,
    `Deployment.bundle_hash` and `DeploymentRow` keep their shapes: no migration, no contract
    change. The digest comes from the Rating Version row, which the content guard holds once the
    version has left `draft` (ADR-2157). `SwitchMessage` is a backend dataclass and appears in
@@ -53,6 +53,11 @@ alone.
   held bundle was loaded under, in addition to the content hash.
 - Two stored bundles with one content hash and different payloads are two held entries and two
   audited refusals. Each answers from its own payload.
+- What is held is identified by the stored bytes, so two compiles of identical content are two
+  held bundles. At capacity 1, two such versions scored in turn evict each other, and each pays a
+  blob read and a hydrate. `test_two_refs_may_memo_the_same_bundle` keeps its meaning for two refs
+  to one stored row. NFR-494 is not affected: PREPARE warms the one version a deploy names. The
+  figure is in the pull request.
 - A Deployment records the content hash only; the digest at PREPARE is read from the version's
   row when the deploy or the rollback is made. Recording the digest on the Deployment as well
   would add a column, a migration and a contract change, and is not taken.

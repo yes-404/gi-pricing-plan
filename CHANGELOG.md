@@ -16,8 +16,8 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   parent to exist and the levels to chain (`GROUPING_PARENT_NOT_FOUND`,
   `GROUPING_CHAIN_LEVELS_MISMATCH`, 422). The `error` message counts
   the levels it did not map and no longer lists them. A Rating Version compiled after this
-  release records its Groupings' chain; a draft recompiled after it keeps its hash and can
-  refuse a quote it priced (FR-239, ADR-2161). A Bundle stored before it keeps pricing as it
+  release records its Groupings' chain; a draft with a chained Grouping gets a new hash at
+  its next compile (FR-239, ADR-2161). A Bundle stored before it keeps pricing as it
   did until its version is reissued. A way to list those that do not follows in a later change. A process holds a hydrated
   bundle under its content hash together with the payload digest its Rating Version records, and a
   Deployment's PREPARE compares both (FR-243, ADR-2178).

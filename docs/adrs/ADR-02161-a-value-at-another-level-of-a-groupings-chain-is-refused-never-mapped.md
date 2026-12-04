@@ -62,9 +62,9 @@ Refuse, and change no price that is right today.
 - The scoring arithmetic of a level a Grouping maps does not change.
 - A Rating Version's Bundle refuses such a value when it records the Grouping's ancestors, which
   is every Bundle compiled after this change with a chained Grouping on a GLM. The refusal reads
-  that record (`grouping_ancestry`) and nothing else. **A draft recompiled after it keeps its
-  content hash** (the hash covers the graph and the pinned refs, not the record or the carried
-  Groupings; the payload digest covers the record) **and can refuse a quote it priced** (FR-239).
+  that record (`grouping_ancestry`) and nothing else. **A draft recompiled after it gets a new
+  content hash**, which covers the record, so the evidence recorded against its earlier hash is
+  stale (FR-239, amended 2026-11-24).
   A Bundle stored before it has no record and prices exactly as it did, whatever Groupings it
   carries, until its version is reissued. The stored version was approved with the behaviour it
   has; its hash, its digest and the load check all pass as before, so no check would record that
