@@ -2,7 +2,7 @@
 id: ADR-2161
 family: decision
 title: A value at an ancestor's level of a Grouping's chain is refused, never mapped
-status: draft                 # draft → active → superseded | retired (§1.2a)
+status: active                 # draft → active → superseded | retired (§1.2a)
 created: 2026-11-17
 owner: decision-maker          # creates via adr-write; maintainer accepts draft → active
 tree: c7d9f0b0c8aa139042ddf17cfeeda247933dd5ad
@@ -14,7 +14,7 @@ relates: [FR-104, FR-109, FR-222, FR-239, FR-2143]   # ids only — the FR-/NFR-
 
 # ADR-2161 — A value at an ancestor's level of a Grouping's chain is refused, never mapped
 
-- **Status:** draft (the maintainer accepts it to `active`).
+- **Status:** Accepted (2026-12-04; front matter `active`).
 - **Deciders:** the maintainer; the detail of the rule was decided on the maintainer's behalf by delegation, 17 Nov 2026.
 
 ## Context
