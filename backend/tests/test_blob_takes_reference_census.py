@@ -10,7 +10,9 @@ writers' bodies. This census reads each place's writers (`OWNER_WRITERS`) by syn
   (`_reaches`). The reach is DERIVED from the code and never taken from a writer's label: the
   declared `takes` and `via` are not read to decide it, so a relabelled writer reaches the same;
 - a place is True when any writer reaches; False when every writer is read and none reaches;
-- a disagreement with the declared flag fails.
+- a disagreement with the declared flag fails;
+- the declared flag of EVERY place is also pinned as a literal (`PINNED_FLAGS`), asserted equal to
+  `BLOB_OWNERS`: a flag can change only with an edit to that map in the same diff.
 
 What it cannot decide is LISTED, and every listed value is pinned exactly. A writer whose count is
 taken by its callers, in an earlier unit of work (the Job's row, written at the transition) or by
@@ -20,15 +22,21 @@ place with only such writers is not derived; `UNDERIVABLE_PLACES` pins its decla
 reason, so relabelling such a writer or flipping such a flag fails. An exception is written down,
 never skipped.
 
-Limits, stated: the census reads `put`, `retain` and `promote_upload` by NAME on the blob store, not
+Limits, stated. The census reads `put`, `retain` and `promote_upload` by NAME on the blob store, not
 by the digest stored, so a writer that stores some other blob counts as reaching. It follows calls
-by bare name inside one file only. A writer whose count is taken in ANOTHER module therefore
-derives False, and it must be listed by hand in `UNDECIDABLE`: the census does not detect an
-omission. What an omission does, read from `_derive` and `_disagreements`: if no other writer of
-its place reaches and the place is declared True, the place derives False and the test FAILS
-against the declared flag; if another writer of the place reaches, the place derives True and the
-omitted writer is invisible (nothing fails); if the place is declared False, it passes. So an
-unlisted cross-module writer is caught only in the first case.
+by the called name (a bare call, or the attribute of any object: `obj.helper()` matches a same-file
+`helper`) inside one file only. A reference call the tree cannot see by name (an alias of the
+store, a local alias of a same-file helper, a helper moved to another module) makes the writer
+derive False: the derivation is then no check, and the literal `PINNED_FLAGS` is. A writer of a
+True place that loses its own reference call while another writer of the place still reaches is
+invisible to the derivation (the place derives True from the other writer).
+
+A writer whose count is taken in ANOTHER module derives False and must be listed by hand in
+`UNDECIDABLE`: the census does not detect an omission. What an omission does, read from `_derive`
+and `_disagreements`: if no other writer of its place reaches and the place is declared True, the
+place derives False and the test FAILS against the declared flag; if another writer of the place
+reaches, the place derives True and the omitted writer is invisible (nothing fails); if the place
+is declared False, it passes. So an unlisted cross-module writer is caught only in the first case.
 
 No database; it reads source.
 """
@@ -44,6 +52,31 @@ from app.platform.blobs import BLOB_OWNERS, OWNER_WRITERS
 
 #: Declared ways a body cannot show.
 _UNREADABLE_WAYS = frozenset({"callers", "earlier unit of work", "written once by its migration"})
+
+#: Every owner place's declared `takes_reference`, as a LITERAL: a flag changes only with an edit to
+#: this map in the same diff, so a hidden reference call plus a relabel plus a flipped flag (which
+#: the derivation below cannot see) still shows in review and fails here until this map is edited.
+PINNED_FLAGS: dict[str, bool] = {
+    "dataset_versions.tables[*].blob": True,
+    "jobs.result (kind = blob)": True,
+    "blob_uploads.sha256": True,
+    "models.fit_result.booster_blob": True,
+    "models.fit_result.covariance_blob": True,
+    "rate_table_versions.cells": True,
+    "rating_versions.bundle.blob_sha256": True,
+    "rating_versions.evidence.structural_diff_blob": True,
+    "regression_runs.cases_blob_sha256": True,
+    "dislocation_runs.movers_blob_sha256": True,
+    "scoring_traces.blob_sha256": True,
+    "models.spec.loss_treatment.evidence_blob": False,
+    "peril_structures.perils[*].large_loss.evidence_blob": False,
+    "transparency_artifacts.payload.glm_approximation.relativity_table_blob": False,
+    "transparency_artifacts.payload.shap_summary.dependence_blob": False,
+    "diagnostics.payload.glm.residual_blob": False,
+    "diagnostics.payload.glm.leverage_blob": False,
+    "blob_edges.child_digest": True,
+    "blob_pins.sha256": False,
+}
 
 _CALLERS = "the count is taken by its callers"
 _B = "backend/src/app/platform/"
@@ -92,8 +125,10 @@ UNDERIVABLE_PLACES: dict[str, tuple[bool, str]] = {
 
 
 def _called_functions(fn: ast.AST, functions: dict[str, ast.AST], current: str) -> list[str]:
-    """Keys of the functions of the same file that `fn` calls by bare name: a module-level function,
-    or one nested in `current`."""
+    """Keys of the functions of the same file that `fn` calls BY THE CALLED NAME: a module-level
+    function, or one nested in `current`. The name is a bare call's name or the attribute of any
+    object (`obj.helper()` matches a same-file `helper`), so a method of another object that shares
+    a same-file function's name is followed too."""
     keys = []
     for callee in _calls_including_nested(fn):
         for key in (callee, f"{current}.{callee}"):
@@ -157,6 +192,14 @@ def _real() -> tuple[dict[str, bool], dict[str, list[tuple[bool, bool]]]]:
 def test_every_place_flag_agrees_with_what_its_writers_do() -> None:
     declared, rows = _real()
     assert _disagreements(declared, _derive(rows)) == []
+
+
+@pytest.mark.req("FR-420")
+def test_every_declared_flag_equals_the_pinned_literal() -> None:
+    declared = {owner.name: owner.takes_reference for owner in BLOB_OWNERS}
+    assert declared == PINNED_FLAGS, (
+        "a place's takes_reference changed: edit PINNED_FLAGS in the same diff (review sees it)"
+    )
 
 
 @pytest.mark.req("FR-420")
