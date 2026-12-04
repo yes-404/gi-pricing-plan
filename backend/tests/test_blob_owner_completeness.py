@@ -43,6 +43,11 @@ OWNED: dict[str, str] = {
     "perils.LargeLossTreatment.evidence_blob": (
         "peril_structures.perils[*].large_loss.evidence_blob"
     ),
+    # The `*Read` views (`provenance.py`, #1961) subclass the run models, so the walk sees the
+    # inherited field again under the view's name; the digest is the same object's, so the owner
+    # is the same place.
+    "provenance.DislocationRunRead.largest_movers_blob": "dislocation_runs.movers_blob_sha256",
+    "provenance.RegressionRunRead.cases_blob": "regression_runs.cases_blob_sha256",
     "rating.BundleMetadata.blob_sha256": "rating_versions.bundle.blob_sha256",
     "rating.RateTableVersion.cells": "rate_table_versions.cells",
     "rating.RatingVersionEvidence.structural_diff_blob": (
@@ -62,6 +67,10 @@ NOT_AN_OWNER: dict[str, str] = {
     "refs.BlobRef.sha256": "the reference type's own digest field: it is the value an owner holds",
     "rating.ImportVerdict.content_sha256": (
         "the hash of an imported file's content, reported in a verdict; it names no `blobs` row"
+    ),
+    "system_status.SystemStatus.blob_store": (
+        "the blob store's object count and total bytes (`BlobStoreUsage`), a measurement; "
+        "it holds no digest and names no `blobs` row"
     ),
     "transparency.EbmShapeFunctions.terms_blob": (
         "inline JSON text (the shape functions), not a digest"
