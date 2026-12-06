@@ -918,3 +918,125 @@ def test_b4_and_c1_are_walked_not_skipped() -> None:
     still carries `SKIPPED B4 model_call: FD-1456; SL-1543` and `SKIPPED C1': ...`."""
     assert not [e for e in journey.SKIPS if e.step in {"B4", "C1′"}]  # noqa: RUF001
     assert not [e for e in journey.SKIPS if "SL-1543" in e.line]
+
+
+def _settings_server(
+    initial: float, *, refuse_puts_after: int | None = None
+) -> tuple[httpx.Client, list[tuple[str, float | None]]]:
+    """A stand-in for the prod environment's settings route: `GET` lists the effective rate,
+    `PUT` sets it. The list records each call, and the rate the server holds."""
+    state = {"rate": initial}
+    calls: list[tuple[str, float | None]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/v1/environments/prod/settings"
+        if request.method == "PUT":
+            if refuse_puts_after is not None and sum(c[0] == "PUT" for c in calls) >= (
+                refuse_puts_after
+            ):
+                return httpx.Response(500, json={"code": "INTERNAL", "detail": "down"})
+            state["rate"] = json.loads(request.content)["values"]["rating.trace_sample_rate"]
+            calls.append(("PUT", state["rate"]))
+        else:
+            calls.append(("GET", None))
+        return httpx.Response(
+            200, json=[{"key": "rating.trace_sample_rate", "effective_value": state["rate"]}]
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handle), base_url="http://journey.test/api/v1"
+    )
+    client.state = state  # type: ignore[attr-defined]
+    return client, calls
+
+
+_RECORD = {"admin_id": "admin-principal", "workspace_id": "the-workspace"}
+
+
+@pytest.mark.req("FR-259")
+def test_the_demo_leaves_the_trace_rate_as_it_found_it() -> None:
+    """The journey samples every quoted score while it scores, as the environment's admin
+    through the audited settings route, and puts the rate back to the value it found: two audited
+    writes, and the value after the run is the value before it."""
+    client, calls = _settings_server(0.05)
+    seen: list[float] = []
+    with client:
+        run = journey._Journey(client, _RECORD, lambda _line: None, None, 1.0)
+        run.with_trace_rate_pinned(lambda: seen.append(client.state["rate"]))  # type: ignore[attr-defined]
+        after = client.state["rate"]  # type: ignore[attr-defined]
+    assert seen == [1.0]
+    assert after == 0.05
+    assert calls == [("GET", None), ("PUT", 1.0), ("PUT", 0.05)]
+
+
+@pytest.mark.req("FR-259")
+def test_the_demo_puts_the_trace_rate_back_when_the_journey_fails() -> None:
+    client, calls = _settings_server(0.01)
+
+    def fail() -> None:
+        raise journey.JourneyStepFailed("S1", "BOOM")
+
+    with client:
+        run = journey._Journey(client, _RECORD, lambda _line: None, None, 1.0)
+        with pytest.raises(journey.JourneyStepFailed):
+            run.with_trace_rate_pinned(fail)
+        assert client.state["rate"] == 0.01  # type: ignore[attr-defined]
+    assert calls[-1] == ("PUT", 0.01)
+
+
+@pytest.mark.req("FR-259")
+def test_the_prod_quotes_are_scored_inside_the_pinned_rate() -> None:
+    import inspect
+
+    assert "with_trace_rate_pinned(self.score_prod)" in inspect.getsource(
+        journey._Journey.deploy_and_score
+    )
+    assert '"/score"' in inspect.getsource(journey._Journey.score_prod)
+    assert '"/score"' not in inspect.getsource(journey._Journey.deploy_and_score)
+
+
+@pytest.mark.req("FR-259")
+def test_a_restore_that_fails_does_not_hide_the_step_that_failed() -> None:
+    """The step's own failure reaches the caller; the failed restore is logged beside it."""
+    client, _calls = _settings_server(0.01, refuse_puts_after=1)
+    lines: list[str] = []
+
+    def fail() -> None:
+        raise journey.JourneyStepFailed("S1", "BOOM")
+
+    with client:
+        run = journey._Journey(client, _RECORD, lines.append, None, 1.0)
+        with pytest.raises(journey.JourneyStepFailed) as failure:
+            run.with_trace_rate_pinned(fail)
+    assert failure.value.code == "BOOM"
+    assert any("could not be put back" in line for line in lines)
+
+
+@pytest.mark.req("FR-259")
+def test_a_restore_that_raises_any_error_does_not_hide_the_step_that_failed() -> None:
+    """A restore that breaks with something other than a refusal (a dropped connection) is
+    logged too, and the step's own failure is still the one raised."""
+
+    def drop(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT" and json.loads(request.content)["values"][
+            "rating.trace_sample_rate"
+        ] != 1.0:
+            raise httpx.ConnectError("the connection dropped")
+        return httpx.Response(
+            200, json=[{"key": "rating.trace_sample_rate", "effective_value": 0.01}]
+        )
+
+    lines: list[str] = []
+
+    def fail() -> None:
+        raise journey.JourneyStepFailed("S1", "BOOM")
+
+    with httpx.Client(
+        transport=httpx.MockTransport(drop), base_url="http://journey.test/api/v1"
+    ) as client:
+        run = journey._Journey(client, _RECORD, lines.append, None, 1.0)
+        with pytest.raises(Exception) as failure:  # noqa: PT011 - which one is the assertion
+            run.with_trace_rate_pinned(fail)
+    assert isinstance(failure.value, journey.JourneyStepFailed), repr(failure.value)
+    assert failure.value.code == "BOOM"
+    assert any("could not be put back" in line for line in lines)
