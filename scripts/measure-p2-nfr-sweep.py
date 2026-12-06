@@ -612,6 +612,7 @@ async def _ingest(
 
     from app.db.models import DatasetVersionRow
     from app.platform import jobs as job_service
+    from app.platform.blobs import release
     from app.worker.tasks import execute_job
     from model_schema import JobKind, JobStatus
 
@@ -632,6 +633,10 @@ async def _ingest(
             workspace_id=workspace_id,
         )
     status = await execute_job(env.database, job.id, env.blob_store)
+    # The source file is read once, by the Job; nothing names it afterwards, so the reference
+    # `put` took is released here.
+    async with env.database.unit_of_work() as session:
+        await release(session, ref.sha256)
     if status is not JobStatus.SUCCEEDED:
         raise SystemExit(f"ingestion job {job.id} ended {status.value}, not succeeded")
     async with env.database.session() as session:
