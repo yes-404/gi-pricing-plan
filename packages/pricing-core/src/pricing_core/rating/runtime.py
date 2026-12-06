@@ -90,6 +90,7 @@ from pricing_core.rating.compile import (
 from pricing_core.rating.inline import inline_mounts, mounted_fragments
 from pricing_core.rating.stored_payload import (
     STORED_PAYLOAD_INVALID,
+    artifact_name,
     stored_field,
     stored_fit_result,
     stored_payload,
@@ -718,7 +719,8 @@ def _required_slugs(
             order = consumed_features(fit_result)
         except ValueError:
             raise CodedError(
-                f"{STORED_PAYLOAD_INVALID}: the stored payload of {ref} carries a fit result "
+                f"{STORED_PAYLOAD_INVALID}: "
+                f"the stored payload of {artifact_name(ref)} carries a fit result "
                 "from which no feature list can be read (FR-240)"
             ) from None
         required.update(required_model_inputs(factors, order))

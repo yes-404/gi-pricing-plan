@@ -44,6 +44,12 @@ from pricing_core.rating.runtime import (
     load_bundle,
     step_model_refs,
 )
+from pricing_core.rating.stored_payload import (
+    stored_field,
+    stored_fit_result,
+    stored_payload,
+    validated,
+)
 
 CODE = "STORED_ARTIFACT_PAYLOAD_INVALID"
 SENTINEL = "SENTINEL-3f9a"
@@ -257,8 +263,14 @@ async def test_a_stored_sub_graph_payload_that_mounts_another_is_the_owned_refus
 
 @pytest.mark.parametrize(
     "payloads",
-    [{MODEL: {"fit_result": {"model_type": "xgboost"}}}, {MODEL: SENTINEL}],
-    ids=["booster-content-absent", "payload-not-an-object"],
+    [
+        {MODEL: {"fit_result": {"model_type": "xgboost"}}},
+        {MODEL: SENTINEL},
+    ],
+    ids=[
+        "booster-content-absent",
+        "payload-not-an-object",
+    ],
 )
 @pytest.mark.req("FR-240", "FR-243", "NFR-499")
 async def test_a_pinned_gbm_whose_stored_payload_lacks_its_booster_is_refused(
@@ -290,3 +302,25 @@ async def test_a_carried_grouping_payload_that_does_not_validate_is_refused_with
     """The ancestry record is checked at hydrate over every carried `grouping:` payload."""
     key = "grouping:region@1"
     _holds(await _refusal(lambda: _grouping_ancestry([], {key: payload})), key)
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize(
+    "refuse",
+    [
+        lambda: validated(RatingAlgorithm, {}, artifact=SENTINEL),
+        lambda: stored_payload({}, SENTINEL),
+        lambda: stored_field({}, "x", artifact=SENTINEL),
+        lambda: stored_fit_result({SENTINEL: {"fit_result": None}}, SENTINEL),
+        lambda: _rate_table_rows({"keys": []}, artifact=SENTINEL),
+    ],
+    ids=["validated", "stored_payload", "stored_field", "stored_fit_result", "rate-table"],
+)
+async def test_an_artifact_name_that_is_not_a_reference_is_never_printed(refuse: Any) -> None:
+    """The name can come from a stored dictionary key or a stored node's reference string: only
+    a well-formed reference is printed, anything else is named as "a stored artifact"."""
+    refusal = await _refusal(refuse)
+    text = str(refusal)
+    assert text.startswith(f"{CODE}: "), f"{type(refusal).__name__}: {text[:160]}"
+    assert SENTINEL not in text
+    assert "a stored artifact" in text

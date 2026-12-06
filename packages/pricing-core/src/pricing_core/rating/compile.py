@@ -1400,8 +1400,10 @@ def check_bundle_loss_treatments(bundle: Bundle) -> None:
 
     Re-inlines exactly as `load_bundle` does, then calls the same walkers `compile_bundle`
     calls, over the payloads the Bundle carries, so compile and sweep share one comparison.
-    Raises the `CodedError` of the first route that is refused. It is not a load guard: a
-    stored version keeps loading and pricing (ADR-2179).
+    Raises the `CodedError` of the first route that is refused, among them the owned
+    `STORED_ARTIFACT_PAYLOAD_INVALID` when the carried algorithm payload is absent or does not
+    validate. It is not itself a load guard: it is called by the read-only sweep, and a stored
+    version keeps loading and pricing (ADR-2179).
     """
     stored = validated(
         RatingAlgorithm,
