@@ -766,7 +766,9 @@ async def _require_approved_components(
     """
     refs: list[ArtifactRef] = []
     for raw in row.perils:
-        peril = PerilComponent.model_validate(raw)
+        peril = validated(
+            PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
+        )
         refs.extend(_model_refs(peril))
         if peril.large_loss.excess_model is not None:
             refs.append(peril.large_loss.excess_model)

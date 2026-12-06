@@ -10,13 +10,14 @@ import inspect
 import json
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from test_rating_compile_bundle import FakeResolver, _resolver, _version, valid_algorithm_payload
 from test_rating_peril_scoring import STRUCTURE, _peril_algorithm
 
-from model_schema.rating import RatingAlgorithm
+from model_schema.rating import RatingAlgorithm, RatingModelCallStep
 from pricing_core.rating import compile as compile_module
 from pricing_core.rating.compile import (
     Bundle,
@@ -35,7 +36,9 @@ from pricing_core.rating.compile import (
 )
 from pricing_core.rating.inline import mounted_fragments
 from pricing_core.rating.runtime import (
+    _load_boosters,
     _predict_model,
+    _rate_table_rows,
     inlined_algorithms,
     load_bundle,
     step_model_refs,
@@ -211,6 +214,13 @@ _LOAD_SITES: dict[str, tuple[str, Callable[[dict[str, Any]], Any]]] = {
         _carried_key("model"), lambda p: {**p, "fit_result": {"model_type": "glm", "x": SENTINEL}}
     ),
     "model-spec": (_carried_key("model"), lambda p: {**p, "spec": {"model_type": SENTINEL}}),
+    "model-payload-not-an-object": (_carried_key("model"), lambda p: SENTINEL),
+    "model-spec-absent": (
+        _carried_key("model"), lambda p: {k: v for k, v in p.items() if k != "spec"}
+    ),
+    "model-fit-result-absent": (
+        _carried_key("model"), lambda p: {k: v for k, v in p.items() if k != "fit_result"}
+    ),
 }
 
 
@@ -226,3 +236,37 @@ async def test_a_stored_bundle_with_a_malformed_carried_payload_is_refused_at_lo
 def test_the_algorithm_fixture_still_validates() -> None:
     """Guards the sites' fixtures: the refusals above must come from the planted payload."""
     RatingAlgorithm.model_validate(valid_algorithm_payload())
+
+
+@pytest.mark.req("FR-217", "FR-240", "NFR-499")
+async def test_a_sub_graph_payload_that_mounts_another_stays_the_depth_refusal() -> None:
+    """The depth rule is about what a sub-graph may mount, not a malformed stored payload."""
+    refusal = await _refusal(lambda: _mounted({SUB_GRAPH: {"sub_graphs": [{"ref": SENTINEL}]}}))
+    text = str(refusal)
+    assert text.startswith("VALIDATION_FAILED: "), text[:120]
+    assert SENTINEL not in text
+
+
+@pytest.mark.parametrize(
+    "payloads",
+    [{MODEL: {"fit_result": {"model_type": "xgboost"}}}, {MODEL: SENTINEL}],
+    ids=["booster-content-absent", "payload-not-an-object"],
+)
+@pytest.mark.req("FR-240", "FR-243", "NFR-499")
+async def test_a_pinned_gbm_whose_stored_payload_lacks_its_booster_is_refused(
+    payloads: dict[str, Any],
+) -> None:
+    step = RatingModelCallStep.model_construct(
+        step_id="s", model_ref=MODEL, peril_structure_ref=None, feature_map={}
+    )
+    algorithm = SimpleNamespace(steps=[step])
+    refusal = await _refusal(lambda: _load_boosters([algorithm], payloads))  # type: ignore[list-item]
+    _holds(refusal, MODEL)
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize("payload", [{"keys": []}, {"keys": [], "value": SENTINEL}])
+async def test_a_stored_rate_table_payload_without_its_value_column_is_refused(
+    payload: dict[str, Any],
+) -> None:
+    _holds(await _refusal(lambda: _rate_table_rows(payload, artifact=TABLE)), TABLE)

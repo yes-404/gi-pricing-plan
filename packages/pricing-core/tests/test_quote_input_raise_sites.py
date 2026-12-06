@@ -176,6 +176,7 @@ _INPUT_FREE = {
     # validation detail, never a stored value (`test_rating_stored_payload_refusal.py` plants a
     # sentinel at every site)
     ("rating/stored_payload.py", "validated"): 1,
+    ("rating/stored_payload.py", "stored_field"): 1,
     ("rating/stored_payload.py", "stored_payload"): 1,
     # mount point, port and value names (WK-1250 Slice 2)
     ("rating/compile.py", "_refuse_mount_port_type_mismatch"): 1,
@@ -189,7 +190,7 @@ _INPUT_FREE = {
     ("rating/inline.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)
     ("rating/inline.py", "_port_mapping"): 4,  # mount point and port names
     ("rating/inline.py", "_inline_one"): 1,  # mount point and port names
-    ("rating/inline.py", "mounted_fragments"): 2,  # mount point, artifact ref
+    ("rating/inline.py", "mounted_fragments"): 3,  # mount point, artifact ref
     ("rating/inline.py", "inline_mounts"): 3,  # mount point, artifact ref, namespaced names
 }
 #: The functions holding the quote-input sites, whose count must equal the cases.

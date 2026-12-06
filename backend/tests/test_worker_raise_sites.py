@@ -113,6 +113,12 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         }),
         "the 413 title constant, the status, and the configured byte limit; no quote input",
     ),
+    ("backend/src/app/errors.py", "_handle_coded_error", _DYNAMIC): (
+        frozenset({"detail"}),
+        "reached only for a `CodedError` whose code is `STORED_ARTIFACT_PAYLOAD_INVALID`: its "
+        "detail names the stored artifact and the shape it failed, never a stored or quoted value "
+        "(NFR-499)",
+    ),
     ("backend/src/app/api/score.py", "_as_platform_error", _DYNAMIC): (
         frozenset({
             "_PER_QUOTE_STATUS", "code.replace('_', ' ').title()", "detail or None",

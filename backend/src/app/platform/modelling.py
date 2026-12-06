@@ -34,9 +34,8 @@ from app.db.models import (
 )
 from app.errors import PlatformError
 from app.platform import approvals, audit, datasets, rbac, transformations
+from app.platform.model_rows import fit_result_of, model_spec_of
 from model_schema import (
-    FIT_RESULT_ADAPTER,
-    MODEL_SPEC_ADAPTER,
     VALID_MODEL_TRANSITIONS,
     ApprovalStatus,
     ArtifactRef,
@@ -212,11 +211,9 @@ def to_model(row: ModelRow, *, flags: tuple[ModelFlag, ...] = ()) -> Model:
         model_family_slug=row.model_family_slug,
         version=row.version,
         status=ModelStatus(row.status),
-        spec=MODEL_SPEC_ADAPTER.validate_python(row.spec),
+        spec=model_spec_of(row),
         spec_hash=row.spec_hash,
-        fit_result=FIT_RESULT_ADAPTER.validate_python(row.fit_result)
-        if row.fit_result
-        else None,
+        fit_result=fit_result_of(row) if row.fit_result else None,
         diagnostics_id=row.diagnostics_id,
         dataset_version_id=row.dataset_version_id,
         parent_model_id=row.parent_model_id,
@@ -679,7 +676,7 @@ async def load_interval_models(
 
 def _bound_alpha(row: ModelRow) -> float:
     """The alpha a stored bound declares, for ordering. Raises if the row is not a bound."""
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+    spec = model_spec_of(row)
     if not isinstance(spec, GbmSpec) or spec.interval_for is None:
         raise PlatformError(
             "MODEL_INTERVAL_PAIR_INVALID",
@@ -727,7 +724,7 @@ async def _refuse_mismatched_interval_model(
             "in this workspace.",
         )
 
-    central_spec = MODEL_SPEC_ADAPTER.validate_python(central.spec)
+    central_spec = model_spec_of(central)
     mismatches = [
         field
         for field, mine, theirs in (
@@ -809,7 +806,7 @@ async def _refuse_mismatched_approximation(
             "the model's own predictions, and a model at `draft` has none.",
         )
 
-    source_spec = MODEL_SPEC_ADAPTER.validate_python(source.spec)
+    source_spec = model_spec_of(source)
     if source_spec.model_type == "glm":
         raise PlatformError(
             "MODEL_APPROXIMATION_INVALID",
@@ -1125,8 +1122,8 @@ async def resolve_offset_model(
             409,
             f"{ref} is not fitted, and the offset is its linear predictor (FR-116).",
         )
-    ref_spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-    ref_fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+    ref_spec = model_spec_of(row)
+    ref_fit = fit_result_of(row)
     if not isinstance(ref_spec, GlmSpec) or not isinstance(ref_fit, GlmFitResult):
         raise PlatformError(
             "MODEL_OFFSET_REF_INVALID",

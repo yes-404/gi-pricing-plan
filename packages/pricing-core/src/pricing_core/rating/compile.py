@@ -70,7 +70,7 @@ from pricing_core.rating.authored import authored_expression_fields
 from pricing_core.rating.inline import inline_mounts, mounted_fragments, selected_purposes
 from pricing_core.rating.ladder import RUNG_ORDER, output_steps_by_name, rung_output_name
 from pricing_core.rating.references import STAMPED_DATE, string_reads
-from pricing_core.rating.stored_payload import stored_payload, validated
+from pricing_core.rating.stored_payload import stored_field, stored_payload, validated
 from pricing_core.rating.vocabulary import check_allow_list
 from pricing_core.safe_error import CodedError
 
@@ -1048,8 +1048,11 @@ def _carry_glm_inputs(
             )
     source = resolved.offset_source
     if source is not None:
-        offset = resolved.payload["spec"]["offset"]
-        payloads[str(offset["offset_model_ref"])] = source.payload
+        pinned = "the pinned model"
+        spec = stored_field(resolved.payload, "spec", artifact=pinned)
+        offset = stored_field(spec, "offset", artifact=pinned)
+        offset_ref = stored_field(offset, "offset_model_ref", artifact=pinned)
+        payloads[str(offset_ref)] = source.payload
         _carry_glm_inputs(payloads, source, ancestry)
 
 

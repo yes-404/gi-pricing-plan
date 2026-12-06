@@ -92,7 +92,7 @@ from model_schema.rating import (
 )
 from pricing_core.rating.compile import Bundle, ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import CompiledBundle
-from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID, validated
 from pricing_core.rating.testing import evaluate_golden_quotes
 from pricing_core.safe_error import safe_error_detail
 
@@ -325,7 +325,11 @@ async def create_rating_version(
     if algorithm_row is not None:
         try:
             check_model_reference_mode(
-                to_schema(row), RatingAlgorithm.model_validate(algorithm_row.content)
+                to_schema(row), validated(
+                    RatingAlgorithm,
+                    algorithm_row.content,
+                    artifact=f"rating_algorithm:{algorithm_row.slug}@{algorithm_row.version}",
+                )
             )
         except ModelReferenceModeError as exc:
             # Authored from the step id and the two declared modes, so input-free by class.
@@ -1268,7 +1272,15 @@ async def _algorithm_of(
             RatingAlgorithmRow.version == algorithm_ref.version,
         )
     )
-    return None if saved is None else RatingAlgorithm.model_validate(saved.content)
+    return (
+        None
+        if saved is None
+        else validated(
+            RatingAlgorithm,
+            saved.content,
+            artifact=f"rating_algorithm:{saved.slug}@{saved.version}",
+        )
+    )
 
 
 async def _structural_diff_gate(

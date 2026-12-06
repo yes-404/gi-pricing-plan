@@ -11,8 +11,11 @@ from uuid import uuid4
 
 import pytest
 
+from app.platform import rate_tables, rating_versions, sub_graphs
+from app.platform.model_rows import fit_result_of, model_spec_of
 from app.platform.modelling import to_factor
 from app.platform.perils import to_structure
+from app.platform.transformations import to_banding, to_grouping
 from pricing_core.safe_error import CodedError
 
 CODE = "STORED_ARTIFACT_PAYLOAD_INVALID"
@@ -49,4 +52,97 @@ def test_a_stored_factor_row_that_no_longer_validates_is_refused() -> None:
     text = _refusal(lambda: to_factor(row))  # type: ignore[arg-type]
     assert text.startswith(f"{CODE}: ")
     assert "factor:driver-age@2" in text
+    assert SENTINEL not in text
+
+
+# The rest of the stored rows the compile resolver and the routes read: each built from a dict
+# that does not validate, none carrying the planted value in the refusal.
+def _row(**fields: Any) -> Any:
+    return SimpleNamespace(**fields)
+
+
+_ROWS: dict[str, tuple[str, Any]] = {
+    "sub-graph": (
+        "sub_graph:cancel@2",
+        lambda: sub_graphs._to_model(_row(slug="cancel", version=2, content={"x": SENTINEL})),
+    ),
+    "banding": (
+        "banding:age-band@1",
+        lambda: to_banding(
+            _row(slug="age-band", version=1, id=uuid4(), dataset_id=uuid4(), body={"x": SENTINEL})
+        ),
+    ),
+    "grouping": (
+        "grouping:region@1",
+        lambda: to_grouping(
+            _row(slug="region", version=1, id=uuid4(), dataset_id=uuid4(), body={"x": SENTINEL})
+        ),
+    ),
+    "model-spec": (
+        "model:motor-freq@3",
+        lambda: model_spec_of(
+            _row(model_family_slug="motor-freq", version=3, spec={"model_type": SENTINEL})
+        ),
+    ),
+    "model-fit-result": (
+        "model:motor-freq@3",
+        lambda: fit_result_of(
+            _row(model_family_slug="motor-freq", version=3, fit_result={"model_type": SENTINEL})
+        ),
+    ),
+}
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize("kind", sorted(_ROWS))
+def test_a_stored_row_of_each_kind_the_resolver_reads_is_refused_when_it_no_longer_validates(
+    kind: str,
+) -> None:
+    artifact, read = _ROWS[kind]
+    text = _refusal(read)
+    assert text.startswith(f"{CODE}: ")
+    assert artifact in text
+    assert SENTINEL not in text
+
+
+class _Session:
+    def __init__(self, found: Any) -> None:
+        self.found = found
+
+    async def scalar(self, *_args: Any) -> Any:
+        return self.found
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+async def test_a_stored_rating_algorithm_row_that_no_longer_validates_is_refused() -> None:
+    saved = _row(slug="motor-gb", version=14, content={"slug": SENTINEL, "steps": SENTINEL})
+    rating_version = _row(algorithm_ref="rating_algorithm:motor-gb@14")
+    try:
+        await rating_versions._algorithm_of(
+            _Session(saved),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            rating_version=rating_version,
+        )
+    except Exception as exc:
+        assert isinstance(exc, CodedError), f"{type(exc).__name__}: {str(exc)[:120]}"  # noqa: PT017
+        text = str(exc)
+    else:
+        raise AssertionError("the read raised nothing")
+    assert text.startswith(f"{CODE}: ")
+    assert "rating_algorithm:motor-gb@14" in text
+    assert SENTINEL not in text
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+async def test_a_stored_rate_table_definition_that_no_longer_validates_is_refused() -> None:
+    row = _row(version_number=3, definition={"slug": SENTINEL})
+    try:
+        await rate_tables._to_version(None, row, None)  # type: ignore[arg-type]
+    except Exception as exc:
+        assert isinstance(exc, CodedError), f"{type(exc).__name__}: {str(exc)[:120]}"  # noqa: PT017
+        text = str(exc)
+    else:
+        raise AssertionError("the read raised nothing")
+    assert text.startswith(f"{CODE}: ")
+    assert "rate_table version 3" in text
     assert SENTINEL not in text

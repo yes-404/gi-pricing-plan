@@ -44,12 +44,26 @@ def validated[M](
         ) from None
 
 
-def stored_payload(payloads: Mapping[str, Any], ref: object) -> Any:
-    """`payloads[str(ref)]`, or the owned refusal when a bundle does not carry it."""
+def stored_payload(payloads: Mapping[str, Any], ref: object) -> Mapping[str, Any]:
+    """`payloads[str(ref)]`, or the owned refusal when a bundle does not carry it as an object."""
     try:
-        return payloads[str(ref)]
+        payload = payloads[str(ref)]
     except KeyError:
+        payload = None
+    if not isinstance(payload, Mapping):
         raise CodedError(
             f"{STORED_PAYLOAD_INVALID}: the stored bundle does not carry the payload of {ref} "
             "(FR-240)"
         ) from None
+    return payload
+
+
+def stored_field(payload: object, field: str, *, artifact: object) -> Any:
+    """`payload[field]`, or the owned refusal when the stored payload of `artifact` is not an
+    object or does not carry the field."""
+    if not isinstance(payload, Mapping) or field not in payload:
+        raise CodedError(
+            f"{STORED_PAYLOAD_INVALID}: the stored payload of {artifact} does not carry "
+            f"{field!r} (FR-240)"
+        ) from None
+    return payload[field]

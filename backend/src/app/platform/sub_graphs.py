@@ -29,6 +29,7 @@ from app.platform.rating_algorithms import (
 )
 from model_schema import ArtifactRef, JobSource, Principal, SubGraph, SubGraphBody, SubGraphCreate
 from pricing_core.rating.compile import fragment_output_type_issues
+from pricing_core.rating.stored_payload import validated
 
 __all__ = [
     "create_sub_graph",
@@ -47,7 +48,11 @@ def _check(body: SubGraphBody) -> None:
 
 
 def _to_model(row: SubGraphVersionRow) -> SubGraph:
-    return SubGraph.model_validate({"slug": row.slug, "version": row.version, **row.content})
+    return validated(
+        SubGraph,
+        {"slug": row.slug, "version": row.version, **row.content},
+        artifact=f"sub_graph:{row.slug}@{row.version}",
+    )
 
 
 async def _latest_version(session: AsyncSession, workspace_id: UUID, slug: str) -> int | None:

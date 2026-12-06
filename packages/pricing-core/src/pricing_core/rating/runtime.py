@@ -88,7 +88,7 @@ from pricing_core.rating.compile import (
     refuse_control_in_features,
 )
 from pricing_core.rating.inline import inline_mounts, mounted_fragments
-from pricing_core.rating.stored_payload import stored_payload, validated
+from pricing_core.rating.stored_payload import stored_field, stored_payload, validated
 from pricing_core.safe_error import CodedError
 
 __all__ = [
@@ -270,7 +270,7 @@ def _expression_node(step_id: str, node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _rate_table_rows(
-    payload: Mapping[str, Any] | None,
+    payload: Mapping[str, Any] | None, *, artifact: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], str]:
     """A `RateTableVersion` payload's rows, as `to_wire` needs them.
 
@@ -280,7 +280,8 @@ def _rate_table_rows(
     if payload is None:
         return [], [], ""
     keys = list(payload.get("keys") or [])
-    value_column = str(payload["value"]["name"])
+    value = stored_field(payload, "value", artifact=artifact)
+    value_column = str(stored_field(value, "name", artifact=artifact))
     rows = list(payload.get("rows") or [])
     return rows, keys, value_column
 
@@ -335,7 +336,7 @@ def _decision_table_node(
                 "this module's docstring."
             )
         ref = str(node["rate_table_ref"])
-        rows, keys, value_column = _rate_table_rows(payloads.get(ref))
+        rows, keys, value_column = _rate_table_rows(payloads.get(ref), artifact=ref)
         key_names = [str(k["name"]) for k in keys]
         inputs = [
             {"id": f"i{i}", "name": name, "field": key_exprs[i] if i < len(key_exprs) else name}
@@ -706,7 +707,9 @@ def _required_slugs(
             continue
         scorer = glm_scorers.get(ref)
         factors = scorer.factors if scorer is not None else ()
-        order = consumed_features(payloads[ref].get("fit_result"))
+        order = consumed_features(
+            stored_field(stored_payload(payloads, ref), "fit_result", artifact=ref)
+        )
         required.update(required_model_inputs(factors, order))
     return frozenset(required)
 
@@ -899,7 +902,9 @@ def _model_call_handler(
         }
         try:
             if step.peril_structure_ref is not None:
-                structure = PerilStructure.model_validate(payloads[ref_str])
+                structure = validated(
+                    PerilStructure, stored_payload(payloads, ref_str), artifact=ref_str
+                )
                 composed: float | Decimal = _score_peril_structure(
                     step, structure, payloads, boosters, glm_scorers, feature_row, context
                 )
@@ -1047,9 +1052,19 @@ def _glm_scorer(
     payloads: Mapping[str, Any],
     ancestry: Mapping[UUID, tuple[Grouping, ...]] | None = None,
 ) -> _GlmScorer:
-    payload = payloads[ref]
-    fit = validated(FIT_RESULT_ADAPTER, payload["fit_result"], artifact=ref, name="a fit result")
-    spec = validated(MODEL_SPEC_ADAPTER, payload["spec"], artifact=ref, name="a model spec")
+    payload = stored_payload(payloads, ref)
+    fit = validated(
+        FIT_RESULT_ADAPTER,
+        stored_field(payload, "fit_result", artifact=ref),
+        artifact=ref,
+        name="a fit result",
+    )
+    spec = validated(
+        MODEL_SPEC_ADAPTER,
+        stored_field(payload, "spec", artifact=ref),
+        artifact=ref,
+        name="a model spec",
+    )
     if not isinstance(fit, GlmFitResult) or not isinstance(spec, GlmSpec):
         raise ValueError(f"{ref} is not a GLM with a GLM spec (FR-193)")
     carried = _carried(payloads, "factor", Factor)
@@ -1113,7 +1128,7 @@ def load_glm_scorers(
         for ref in step_model_refs(step, payloads):
             if ref in scorers or ref not in payloads:
                 continue
-            if (payloads[ref].get("fit_result") or {}).get("model_type") == "glm":
+            if (stored_payload(payloads, ref).get("fit_result") or {}).get("model_type") == "glm":
                 scorers[ref] = _glm_scorer(ref, payloads, ancestry)
     return scorers
 
@@ -1142,7 +1157,12 @@ def refuse_control_in_bundle(
     for ref, scorer in scorers.items():
         for chained_ref, chained in scorer_chain(ref, scorer):
             refuse_control_in_features(
-                chained_ref, payloads[chained_ref].get("fit_result"), chained.factors, pool
+                chained_ref,
+                stored_field(
+                    stored_payload(payloads, chained_ref), "fit_result", artifact=chained_ref
+                ),
+                chained.factors,
+                pool,
             )
 
 
@@ -1177,10 +1197,10 @@ def _load_boosters(
         for ref_str in step_model_refs(step, payloads):
             if ref_str in boosters:
                 continue
-            fit_result = payloads[ref_str].get("fit_result", {})
-            model_type = fit_result.get("model_type")
+            fit_result = stored_payload(payloads, ref_str).get("fit_result", {})
+            model_type = fit_result.get("model_type") if isinstance(fit_result, Mapping) else None
             if model_type in ("xgboost", "lightgbm"):
-                booster_text = fit_result["booster_content"]
+                booster_text = stored_field(fit_result, "booster_content", artifact=ref_str)
                 boosters[ref_str] = load_gbm_booster(
                     model_type, booster_text.encode("utf-8"), nthread=1
                 )

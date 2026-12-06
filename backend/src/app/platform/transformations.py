@@ -55,6 +55,7 @@ from pricing_core.modelling import (
     propose_grouping,
     source_columns_of,
 )
+from pricing_core.rating.stored_payload import validated
 
 __all__ = [
     "create_banding",
@@ -74,14 +75,18 @@ __all__ = [
 
 
 def to_banding(row: BandingRow) -> Banding:
-    return Banding.model_validate(
-        {**row.body, "id": row.id, "version": row.version, "dataset_id": row.dataset_id}
+    return validated(
+        Banding,
+        {**row.body, "id": row.id, "version": row.version, "dataset_id": row.dataset_id},
+        artifact=f"banding:{row.slug}@{row.version}",
     )
 
 
 def to_grouping(row: GroupingRow) -> Grouping:
-    return Grouping.model_validate(
-        {**row.body, "id": row.id, "version": row.version, "dataset_id": row.dataset_id}
+    return validated(
+        Grouping,
+        {**row.body, "id": row.id, "version": row.version, "dataset_id": row.dataset_id},
+        artifact=f"grouping:{row.slug}@{row.version}",
     )
 
 
