@@ -208,7 +208,7 @@ def _source_view(row: SourceRow) -> SourceView:
 @router.post(
     "/sources/{source_id}/preview",
     summary="Preview a source without creating a version",
-    responses=problems(401, 403, 404, 413, 422),
+    responses=problems(401, 403, 404, 413, 422, 503),
 )
 async def preview_source(
     source_id: UUID,
