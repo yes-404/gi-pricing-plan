@@ -45,6 +45,10 @@ __all__ = [
 #: holds the same literal, and a test pins the two.
 APPROVAL_GUARD_SQLSTATE: Final = "GP001"
 
+#: PostgreSQL's `deadlock_detected`. It aborts exactly one of the transactions that wait on each
+#: other, and the abort is nothing the client did: it is told to try again (#1888 option (d)).
+DEADLOCK_SQLSTATE: Final = "40P01"
+
 _log = get_logger("app.errors")
 
 PROBLEM_MEDIA_TYPE: Final = "application/problem+json"
@@ -477,6 +481,27 @@ _GENERIC_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # reference. Deliberately not in a spec's error block (the maintainer's ruling,
         # 2026-11-14): no client can act on it.
         "BLOB_REFERENCE_INVARIANT_BREACHED",
+        # The blob collector's refusals (#1504 slice 3b-1, #1855 (iv), (v); FR-420). Each is a
+        # rolled-back run in which nothing was deleted. `BLOB_GC_LOCK_TIMEOUT`: a lock was not
+        # available within `GC_LOCK_TIMEOUT_S`, which is how a caller that holds an open
+        # transaction shows itself. `BLOB_GC_OWNER_APPEARED`: an owner row naming a digest the run
+        # deleted committed during the run. `BLOB_GC_CUTOFF_TOO_RECENT`: the database refused a
+        # cutoff inside its one-day floor. Raised only by `BlobStore.collect_garbage`, which has
+        # no client: a Job that runs it reports the code in its result.
+        "BLOB_GC_LOCK_TIMEOUT",
+        "BLOB_GC_OWNER_APPEARED",
+        "BLOB_GC_CUTOFF_TOO_RECENT",
+        # `BLOB_GC_UNNAMED_BLOB`: the function held a blob created before the cutoff whose count is
+        # above zero and that no owner place, edge or pin names. An internal invariant check
+        # (500): the function never collects such a blob and the rest of the run is committed;
+        # the collector then ends the run with this code, carrying the digests (ids only).
+        "BLOB_GC_UNNAMED_BLOB",
+        # #1888 option (d): PostgreSQL aborted this request's transaction as a deadlock victim.
+        # A route answers 409 with it and a Job fails with it; a Job's message says what to check
+        # (an earlier step may have committed) before the Job is submitted again. Nothing is
+        # retried automatically, and a Job's `retryable` stays False (it says whether the
+        # platform will try again).
+        "CONCURRENT_WRITE_RETRY",
         # `03` FR-240's bundle comparison at load (#1907): the bundle a Rating Version names does
         # not match the hash recorded for it. An internal integrity error (500), recorded in
         # prose in `03` FR-267, never in a spec's client-facing error block.
@@ -683,8 +708,23 @@ async def _handle_database_error(request: Request, exc: DBAPIError) -> JSONRespo
     permission problem. The code is kept so the defect is named, and it is logged at ERROR
     with the table and ref from the trigger's DETAIL. The response text is fixed: the
     driver's message can carry bound values.
+
+    **A deadlock is a conflict to send again, not a defect** (#1888 option (d)): SQLSTATE `40P01`
+    answers 409 `CONCURRENT_WRITE_RETRY`, and nothing is retried by the platform, so no handler
+    re-runs and no side effect repeats. It is logged at WARNING so the refusals can be counted.
     """
-    if getattr(exc.orig, "sqlstate", None) != APPROVAL_GUARD_SQLSTATE:
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    if sqlstate == DEADLOCK_SQLSTATE:
+        _log.warning("a write was refused as a deadlock", extra={"path": request.url.path})
+        conflict = PlatformError(
+            "CONCURRENT_WRITE_RETRY",
+            "The write conflicted with another one",
+            status.HTTP_409_CONFLICT,
+            "Another request was writing the same data at the same time and this one lost. "
+            "Nothing was written. Send the request again.",
+        ).to_problem(instance=request.url.path)
+        return problem_response(conflict)
+    if sqlstate != APPROVAL_GUARD_SQLSTATE:
         raise exc
     detail = getattr(exc.orig, "detail", None) or getattr(
         getattr(exc.orig, "__cause__", None), "detail", None
