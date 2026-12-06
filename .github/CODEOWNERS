@@ -74,6 +74,8 @@
 /backend/src/app/platform/validation_rules.py              @yes-404
 /backend/tests/test_dataset_scoped_writes.py               @yes-404
 /backend/tests/test_route_scope_guard.py                   @yes-404
+# the validation worker's use-time check of a rule set's reference Dataset Version (01 FR-57)
+/backend/src/app/worker/data_handlers.py                   @yes-404
 # the database's least-privilege check on the connecting role
 /backend/src/app/db/immutability.py                        @yes-404
 # the application's login role, and the script that provisions it
