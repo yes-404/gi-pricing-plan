@@ -143,6 +143,8 @@ def _field_strategy(field: InputContractField) -> st.SearchStrategy[Any]:
         base = st.dates(min_value=date(2000, 1, 1), max_value=date(2100, 12, 31)).map(
             lambda d: d.isoformat()
         )
+    elif field.domain:
+        base = st.sampled_from(field.domain)
     elif field.pattern is not None:
         base = st.from_regex(field.pattern, fullmatch=True)
     else:

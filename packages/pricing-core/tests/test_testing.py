@@ -455,6 +455,30 @@ def test_a_decimal_input_with_no_two_place_value_between_its_bounds_is_refused()
         generate_contexts(contract, 5, 1)
 
 
+@pytest.mark.req("FR-261")
+def test_a_string_input_with_a_declared_domain_is_sampled_from_it() -> None:
+    """A `string` input that declares a `domain` is sampled from that list, as an `enum` is.
+    Arbitrary text misses every table lookup of such an input, so each generated case fails
+    for a reason that has nothing to do with the algorithm. The list wins over a `pattern`,
+    and an empty list is no domain (the string is then sampled as before)."""
+    from model_schema.rating import InputContractField
+    from pricing_core.rating.testing import generate_contexts
+
+    domain = ["a", "b", "c"]
+    contract = [InputContractField.model_validate(
+        {"name": "x", "type": "string", "domain": domain})]
+    values = {c.inputs["x"] for c in generate_contexts(contract, 40, 1)}
+    assert values <= set(domain)
+    assert values == set(domain)
+
+    with_pattern = [InputContractField.model_validate(
+        {"name": "x", "type": "string", "domain": domain, "pattern": "^[0-9]+$"})]
+    assert {c.inputs["x"] for c in generate_contexts(with_pattern, 40, 1)} <= set(domain)
+
+    empty = [InputContractField.model_validate({"name": "x", "type": "string", "domain": []})]
+    assert generate_contexts(empty, 5, 1)
+
+
 # --- DP-S3-5/6/7: the monotone grid is uniform + sampled, and never passes vacuously -----------
 
 _BAND_RISK = "driver_age >= {lo} and driver_age < {hi} ? 1000 : 1500"
