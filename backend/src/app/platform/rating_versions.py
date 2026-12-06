@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -92,6 +92,7 @@ from model_schema.rating import (
 )
 from pricing_core.rating.compile import Bundle, ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import CompiledBundle
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
 from pricing_core.rating.testing import evaluate_golden_quotes
 from pricing_core.safe_error import safe_error_detail
 
@@ -845,6 +846,29 @@ class WorkspaceResolver:
         )
 
 
+#: A code a compile refuses with a status other than 422. The request is well formed and the
+#: stored state is what refuses it, so one code has one status on every route (FR-240).
+_COMPILE_REFUSAL_STATUS: Final[dict[str, int]] = {STORED_PAYLOAD_INVALID: 409}
+
+
+def compile_refusal(exc: ValueError) -> PlatformError:
+    """The answer to a compile that raised `exc`: its own code when it carries one, else the
+    generic `BUNDLE_COMPILE_FAILED`.
+
+    FD-1589 row 1 (NFR-499): `str(exc)` of a pydantic `ValidationError` prints the failing
+    input, and this detail is stored in the Job error that `GET /jobs/{id}` serves. The
+    allow-list renders a `CodedError` as `CODE: message` (the form partitioned below) and a
+    `ValidationError` input-free; any other `ValueError` keeps only its type name.
+    """
+    text = safe_error_detail(exc) or type(exc).__name__
+    code, _, detail = text.partition(": ")
+    if not (code.isupper() and "_" in code):
+        code, detail = "BUNDLE_COMPILE_FAILED", text
+    return PlatformError(
+        code, code.replace("_", " ").title(), _COMPILE_REFUSAL_STATUS.get(code, 422), detail
+    )
+
+
 async def compile_rating_version(
     session: AsyncSession,
     *,
@@ -872,17 +896,7 @@ async def compile_rating_version(
             schema, WorkspaceResolver(session, workspace_id, blob_store)
         )
     except ValueError as exc:
-        # FD-1589 row 1 (NFR-499): `str(exc)` of a pydantic `ValidationError` prints the failing
-        # input, and this detail is stored in the Job error that `GET /jobs/{id}` serves. The
-        # allow-list renders a `CodedError` as `CODE: message` (the form partitioned below) and a
-        # `ValidationError` input-free; any other `ValueError` keeps only its type name.
-        text = safe_error_detail(exc) or type(exc).__name__
-        code, _, detail = text.partition(": ")
-        if not (code.isupper() and "_" in code):
-            code, detail = "BUNDLE_COMPILE_FAILED", text
-        raise PlatformError(
-            code, code.replace("_", " ").title(), 422, detail
-        ) from exc
+        raise compile_refusal(exc) from exc
     row.bundle = {
         "content_hash": bundle.content_hash,
         "bytes": len(bundle.model_dump_json().encode()),

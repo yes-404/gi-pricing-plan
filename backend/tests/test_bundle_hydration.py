@@ -509,11 +509,25 @@ UNPINNED_ROWS: dict[str, Callable[[], Bundle]] = {
 }
 
 
+def _no_algorithm_payload_bundle() -> Bundle:
+    """A Bundle that passes its hash check and carries no payload for its own algorithm (#2017)."""
+    raw = _clean_raw()
+    del raw["resolved_payloads"][raw["algorithm_ref"]]
+    return Bundle.model_validate(raw)
+
+
+def _malformed_algorithm_payload_bundle() -> Bundle:
+    raw = _clean_raw()
+    raw["resolved_payloads"][raw["algorithm_ref"]] = {"slug": "x", "steps": "SENTINEL-3f9a"}
+    return Bundle.model_validate(raw)
+
+
 #: One row per load-guard code: a Bundle `load_bundle` refuses with it.
 GUARD_ROWS: dict[str, Callable[[], Bundle]] = {
     "CONTROL_FACTOR_IN_RATEABLE_PATH": lambda: _bundle("offender.bundle.json"),
     "MODEL_TERM_UNRESOLVED": _unproducible_bundle,
     "RATING_VERSION_UNPINNED": _offset_source_absent_bundle,
+    "STORED_ARTIFACT_PAYLOAD_INVALID": _no_algorithm_payload_bundle,
 }
 
 
@@ -544,6 +558,34 @@ async def test_every_load_guard_code_is_a_409_and_one_audit_event(
     assert events[0]["after"]["bundle_hash"] == bundle.content_hash
     if code == "MODEL_TERM_UNRESOLVED":
         assert "region_x_yoa[C | 2011]" in events[0]["after"]["refusal"]
+
+
+@pytest.mark.req("FR-240", "FR-243", "FR-267", "NFR-499")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "build", [_no_algorithm_payload_bundle, _malformed_algorithm_payload_bundle],
+    ids=["no-algorithm-payload", "malformed-algorithm-payload"],
+)
+async def test_a_stored_bundle_that_cannot_be_built_is_a_409_refusal_with_one_event_and_no_value(
+    build: Callable[[], Bundle], events: list[dict[str, Any]]
+) -> None:
+    """#2017: after its hash check a stored bundle is built; one that cannot be built is the
+    condition `rating_version.load_refused` records. It answered 500 and wrote no event."""
+    refusal: BaseException | None = None
+    try:
+        await hydrate(
+            build(),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    except BaseException as exc:
+        refusal = exc
+    assert isinstance(refusal, PlatformError), repr(refusal)[:120]
+    assert (refusal.code, refusal.status_code) == ("STORED_ARTIFACT_PAYLOAD_INVALID", 409)
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    assert "SENTINEL-3f9a" not in str(refusal.detail) + str(events[0]["after"]["refusal"])
 
 
 @pytest.mark.req("FR-243")

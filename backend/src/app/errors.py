@@ -359,6 +359,9 @@ RATING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # Bundle compilation (W9-3).
         "RATING_VERSION_UNPINNED",
         "BUNDLE_COMPILE_FAILED",
+        # FR-240 and FR-267 (#1716, #2017): a stored payload of a pinned artifact that no longer
+        # validates, at compile and at load, 409 on every route.
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
         # A deploy into an approval-gated Environment without an approved, unexecuted
         # Deployment Request (FR-267, `RL-1301` A.5; WK-674 Slice 2).
         "DEPLOY_REQUIRES_APPROVAL",

@@ -88,6 +88,7 @@ from pricing_core.rating.compile import (
     refuse_control_in_features,
 )
 from pricing_core.rating.inline import inline_mounts, mounted_fragments
+from pricing_core.rating.stored_payload import stored_payload, validated
 from pricing_core.safe_error import CodedError
 
 __all__ = [
@@ -676,7 +677,11 @@ def step_model_refs(step: RatingModelCallStep, payloads: Mapping[str, Any]) -> l
     if step.model_ref is not None:
         return [str(step.model_ref)]
     assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-    structure = PerilStructure.model_validate(payloads[str(step.peril_structure_ref)])
+    structure = validated(
+        PerilStructure,
+        stored_payload(payloads, step.peril_structure_ref),
+        artifact=step.peril_structure_ref,
+    )
     return [str(ref) for ref in peril_component_refs(structure)]
 
 
@@ -1247,7 +1252,11 @@ def _check_graph_matches_inlined_algorithm(graph: JdmGraph, algorithm: RatingAlg
 def inlined_algorithms(bundle: Bundle) -> tuple[RatingAlgorithm, dict[str, RatingAlgorithm]]:
     """The base algorithm a `Bundle` is scored by and one per purpose its mounts select, each
     re-inlined from the payloads the Bundle already carries (`load_bundle`'s own first step)."""
-    stored = RatingAlgorithm.model_validate(bundle.resolved_payloads[bundle.algorithm_ref])
+    stored = validated(
+        RatingAlgorithm,
+        stored_payload(bundle.resolved_payloads, bundle.algorithm_ref),
+        artifact=bundle.algorithm_ref,
+    )
     fragments = mounted_fragments(stored, bundle.pins, bundle.resolved_payloads)
     algorithm = inline_mounts(stored, fragments)
     purpose_algorithms = {

@@ -205,8 +205,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         " step and field (the caller's own artifact; a keyed map's key may appear);"
         " no quote is involved",
     ),
-    ("backend/src/app/platform/rating_versions.py", "compile_rating_version", _DYNAMIC): (
-        frozenset({"code.replace('_', ' ').title()", "detail"}),
+    ("backend/src/app/platform/rating_versions.py", "compile_refusal", _DYNAMIC): (
+        frozenset({
+            "code.replace('_', ' ').title()", "detail",
+            "_COMPILE_REFUSAL_STATUS.get(code, 422)",
+        }),
         "compile time: an artifact-level error from `compile_bundle`"
         " (test_error_sinks.py `_SINKS`)",
     ),

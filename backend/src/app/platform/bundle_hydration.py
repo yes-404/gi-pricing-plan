@@ -56,6 +56,7 @@ LOAD_GUARD_CODES: Mapping[str, str] = {
     "CONTROL_FACTOR_IN_RATEABLE_PATH": "A stored bundle prices on a control-intent Factor",
     "MODEL_TERM_UNRESOLVED": "A stored bundle prices a level its Factor cannot produce",
     "RATING_VERSION_UNPINNED": "A stored bundle does not carry what it pins",
+    "STORED_ARTIFACT_PAYLOAD_INVALID": "A stored bundle carries a payload that does not validate",
 }
 #: The Audit Event action for a refused load (`03` §4.3, NFR-498).
 REFUSAL_ACTION = "rating_version.load_refused"
