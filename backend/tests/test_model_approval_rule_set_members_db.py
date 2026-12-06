@@ -27,6 +27,7 @@ from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import approvals as approval_service
 from app.platform import modelling as service
+from app.platform import validation_rules as rules
 from model_schema import DecisionKind, ModelStatus
 
 
@@ -54,9 +55,7 @@ async def _member_rule_ids(database: Database, model_id: UUID) -> list[UUID]:
         assert report is not None
         rule_set = await session.get(ValidationRuleSetRow, report.rule_set_id)
         assert rule_set is not None
-        return [
-            UUID(entry["rule_id"]) for entry in rule_set.body["rules"] if entry.get("enabled", True)
-        ]
+        return [member.rule_id for member in rules._members(rule_set) if member.enabled]
 
 
 async def _approve(database: Database, workspace_id: UUID, approver, request_id: UUID):
