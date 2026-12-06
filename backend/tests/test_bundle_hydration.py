@@ -938,3 +938,29 @@ async def test_a_stored_nested_sub_graph_payload_at_load_is_a_409_with_one_event
     assert "SENTINEL-3f9a" not in str(refused.value)
     assert [e["action"] for e in events] == [REFUSAL_ACTION]
     assert "SENTINEL-3f9a" not in str(events[0])
+
+
+@pytest.mark.req("FR-239", "FR-240", "FR-243", "NFR-499")
+@pytest.mark.asyncio
+async def test_an_invalid_carried_grouping_payload_is_a_409_with_one_event_and_no_value(
+    events: list[dict[str, Any]],
+) -> None:
+    """The ancestry record's read of a carried `grouping:` payload that does not validate is the
+    owned stored-payload refusal: 409, one `rating_version.load_refused` event, no stored value."""
+    raw = json.loads((FIXTURES / "chained-parent-carried.bundle.json").read_text())
+    raw["resolved_payloads"]["grouping:fine@1"] = {"name": "SENTINEL-3f9a"}
+    with pytest.raises(PlatformError) as refused:
+        await hydrate(
+            Bundle.model_validate(raw),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
+    assert "SENTINEL-3f9a" not in str(refused.value)
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    assert "SENTINEL-3f9a" not in str(events[0])
