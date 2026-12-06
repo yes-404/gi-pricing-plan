@@ -288,6 +288,12 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   proxy never answers first: nginx's default of 1 MiB would return its own HTML `413`. A tested
   default is held to both files; **a deployer who raises `GIP_MAX_UPLOAD_BODY_MIB` raises both
   nginx values to the new limit plus 1 MiB**, and nothing in the stack does it for them.
+- **Workbook expansion limit** (FR-2188): a workbook upload is refused with `413` once its
+  contents expand past `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` in total (default 128, at most 2048);
+  a `.xlsx.gz` or `.xlsx.zst` is held to the same limit, and a rate-table import to 32 MiB. The
+  limit is applied to the compressed upload after the body limit above, so it needs no proxy
+  change. A read waits for one of a few reader threads: when they are all busy the API answers
+  `503` `UPLOAD_READ_BUSY` with `Retry-After: 5`.
 - **`worker`** runs Celery with a container `mem_limit`; a Job's own `resource_budget.memory_gb`
   is checked inside the process and fails the Job naming the budget (FR-412, FR-415).
 - **`scheduler`** is the Celery beat process (FR-432, FR-413, FR-406): the outbox relay is a beat
