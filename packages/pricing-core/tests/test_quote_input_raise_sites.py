@@ -190,7 +190,7 @@ _INPUT_FREE = {
     ("rating/inline.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)
     ("rating/inline.py", "_port_mapping"): 4,  # mount point and port names
     ("rating/inline.py", "_inline_one"): 1,  # mount point and port names
-    ("rating/inline.py", "mounted_fragments"): 3,  # mount point, artifact ref
+    ("rating/inline.py", "mounted_fragments"): 2,  # mount point, artifact ref
     ("rating/inline.py", "inline_mounts"): 3,  # mount point, artifact ref, namespaced names
 }
 #: The functions holding the quote-input sites, whose count must equal the cases.

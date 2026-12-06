@@ -113,11 +113,6 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         }),
         "the 413 title constant, the status, and the configured byte limit; no quote input",
     ),
-    ("backend/src/app/platform/sub_graphs.py", "_to_model", _DYNAMIC): (
-        frozenset(),
-        "the depth refusal of a stored sub-graph row names the artifact's slug and version "
-        "(an `ArtifactRef` text), never a stored value",
-    ),
     ("backend/src/app/errors.py", "_handle_coded_error", _DYNAMIC): (
         frozenset({"detail"}),
         "reached only for a `CodedError` whose code is `STORED_ARTIFACT_PAYLOAD_INVALID`: its "

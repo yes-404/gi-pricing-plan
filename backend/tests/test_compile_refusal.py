@@ -65,8 +65,9 @@ def test_any_other_coded_error_that_reaches_a_route_is_still_an_unexpected_failu
 
 
 @pytest.mark.req("FR-240", "FR-445")
+@pytest.mark.parametrize("code", sorted(_KNOWN_CODES - {"STORED_ARTIFACT_PAYLOAD_INVALID"}))
 def test_any_other_coded_error_is_logged_by_the_trace_middleware_with_its_trace_id(
-    caplog: pytest.LogCaptureFixture,
+    code: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The handler leaves a non-owned `CodedError` to the middleware: its ERROR log and trace id."""
     app = FastAPI()
@@ -75,7 +76,7 @@ def test_any_other_coded_error_is_logged_by_the_trace_middleware_with_its_trace_
 
     @app.get("/boom")
     async def boom() -> None:
-        raise CodedError("RATING_VERSION_UNPINNED: nothing")
+        raise CodedError(f"{code}: nothing")
 
     with caplog.at_level(logging.ERROR):
         response = TestClient(app, raise_server_exceptions=False).get("/boom")
@@ -83,9 +84,8 @@ def test_any_other_coded_error_is_logged_by_the_trace_middleware_with_its_trace_
     assert response.status_code == 500
     assert body["code"] == "INTERNAL_ERROR"
     assert body["trace_id"]
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
-        "request failed"
-    ]
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [(r.name, r.getMessage()) for r in errors] == [("app.request", "request failed")], code
 
 
 OWNED = "STORED_ARTIFACT_PAYLOAD_INVALID"

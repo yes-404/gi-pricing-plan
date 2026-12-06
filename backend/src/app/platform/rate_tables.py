@@ -112,7 +112,7 @@ from pricing_core.rate_tables.weights import (
 )
 from pricing_core.rating.analysis import PortfolioFrameError, read_portfolio
 from pricing_core.rating.stored_payload import validated
-from pricing_core.safe_error import safe_error_detail
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 #: The plan's four named validation codes → 03 §5.2 module codes (RATE_TABLE_INCOMPLETE,
 #: RATE_TABLE_KEY_DUPLICATE). NULL_VALUE and OUT_OF_BOUNDS are completeness failures.
@@ -521,7 +521,7 @@ async def diff(
                 session, workspace_id=workspace_id, version_id=portfolio_dataset_version_id
             )
 
-        table = _definition_of(version_row)
+        table = _definition_of(version_row, slug)
         current_cells = await _load_cells_of(
             session, version_row, table, blob_store
         )
@@ -832,7 +832,7 @@ async def build_cells_artifact(
             await check_portfolio(
                 session, workspace_id=workspace_id, version_id=portfolio_dataset_version_id
             )
-        table = _definition_of(version_row)
+        table = _definition_of(version_row, slug)
         cells, weighted = await _all_cells(
             session, blob_store, workspace_id=workspace_id, version_row=version_row,
             baseline_row=baseline_row, table=table,
@@ -1268,7 +1268,7 @@ async def read_definition(
     async with database.session() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        return _definition_of(version_row)
+        return _definition_of(version_row, slug)
 
 
 def _cells_in_key_order(
@@ -1299,7 +1299,7 @@ async def cells_page(
     async with database.session() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        table = _definition_of(version_row)
+        table = _definition_of(version_row, slug)
         cells = await _load_cells_of(session, version_row, table, blob_store)
     ordered = _cells_in_key_order(cells, [key.name for key in table.keys])
     total = len(ordered)
@@ -1314,10 +1314,13 @@ async def cells_page(
     )
 
 
-def _definition_of(version_row: RateTableVersionRow) -> RateTable:
+def _definition_of(version_row: RateTableVersionRow, slug: str | None = None) -> RateTable:
     """The stored definition of a version, read through the one stored-payload helper (FR-240)."""
+    name = f"rate_table:{slug}@{version_row.version_number}" if slug else None
     return validated(
-        RateTable, version_row.definition, artifact=f"rate_table version {version_row.version_number}"
+        RateTable,
+        version_row.definition,
+        artifact=name or f"rate_table version {version_row.version_number}",
     )
 
 
@@ -1332,7 +1335,12 @@ async def _to_version(
     (PARQUET_CELLS_UNAVAILABLE), and the persistence path re-decides storage
     against the threshold (DP2), so the in-memory claim is never stored.
     """
-    table = _definition_of(version_row)
+    try:
+        table = _definition_of(version_row)
+    except CodedError:
+        # Only the refusal path looks the table's slug up, so the message names the artifact.
+        table_row = await session.get(RateTableRow, version_row.rate_table_id)
+        table = _definition_of(version_row, table_row.slug if table_row is not None else None)
     cells = await _load_cells_of(session, version_row, table, blob_store)
     return RateTableVersion(
         slug=table.slug,

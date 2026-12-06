@@ -195,10 +195,10 @@ def mounted_fragments(
 
     Refuses a mount whose ref is not a `sub_graph`, or is not among the Rating Version's pins at
     that exact version (`RL-1309` G1, `RATING_VERSION_UNPINNED`), or whose payload is not a valid
-    Sub-graph Version (`STORED_ARTIFACT_PAYLOAD_INVALID` when absent or malformed; a payload that
-    mounts another, which the shape has no field for, stays `VALIDATION_FAILED`, `RL-1309`
-    DP-4). `compile_bundle` calls it on the resolver's payloads and `load_bundle` on the bundle's,
-    so both read the same fragment.
+    Sub-graph Version (`STORED_ARTIFACT_PAYLOAD_INVALID` when absent or malformed; a stored payload
+    that mounts another is malformed, since the API refuses to save one: the depth rule of `RL-1309`
+    DP-4 answers `VALIDATION_FAILED` on the request path only). `compile_bundle` calls it on the
+    resolver's payloads and `load_bundle` on the bundle's, so both read the same fragment.
     """
     pinned = {str(ref) for ref in pins.sub_graphs}
     fragments: dict[str, SubGraph] = {}
@@ -217,14 +217,7 @@ def mounted_fragments(
             )
         if key in fragments:
             continue
-        payload = stored_payload(payloads, key)
-        if isinstance(payload, Mapping) and "sub_graphs" in payload:
-            _raise_named(
-                "VALIDATION_FAILED",
-                f"{mount.ref} is not a valid Sub-graph Version: its shape holds no sub-graphs "
-                "of its own, so depth is 1 (FR-217, RL-1309 DP-4)",
-            )
-        fragments[key] = validated(SubGraph, payload, artifact=key)
+        fragments[key] = validated(SubGraph, stored_payload(payloads, key), artifact=key)
     return fragments
 
 

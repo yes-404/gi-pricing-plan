@@ -239,12 +239,10 @@ def test_the_algorithm_fixture_still_validates() -> None:
 
 
 @pytest.mark.req("FR-217", "FR-240", "NFR-499")
-async def test_a_sub_graph_payload_that_mounts_another_stays_the_depth_refusal() -> None:
-    """The depth rule is about what a sub-graph may mount, not a malformed stored payload."""
-    refusal = await _refusal(lambda: _mounted({SUB_GRAPH: {"sub_graphs": [{"ref": SENTINEL}]}}))
-    text = str(refusal)
-    assert text.startswith("VALIDATION_FAILED: "), text[:120]
-    assert SENTINEL not in text
+async def test_a_stored_sub_graph_payload_that_mounts_another_is_the_owned_refusal() -> None:
+    """The API refuses to save a nested mount, so a stored payload holding one is corrupt."""
+    nested = {SUB_GRAPH: {"sub_graphs": [{"ref": SENTINEL}]}}
+    _holds(await _refusal(lambda: _mounted(nested)), SUB_GRAPH)
 
 
 @pytest.mark.parametrize(

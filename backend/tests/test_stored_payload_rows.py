@@ -112,6 +112,9 @@ class _Session:
     async def scalar(self, *_args: Any) -> Any:
         return self.found
 
+    async def get(self, *_args: Any) -> Any:
+        return self.found
+
 
 @pytest.mark.req("FR-240", "NFR-499")
 async def test_a_stored_rating_algorithm_row_that_no_longer_validates_is_refused() -> None:
@@ -135,31 +138,29 @@ async def test_a_stored_rating_algorithm_row_that_no_longer_validates_is_refused
 
 @pytest.mark.req("FR-240", "NFR-499")
 async def test_a_stored_rate_table_definition_that_no_longer_validates_is_refused() -> None:
-    row = _row(version_number=3, definition={"slug": SENTINEL})
+    row = _row(version_number=3, rate_table_id=uuid4(), definition={"slug": SENTINEL})
     try:
-        await rate_tables._to_version(None, row, None)  # type: ignore[arg-type]
+        await rate_tables._to_version(_Session(_row(slug="motor-expense")), row, None)  # type: ignore[arg-type]
     except Exception as exc:
         assert isinstance(exc, CodedError), f"{type(exc).__name__}: {str(exc)[:120]}"  # noqa: PT017
         text = str(exc)
     else:
         raise AssertionError("the read raised nothing")
     assert text.startswith(f"{CODE}: ")
-    assert "rate_table version 3" in text
+    assert "rate_table:motor-expense@3" in text
     assert SENTINEL not in text
 
 
 @pytest.mark.req("FR-217", "FR-240", "NFR-499")
-def test_a_stored_sub_graph_row_that_mounts_another_stays_the_depth_refusal() -> None:
-    """The depth rule is about what a sub-graph may mount, not a stored payload that fails to
-    validate: the resolver's read answers `VALIDATION_FAILED`, not the owned code."""
-    row = _row(slug="cancel", version=2, content={"sub_graphs": [{"ref": SENTINEL}]})
-    try:
-        sub_graphs._to_model(row)
-    except Exception as exc:
-        assert isinstance(exc, CodedError), f"{type(exc).__name__}: {str(exc)[:120]}"  # noqa: PT017
-        text = str(exc)
-    else:
-        raise AssertionError("the read raised nothing")
-    assert text.startswith("VALIDATION_FAILED: "), text[:120]
+@pytest.mark.parametrize(
+    "content", [{"sub_graphs": [{"ref": SENTINEL}]}, None, 7], ids=["mounts-another", "none", "int"]
+)
+def test_a_stored_sub_graph_row_that_mounts_another_or_is_not_an_object_is_refused(
+    content: Any,
+) -> None:
+    """The API refuses to save a nested mount, so a stored row that holds one is corrupt (FR-240);
+    a row whose content is not an object is refused the same way, never a `TypeError`."""
+    text = _refusal(lambda: sub_graphs._to_model(_row(slug="cancel", version=2, content=content)))
+    assert text.startswith(f"{CODE}: ")
     assert "sub_graph:cancel@2" in text
     assert SENTINEL not in text
