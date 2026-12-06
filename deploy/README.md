@@ -292,7 +292,8 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   contents expand past `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` in total (default 128, at most 2048);
   a `.xlsx.gz` or `.xlsx.zst` is held to the same limit, and a rate-table import to 32 MiB. The
   limit is applied to the compressed upload after the body limit above, so it needs no proxy
-  change. A read waits for one of a few reader threads: when they are all busy the API answers
+  change. Set `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` on the API and on the worker: the worker reads its
+  own environment. A read waits for one of a few reader threads: when they are all busy the API answers
   `503` `UPLOAD_READ_BUSY` with `Retry-After: 5`.
 - **`worker`** runs Celery with a container `mem_limit`; a Job's own `resource_budget.memory_gb`
   is checked inside the process and fails the Job naming the budget (FR-412, FR-415).
