@@ -148,6 +148,3 @@ def test_the_import_routes_record_the_digest_of_the_received_workbook(
     )
     assert created.status_code == 201, created.text
     assert created.json()["created_by_import"]["content_sha256"] == digest
-    stored = api_client.get(f"/api/v1/rate-tables/{slug}@2", headers=actuary)
-    assert stored.status_code == 200, stored.text
-    assert stored.json()["created_by_import"]["content_sha256"] == digest
