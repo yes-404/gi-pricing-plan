@@ -430,6 +430,8 @@ The authentication library's cache of the OIDC issuer's signing keys is a cache 
 >
 > **Amended 2026-11-21 (#1505, the maintainer's decision of 2026-11-21 (issue comment 7060618416), answer 2).** The cache hit-rate family is now specified, though not the scoring-latency one (the scoring-latency family belongs to #1509, #1813). It is **one counter family** with two bounded labels, the cache's name and the result (`hit` or `miss`; for the Redis-backed cache also `error`, so an outage is not read as misses). Two caches report: `bundle_slot` and `diff_cache` (§4.6). The unit is a lookup, not a request, and a miss on the score path is two lookups. The 2026-08-15 rule above still holds: a label set gets its first sample on first use, so a cache nobody has read is absent from `/metrics`, not zero. `diff_cache` therefore reports nothing until a caller is given one. The OIDC key-set cache is not reported. The words "there is no cache to report a hit rate for" above are the state at 2026-08-15 and are not edited.
 
+> *(Amended 2026-11-24, #1947, the maintainer's decision on #1909 (comment 7128604156, point 1).)* The bundle slot holds a bundle under its content hash together with its payload digest (`03` FR-243): a lookup that finds the content hash under a different payload digest is a miss (the bundle asked for is not held, and the caller loads it), so a miss on the score path is still two lookups. PREPARE's comparison of the digest it names with the digest the bundle is held under is a check, not a lookup, and is not counted.
+
 **Error codes owned by this module:** `UNAUTHENTICATED`, `TOKEN_EXPIRED`,
 `API_KEY_INVALID`, `API_KEY_EXPIRED`, `ENVIRONMENT_SCOPE_DENIED`, `WORKSPACE_SCOPE_DENIED`,
 `WORKSPACE_SELECTION_REQUIRED`, `JOB_NOT_CANCELLABLE`,

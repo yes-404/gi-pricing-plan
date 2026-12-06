@@ -93,6 +93,11 @@ _INPUT_FREE = {
     # static sentence built in `runtime.py`, never a model's or the engine's own error text.
     ("rating/score.py", "_check_model_call_sentinel"): 1,
     ("rating/runtime.py", "_load_boosters"): 1,  # step id and ref string, no quote
+    # `_grouping_ancestry` (#1947, FR-239, NFR-499): a malformed ancestry record is refused at
+    # load with RATING_VERSION_UNPINNED, like `_glm_scorer`'s sites. The two texts name Grouping
+    # refs and slugs from the stored Bundle (the record's `ancestors`, the carried Groupings'
+    # `slug`), never a quote.
+    ("rating/runtime.py", "_grouping_ancestry"): 2,
     # #1712 row 3 (maintainer 2026-11-15, S7 STOP #2 (a)): the seed-from-model refusals name
     # identifiers only: a Model's Factor slug (through `_named`, cut at `FACTOR_NAME_CAP`, except in
     # the two CONTROL_FACTOR_IN_RATEABLE_PATH texts, which print the stored slugs uncapped, as on
@@ -170,6 +175,9 @@ _INPUT_FREE = {
     # mount point, port and value names (WK-1250 Slice 2)
     ("rating/compile.py", "_refuse_mount_port_type_mismatch"): 1,
     ("rating/compile.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)
+    # one Grouping ref (slug@version) and a fixed phrase, authored identifiers at compile time,
+    # never a quote
+    ("rating/compile.py", "_carry_glm_inputs"): 1,
     # WK-1250 Slice 2 (SL-1340), `inline.py`: each at compile and load time over pinned artifacts,
     # never a quote. The text names a mount point, a port or a step id (authored identifiers), an
     # artifact ref, or the first graph-invariant message (step ids and value names).

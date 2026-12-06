@@ -239,7 +239,7 @@ class TemplateParameter(BaseModel):
             )
         if self.kind == "money_minor" and not isinstance(value, int):
             raise InputFreeError(
-                "parameter {name} is money and must be integer minor units (`CLAUDE.md` §7).",
+                "parameter {name} is money and must be integer minor units, never a float.",
                 name=identifier(self.name, PARAMETER_NAME_PATTERN),
             )
         low, high = self.minimum, self.maximum
