@@ -428,7 +428,7 @@ decomposition (pure rate vs mix); period-anchored scheduling and backfill reques
 
 ## 10. Open questions
 
-Mirrored into [`open-questions.md`](../open-questions.md).
+The rows below are the live record of this spec's open questions; `docs/open-questions.md` is frozen history as of ADR-2136 and is not updated.
 
 | ID | Question |
 |---|---|
