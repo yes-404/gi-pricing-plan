@@ -30,6 +30,7 @@ from app.db.models import BacktestRow, DatasetSplitRow, DatasetVersionRow, Model
 from app.errors import PlatformError
 from app.platform import audit, rbac
 from app.platform import datasets as dataset_service
+from app.platform import modelling as model_service
 from model_schema import (
     MODEL_SPEC_ADAPTER,
     SCOREABLE_MODEL_STATUSES,
@@ -74,23 +75,8 @@ async def version_ref(
 
 
 def refuse_unbuilt_backtest(spec: Any) -> None:
-    """A `spliced` model is not backtested until its scoring is built (FR-127 items 2 and 10).
-
-    Its fit is the lower part alone; scored as a model it would price every row at the lower
-    part's mean, the splice's other two models never entering, which is a wrong price and not a
-    missing one. It is refused by name rather than scored (FR-207): the part that composes the
-    three models is Work #1507's slices 5 and 6.
-    """
-    if spec.loss_treatment.kind == "spliced":
-        raise PlatformError(
-            "LOSS_TREATMENT_UNIMPLEMENTED",
-            "A spliced model cannot be backtested yet",
-            409,
-            "This model declares a `spliced` loss treatment. Its fit is the lower part only, "
-            "and the combination with its excess and exceed models, which a backtest has to "
-            "score, is declared and not yet built (FR-127 item 2, FR-207). Scoring the lower "
-            "part alone would under-state the mean by the whole excess layer.",
-        )
+    """A `spliced` model is not backtested until its scoring is built (FR-127 items 2 and 10)."""
+    model_service.refuse_unbuilt_spliced_scoring(spec, action="backtested")
 
 
 async def request_backtest(

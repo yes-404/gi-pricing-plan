@@ -1226,6 +1226,27 @@ def splice_refusals(
     return None
 
 
+def refuse_unbuilt_spliced_scoring(spec: ModelSpec, *, action: str) -> None:
+    """A `spliced` model is not scored on its own until its composition is built (FR-127 item 2).
+
+    Its fit is the lower part alone; scored as a model it would price every row at the lower
+    part's mean, the splice's other two models never entering, which is a wrong number and not a
+    missing one. It is refused by name rather than scored (FR-207): the part that composes the
+    three models is Work #1507's slices 5 and 6. `action` is the verb the refusal names, so one
+    rule serves every route that scores a model by itself: the backtest and `/predict`.
+    """
+    if spec.loss_treatment.kind == "spliced":
+        raise PlatformError(
+            "LOSS_TREATMENT_UNIMPLEMENTED",
+            f"A spliced model cannot be {action} yet",
+            409,
+            "This model declares a `spliced` loss treatment. Its fit is the lower part only, "
+            "and the combination with its excess and exceed models, which scoring has to apply, "
+            "is declared and not yet built (FR-127 item 2, FR-207). Scoring the lower part "
+            "alone would under-state the mean by the whole excess layer.",
+        )
+
+
 async def resolve_splice_models(
     session: AsyncSession,
     *,
@@ -1237,9 +1258,10 @@ async def resolve_splice_models(
 
     Every refusal is `SPLICE_EXCESS_MODEL_INVALID`, its detail naming the field and the cause.
     The one place the rule is read from storage: validation and the fit both call it, as
-    `resolve_offset_model` is called for an offset; a direct pin (compile, `/predict`) is refused
-    elsewhere (FR-127 item 5), so nothing here resolves for scoring. `own_ref` is the model being
-    fitted, where there is one, so that a self-reference is named as such.
+    `resolve_offset_model` is called for an offset. Nothing here resolves for scoring: a spliced
+    model scored by itself (`/predict`, a backtest) is refused by `refuse_unbuilt_spliced_scoring`,
+    and a direct pin at compile by FR-127 item 5. `own_ref` is the model being fitted, where
+    there is one, so that a self-reference is named as such.
     """
     treatment = spec.loss_treatment
     if treatment.kind != "spliced":

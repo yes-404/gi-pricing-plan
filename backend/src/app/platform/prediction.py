@@ -126,6 +126,7 @@ async def predict_rows(
         )
 
     spec = MODEL_SPEC_ADAPTER.validate_python(model.spec)
+    model_service.refuse_unbuilt_spliced_scoring(spec, action="scored")
     fit = FIT_RESULT_ADAPTER.validate_python(model.fit_result)
     factors = await model_service.load_factors(
         session, workspace_id=workspace_id, factor_ids=list(spec.factors)
