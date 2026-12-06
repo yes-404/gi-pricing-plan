@@ -189,7 +189,7 @@ Terms from `00-overview.md` §2.2 are used unchanged. Additional terms owned her
 > fit records the same count over its holdout as `holdout_grouping_unmapped`, which is counted
 > and never refused by this none-mapped rule (a holdout value at an ancestor's level is refused like any
 > other value, by the rule of (3)). Both fields are optional: `None` is *not recorded* (a Model fitted before
-> this clause), `()` is *every row mapped*, never one for the other. The model detail view
+> this clause), `()` is *every row mapped*, never one for the other. The count is taken over the rows the fit uses: a row a loss treatment (FR-127) leaves out, such as a severity row at or below an excess attachment, is not in the count, so `rows` and `exposure` describe the fitted data. The model detail view
 > states the rows and exposure in words. A rate-table weights join (`03` FR-231) refuses a
 > Grouping Factor key whose portfolio column maps none of its rows by the same rule, as a
 > `WeightJoinError`.
