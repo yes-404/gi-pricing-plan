@@ -17,6 +17,7 @@ expansion stands for the real one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import os
 import struct
@@ -996,35 +997,115 @@ def test_the_callers_of_the_tabular_reader_are_the_three_known_ones() -> None:
 # ---------------------------------------------------------------------------------------
 # the rate-table import: its own, lower limit, and no database connection while it parses
 # ---------------------------------------------------------------------------------------
-class _NoDatabase:
-    """Stands for the database: taking a connection is the failure."""
+class _World:
+    """The rate-table service without a database: the units of work are counted, the stored
+    baseline is a real table, and what would be persisted is captured."""
 
-    entered = 0
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *tables: Any) -> None:
+        from types import SimpleNamespace
 
-    def unit_of_work(self) -> Any:
-        _NoDatabase.entered += 1
-        raise AssertionError("a connection was taken before the workbook was bounded")
+        from app.platform import rate_tables as service
+
+        self.tables = list(tables) or [_baseline()]
+        self.entered = 0
+        self.open = 0
+        self.persisted: list[Any] = []
+        self.loaded = 0
+
+        async def load_table(*_: Any) -> Any:
+            return SimpleNamespace(id=1)
+
+        async def load_version(*_: Any) -> Any:
+            return SimpleNamespace(id=2, seeded_from=None, version_number=1)
+
+        async def to_version(*_: Any) -> Any:
+            table = self.tables[min(self.loaded, len(self.tables) - 1)]
+            self.loaded += 1
+            return table
+
+        async def threshold(*_: Any) -> int:
+            return 0
+
+        async def persist(*_: Any, **kwargs: Any) -> Any:
+            self.persisted.append(kwargs["derived"])
+            return kwargs["derived"]
+
+        for name, replacement in (
+            ("_load_table", load_table),
+            ("_load_version", load_version),
+            ("_to_version", to_version),
+            ("_resolve_threshold", threshold),
+            ("_persist_new_version", persist),
+            ("_baseline_state", lambda *_: {}),
+        ):
+            monkeypatch.setattr(service, name, replacement)
+
+    @contextlib.asynccontextmanager
+    async def unit_of_work(self) -> Any:
+        self.entered += 1
+        self.open += 1
+        try:
+            yield object()
+        finally:
+            self.open -= 1
 
 
-def _import(function: str, data: bytes, name: str = "table.xlsx") -> PlatformError | object:
+def _baseline(note: str = "baseline") -> Any:
+    from decimal import Decimal
+
+    from model_schema.rating import (
+        RateTableKey,
+        RateTableKeyType,
+        RateTableStorageMode,
+        RateTableValue,
+        RateTableValueType,
+        RateTableVersion,
+    )
+
+    return RateTableVersion(
+        slug="age",
+        version=1,
+        rateable=True,
+        storage=RateTableStorageMode.ROWS,
+        keys=[RateTableKey(name="band", type=RateTableKeyType.STRING, banding_ref=None)],
+        value=RateTableValue(
+            name="relativity",
+            type=RateTableValueType.RELATIVITY,
+            unit="factor",
+            min=Decimal("0.2"),
+            max=Decimal("5.0"),
+        ),
+        rows=[{"band": "a", "relativity": "1.0"}, {"band": "b", "relativity": "1.2"}],
+        change_note=note,
+    )
+
+
+def _export(table: Any) -> bytes:
+    from pricing_core.rate_tables.operations import export_to_xlsx
+
+    return export_to_xlsx(table)
+
+
+def _import(
+    world: _World, function: str, data: bytes, name: str = "table.xlsx"
+) -> PlatformError | object:
     from app.platform import rate_tables as service
 
-    _NoDatabase.entered = 0
-    args: dict[str, Any] = {"filename": name, "content": data}
     call = getattr(service, function)
 
     async def run() -> object:
         if function == "import_preview":
-            return await call(_NoDatabase(), None, "slug", 1, None, **args)
+            return await call(world, None, "age", 1, None, filename=name, content=data)
         return await call(
-            _NoDatabase(),
+            world,
             None,
             type("A", (), {"id": 1})(),
             None,
             None,
-            slug="slug",
+            slug="age",
             version=1,
-            **args,
+            filename=name,
+            content=data,
         )
 
     try:
@@ -1035,23 +1116,28 @@ def _import(function: str, data: bytes, name: str = "table.xlsx") -> PlatformErr
 
 @pytest.mark.req("FR-2188")
 @pytest.mark.parametrize("function", ["import_preview", "import_confirmed"])
-def test_a_rate_table_workbook_over_the_constant_is_refused_before_a_connection_or_the_reader(
+def test_a_rate_table_workbook_over_the_constant_is_refused_before_the_reader_and_persists_nothing(
     monkeypatch: pytest.MonkeyPatch, function: str
 ) -> None:
     from app.data import xlsx_bound
 
     calls: list[int] = []
-    for module in ("app.platform.rate_tables",):
-        monkeypatch.setattr(
-            f"{module}.import_from_xlsx", lambda *a, **k: calls.append(1), raising=False
-        )
-        monkeypatch.setattr(
-            f"{module}.import_confirmed_op", lambda *a, **k: calls.append(1), raising=False
-        )
+    monkeypatch.setattr(
+        "app.platform.rate_tables.import_from_xlsx",
+        lambda *a, **k: calls.append(1),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        "app.platform.rate_tables.import_confirmed_op",
+        lambda *a, **k: calls.append(1),
+        raising=False,
+    )
     monkeypatch.setattr(xlsx_bound, "RATE_TABLE_MAX_EXPANDED_BYTES", 1 * MIB, raising=False)
-    outcome = _import(function, _bomb(4 * MIB))
+    world = _World(monkeypatch)
+    outcome = _import(world, function, _bomb(4 * MIB))
     assert calls == []
-    assert _NoDatabase.entered == 0
+    assert world.persisted == []
+    assert world.entered <= 1
     _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
 
 
@@ -1067,11 +1153,13 @@ def test_the_rate_table_limit_is_a_32_mib_constant_below_the_dataset_default() -
 
 
 @pytest.mark.req("FR-2188")
-def test_a_malformed_rate_table_workbook_is_refused_before_a_connection(
+def test_a_malformed_rate_table_workbook_is_refused_and_persists_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    outcome = _import("import_preview", _zip([*_PARTS, _PARTS[-1]]))
-    assert _NoDatabase.entered == 0
+    world = _World(monkeypatch)
+    outcome = _import(world, "import_preview", _zip([*_PARTS, _PARTS[-1]]))
+    assert world.persisted == []
+    assert world.entered <= 1
     _refused(outcome, *_BAD_STRUCTURE)
 
 
@@ -1088,3 +1176,179 @@ def test_the_bytes_form_for_the_rate_table_leaves_no_file_on_success_or_refusal(
         xlsx_bound.rewrite_to_bytes(_bomb(4 * MIB), limit_bytes=1 * MIB)
     assert (refusal.value.status_code, refusal.value.code) == (413, "REJECT_RATE_EXCEEDED")
     assert _leftovers(tmp_root) == []
+
+
+# ---------------------------------------------------------------------------------------
+# the rate-table import: the parse runs in the pool with no connection held, and the verdict
+# keeps the received file's digest
+# ---------------------------------------------------------------------------------------
+@pytest.mark.req("FR-2188")
+@pytest.mark.parametrize(
+    ("function", "operation"),
+    [("import_preview", "import_from_xlsx"), ("import_confirmed", "import_confirmed_op")],
+)
+def test_the_rate_table_parse_runs_in_the_pool_and_holds_no_connection(
+    monkeypatch: pytest.MonkeyPatch, function: str, operation: str
+) -> None:
+    world = _World(monkeypatch)
+    seen: list[tuple[str, int]] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append((threading.current_thread().name, world.open))
+        raise ValueError("IMPORT_KEY_MISMATCH: stands for a parse")
+
+    monkeypatch.setattr(f"app.platform.rate_tables.{operation}", spy)
+    outcome = _import(world, function, _export(world.tables[0]))
+    assert len(seen) == 1
+    name, connections_open = seen[0]
+    assert name.startswith("upload-reader")
+    assert connections_open == 0
+    _refused(outcome, 422, "IMPORT_KEY_MISMATCH")
+
+
+@pytest.mark.req("FR-2188")
+def test_a_rate_table_parse_does_not_stop_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch)
+
+    def sleepy(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(0.5)  # releases the interpreter lock, as a blocked parse would on a thread
+        raise ValueError("IMPORT_KEY_MISMATCH: stands for a parse")
+
+    monkeypatch.setattr("app.platform.rate_tables.import_from_xlsx", sleepy)
+    upload = _export(world.tables[0])
+
+    async def scenario() -> float:
+        from app.platform import rate_tables as service
+
+        gaps: list[float] = []
+        stop = asyncio.Event()
+
+        async def ticker() -> None:
+            last = time.perf_counter()
+            while not stop.is_set():
+                await asyncio.sleep(0.01)
+                now = time.perf_counter()
+                gaps.append(now - last)
+                last = now
+
+        tick = asyncio.ensure_future(ticker())
+        await asyncio.sleep(0.05)
+        with contextlib.suppress(PlatformError):
+            await service.import_preview(
+                world, None, "age", 1, None, filename="t.xlsx", content=upload
+            )
+        stop.set()
+        await tick
+        return max(gaps)
+
+    assert asyncio.run(scenario()) < 0.25
+
+
+@pytest.mark.req("FR-2188")
+def test_the_preview_verdict_carries_the_digest_of_the_received_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+
+    world = _World(monkeypatch)
+    upload = _export(world.tables[0])
+    outcome = _import(world, "import_preview", upload)
+    assert not isinstance(outcome, PlatformError), outcome
+    assert outcome.created_by_import.content_sha256 == hashlib.sha256(upload).hexdigest()  # type: ignore[attr-defined]
+
+
+@pytest.mark.req("FR-2188")
+def test_the_created_version_carries_the_digest_of_the_received_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+
+    world = _World(monkeypatch)
+    upload = _export(world.tables[0])
+    outcome = _import(world, "import_confirmed", upload)
+    assert not isinstance(outcome, PlatformError), outcome
+    assert len(world.persisted) == 1
+    verdict = world.persisted[0].created_by_import
+    assert verdict.content_sha256 == hashlib.sha256(upload).hexdigest()
+
+
+@pytest.mark.req("FR-2188")
+def test_a_confirm_refuses_when_the_addressed_version_changed_between_the_two_units_of_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, _baseline("as parsed"), _baseline("changed since"))
+    outcome = _import(world, "import_confirmed", _export(world.tables[0]))
+    assert world.persisted == []
+    _refused(outcome, 409, "VALIDATION_FAILED")
+
+
+@pytest.mark.req("FR-2188")
+def test_a_confirm_persists_when_the_addressed_version_is_the_one_parsed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, _baseline(), _baseline())
+    outcome = _import(world, "import_confirmed", _export(world.tables[0]))
+    assert not isinstance(outcome, PlatformError), outcome
+    assert len(world.persisted) == 1
+    assert world.entered == 2
+
+
+@pytest.mark.req("FR-2188")
+@pytest.mark.parametrize("function", ["import_preview", "import_confirmed"])
+def test_a_busy_pool_refuses_the_rate_table_import_with_503_and_persists_nothing(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    from app.data import xlsx_bound
+
+    world = _World(monkeypatch)
+    monkeypatch.setattr(xlsx_bound, "MAX_IN_FLIGHT", 0)
+    outcome = _import(world, function, _export(world.tables[0]))
+    assert world.persisted == []
+    assert world.entered == 1  # the baseline read only; the second unit of work is never opened
+    _refused(outcome, 503, "UPLOAD_READ_BUSY")
+
+
+@pytest.mark.req("FR-2188")
+def test_an_upper_case_csv_extension_is_held_to_the_bound_like_a_workbook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pricing-core routes by the case-sensitive `.csv` suffix, so `.CSV` is parsed as a workbook
+    and must be bounded as one."""
+    from app.data import xlsx_bound
+
+    monkeypatch.setattr(xlsx_bound, "RATE_TABLE_MAX_EXPANDED_BYTES", 1 * MIB, raising=False)
+    world = _World(monkeypatch)
+    outcome = _import(world, "import_preview", _bomb(4 * MIB), name="table.CSV")
+    _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
+
+
+@pytest.mark.req("FR-2188")
+def test_the_expansion_setting_cannot_exceed_the_cap_of_the_compressed_formats() -> None:
+    from app.config import Settings
+
+    limits = [
+        meta.le
+        for meta in Settings.model_fields["upload_xlsx_max_expanded_mib"].metadata
+        if hasattr(meta, "le")
+    ]
+    assert limits == [formats.MAX_DECOMPRESSED_BYTES // MIB]
+
+
+@pytest.mark.req("FR-2188")
+def test_a_forked_child_starts_with_no_pool_and_no_reads_in_flight() -> None:
+    from app.data import xlsx_bound
+
+    xlsx_bound._in_flight = xlsx_bound.MAX_IN_FLIGHT
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            pid = os.fork()
+        if pid == 0:
+            ok = xlsx_bound._in_flight == 0 and xlsx_bound._pool is None
+            os._exit(0 if ok else 1)
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+    finally:
+        xlsx_bound._in_flight = 0
