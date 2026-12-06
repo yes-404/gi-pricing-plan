@@ -17,10 +17,12 @@ from typing import Any
 import pytest
 from test_rating_compile_bundle import FakeResolver, _resolver, _version, valid_algorithm_payload
 from test_rating_peril_scoring import STRUCTURE, _peril_algorithm
+from test_rating_score import _compiled, _ctx
 
 from model_schema.rating import RatingAlgorithm, RatingModelCallStep
 from model_schema.refs import REF_PATTERN
 from pricing_core.rating import compile as compile_module
+from pricing_core.rating import runtime
 from pricing_core.rating.compile import (
     Bundle,
     ResolvedArtifact,
@@ -46,6 +48,7 @@ from pricing_core.rating.runtime import (
     load_bundle,
     step_model_refs,
 )
+from pricing_core.rating.score import score_one
 from pricing_core.rating.stored_payload import (
     artifact_name,
     stored_field,
@@ -53,6 +56,7 @@ from pricing_core.rating.stored_payload import (
     stored_payload,
     validated,
 )
+from pricing_core.safe_error import CodedError
 
 CODE = "STORED_ARTIFACT_PAYLOAD_INVALID"
 SENTINEL = "SENTINEL-3f9a"
@@ -341,3 +345,24 @@ def test_a_name_that_is_a_reference_under_the_schema_pattern_is_printed(name: st
 def test_a_name_that_is_not_a_reference_under_the_schema_pattern_is_not_printed(name: str) -> None:
     assert not re.fullmatch(REF_PATTERN, name), "setup: the name is not a reference"
     assert artifact_name(name) == "a stored artifact"
+
+
+@pytest.mark.req("FR-240", "FR-255", "NFR-499")
+async def test_a_quote_whose_model_call_meets_the_refusal_is_the_engine_failure_and_is_not_priced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through `score_one` on the GLM bundle of the score tests: the call that scores is the
+    control; with the model's predict raising the owned refusal (carrying a planted value), the
+    quote is answered as the engine failure `RATING_EVALUATION_FAILED`, names no stored value
+    and prices nothing. The owned code answers at the load, not here (FR-240)."""
+    compiled = await _compiled(glm=True)
+    assert (await score_one(compiled, _ctx())) is not None, "control: the quote scores"
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise CodedError(f"{CODE}: the stored payload of {MODEL} does not validate ({SENTINEL})")
+
+    monkeypatch.setattr(runtime, "_predict_model", refuse)
+    refusal = await _refusal(lambda: score_one(compiled, _ctx()))
+    text = str(refusal)
+    assert text.startswith("RATING_EVALUATION_FAILED: "), f"{type(refusal).__name__}: {text[:160]}"
+    assert SENTINEL not in text
