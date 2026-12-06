@@ -27,7 +27,12 @@ from app.observability.trace import current_trace_id
 from model_schema import FieldError, JobErrorLocation, ProblemDetail
 from model_schema.money import DecimalMagnitudeError
 from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
-from pricing_core.safe_error import CodedError, safe_field_path, safe_validation_message
+from pricing_core.safe_error import (
+    CodedError,
+    safe_error_detail,
+    safe_field_path,
+    safe_validation_message,
+)
 
 __all__ = [
     "DATA_ERROR_CODES",
@@ -769,7 +774,7 @@ def unexpected_problem(instance: str | None = None) -> ProblemDetail:
 async def _handle_coded_error(request: Request, exc: CodedError) -> JSONResponse:
     """A stored payload that no longer validates is a 409 on every route that reads one (`03`
     FR-240); any other `CodedError` is re-raised to `TraceMiddleware`, which logs it."""
-    code, separator, detail = str(exc).partition(": ")
+    code, separator, detail = safe_error_detail(exc).partition(": ")
     if separator and code == STORED_PAYLOAD_INVALID:
         return await _handle_platform_error(
             request, PlatformError(code, "Stored Artifact Payload Invalid", 409, detail)

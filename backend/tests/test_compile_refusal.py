@@ -7,11 +7,19 @@ import logging
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from app.errors import _KNOWN_CODES, RATING_ERROR_CODES, install_error_handlers
 from app.observability.middleware import TraceMiddleware
 from app.platform.rating_versions import compile_refusal
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError
+
+_SENTINEL = "SENTINEL-stored-value-5c2e9b41"
+
+
+class _Stored(BaseModel):
+    count: int
 
 
 @pytest.mark.req("FR-240")
@@ -56,6 +64,21 @@ def test_a_stored_payload_refusal_that_reaches_any_route_is_a_409_problem() -> N
     body = response.json()
     assert (response.status_code, body["code"]) == (409, "STORED_ARTIFACT_PAYLOAD_INVALID")
     assert "factor:a@1" in body["detail"]
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+def test_a_stored_payload_refusal_answered_by_the_handler_carries_no_stored_value() -> None:
+    try:
+        validated(_Stored, {"count": _SENTINEL}, artifact="factor:a@1")
+    except CodedError as refusal:
+        response = _app_raising(refusal).get("/boom")
+    else:
+        raise AssertionError("the payload was meant not to validate")
+
+    body = response.json()
+    assert (response.status_code, body["code"]) == (409, "STORED_ARTIFACT_PAYLOAD_INVALID")
+    assert "factor:a@1" in body["detail"]
+    assert _SENTINEL not in response.text
 
 
 @pytest.mark.req("FR-240")
