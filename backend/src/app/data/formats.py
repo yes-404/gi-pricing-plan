@@ -81,6 +81,7 @@ def _decompress(data: bytes, name: str) -> tuple[bytes, str]:
     if lowered.endswith(".zst"):
         inner = name[: -len(".zst")]
         limit = _limit_for(inner)
+        _refuse_if_zstd_states_more_than(data, limit)
         decompressor = zstandard.ZstdDecompressor()
         try:
             expanded = decompressor.decompress(data, max_output_size=limit)
@@ -97,6 +98,16 @@ def _decompress(data: bytes, name: str) -> tuple[bytes, str]:
         _refuse_if_oversized(len(expanded), limit)
         return expanded, inner
     return data, name
+
+
+def _refuse_if_zstd_states_more_than(data: bytes, limit: int) -> None:
+    """A frame whose header states a size past `limit` is refused before it is expanded."""
+    try:
+        stated = zstandard.frame_content_size(data)
+    except zstandard.ZstdError:
+        return  # not a frame: the expansion below refuses it
+    if stated > limit:
+        _refuse_if_oversized(stated, limit)
 
 
 def _refuse_if_zstd_oversized(data: bytes, limit: int) -> None:
