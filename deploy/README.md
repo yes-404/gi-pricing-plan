@@ -36,6 +36,10 @@ recreated from a checkout that has this change.
 `scripts/provision-app-role.py` runs the same file in one transaction, and that is the form to
 use on an existing volume.
 
+*(Dated 2026-12-06, #1857.)* The provisioner needs a PostgreSQL superuser: the file refuses
+any other role at its first statement. Whether a managed PostgreSQL service, which gives its
+customers no superuser, is supported is decided when a deployment target is chosen.
+
 ## The local identity provider (FR-398)
 
 Off by default. Three containers start as before; the provider is a fourth, behind a profile:
