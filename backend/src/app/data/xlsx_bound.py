@@ -243,6 +243,17 @@ def shutdown_pool() -> None:
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _reset_after_fork() -> None:
+    """A forked child inherits neither the parent's threads nor the slots they hold."""
+    global _pool, _pool_guard, _in_flight
+    _pool = None
+    _pool_guard = threading.Lock()
+    _in_flight = 0
+
+
+os.register_at_fork(after_in_child=_reset_after_fork)
+
+
 def _release(_: object) -> None:
     global _in_flight
     with _pool_guard:
