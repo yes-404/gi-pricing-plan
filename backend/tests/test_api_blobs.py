@@ -10,6 +10,7 @@ the same 404 a missing blob gets, so the route does not confirm that a blob exis
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 
 import pytest
@@ -216,7 +217,10 @@ async def test_a_malformed_blob_digest_is_refused_without_echoing_it(
 ) -> None:
     """The route takes 64 lowercase hex and nothing else, so the digest a refusal echoes (the
     stated exception in `test_error_sinks.py`) can carry no free text: a value that is not one
-    is a 422 from the framework and the value is not in the body."""
+    is a 422 from the framework and the value is in neither the detail nor the field errors
+    (the problem's `instance` is the request path the caller sent, and is not read here)."""
     response = _get(client, reader_headers, bad)
     assert response.status_code == 422, response.text
-    assert bad not in response.text
+    body = response.json()
+    assert bad not in body.get("detail", "")
+    assert bad not in json.dumps(body.get("errors", []))
