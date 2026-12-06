@@ -33,7 +33,7 @@ from app.db.models import (
     TransparencyArtifactRow,
 )
 from app.errors import PlatformError
-from app.platform import approvals, audit, datasets, rbac, transformations
+from app.platform import approvals, audit, datasets, rbac, transformations, validation_rules
 from model_schema import (
     FIT_RESULT_ADAPTER,
     MODEL_SPEC_ADAPTER,
@@ -1526,6 +1526,11 @@ async def apply_approval_decision(
                 + " The flag is computed, not stored, so nothing needs unsetting once its "
                 "referent is fixed.",
             )
+        # `01` FR-50 (2026-12-06): refused before the status moves and before any
+        # supersession, in the decision's transaction, at the final approval only.
+        await validation_rules.require_approved_members_of_the_accepted_run(
+            session, workspace_id=workspace_id, dataset_version_id=row.dataset_version_id
+        )
 
     before = ModelStatus(row.status)
     _require_transition(row, target)
