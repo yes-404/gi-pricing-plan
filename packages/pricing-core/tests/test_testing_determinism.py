@@ -171,6 +171,36 @@ def test_the_same_seed_gives_the_same_run_across_fresh_interpreters() -> None:
     assert '"grid": [' in one[2]  # and so is the sampled grid, with its verdicts
 
 
+_STRING_CHILD = textwrap.dedent(
+    """
+    import hashlib, json
+    from model_schema.rating import InputContractField
+    from pricing_core.rating.testing import generate_contexts
+
+    contract = [InputContractField.model_validate({
+        "name": "x", "type": "string", "pattern": "[a-z]+",
+        "domain": ["q", "7", "bb", "k", "zz", "9a", "m", "alpha", "r", "s"]})]
+    drawn = generate_contexts(contract, 40, 77)
+    blob = json.dumps([c.model_dump(mode="json") for c in drawn], sort_keys=True)
+    print(hashlib.sha256(blob.encode()).hexdigest())
+    """
+)
+
+
+@pytest.mark.req("FR-261")
+def test_a_string_input_with_a_domain_gives_the_same_cases_across_fresh_interpreters() -> None:
+    """The filtered domain is a list, kept in its declared order: the same seed draws the same
+    cases whatever the hash seed (a set built from the domain would not)."""
+    digests = [
+        subprocess.run(
+            [sys.executable, "-c", _STRING_CHILD], check=True, capture_output=True, text=True,
+            env={**os.environ, "PYTHONHASHSEED": hashseed},
+        ).stdout.strip().splitlines()[-1]
+        for hashseed in ("1", "2", "3")
+    ]
+    assert len(set(digests)) == 1
+
+
 @pytest.mark.req("FR-261")
 def test_the_comparator_can_fail_without_a_persisted_seed() -> None:
     """RS-1176 condition 6, negative control: no seed, and the logs differ."""

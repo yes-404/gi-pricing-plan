@@ -478,9 +478,10 @@ def test_a_string_input_with_a_declared_domain_is_sampled_from_it() -> None:
 @pytest.mark.req("FR-261")
 def test_a_declared_domain_is_filtered_by_the_pattern_scoring_applies() -> None:
     """Scoring refuses a string that does not match its pattern in full, so a value of the
-    domain that the pattern rejects is never generated."""
-    contract = _string_contract(domain=["a", "12", "b", "345"], pattern="[0-9]+")
-    values = {c.inputs["x"] for c in generate_contexts(contract, 40, 1)}
+    domain that the pattern rejects is never generated: `12a` starts with a match and `a1`
+    contains one, and neither is kept."""
+    contract = _string_contract(domain=["a", "12", "12a", "b", "a1", "345"], pattern="[0-9]+")
+    values = {c.inputs["x"] for c in generate_contexts(contract, 60, 1)}
     assert values == {"12", "345"}
 
 
