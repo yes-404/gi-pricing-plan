@@ -235,6 +235,30 @@ _IMPORTERS = sorted(
     if any(line.startswith("from _gitenv import") for line in p.read_text().splitlines())
 )
 
+#: The scripts that `from _gitenv import` at the top of the file, by name. An empty glob would make
+#: the parametrised test below skip (an empty parameter set), so the set is pinned: a rename, a
+#: moved directory or a changed import spelling fails here, and a new importer needs a line.
+#: `audit-docs.py` is not one: it loads `_gitenv.py` by path and imports no sibling.
+_EXPECTED_IMPORTERS = [
+    "bench-compiled-for.py",
+    "bench-deploy-path.py",
+    "bench-score-batch.py",
+    "doc-id.py",
+    "double-stamp-scan.py",
+    "file-census.py",
+    "freeze-check.py",
+    "measure-attribution-cost.py",
+    "measure-p2-nfr-sweep.py",
+]
+
+
+def test_the_importers_of_gitenv_found_by_glob_are_the_expected_ones() -> None:
+    assert _IMPORTERS == _EXPECTED_IMPORTERS, (
+        "the scripts that import `_gitenv` changed: list a new importer in _EXPECTED_IMPORTERS, "
+        "or fix the glob if a rename or a moved directory emptied it"
+    )
+
+
 _LOADER = (
     "import importlib.util, sys\n"
     "spec = importlib.util.spec_from_file_location('_t1913_loaded', sys.argv[1])\n"
