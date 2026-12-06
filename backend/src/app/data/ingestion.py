@@ -109,6 +109,7 @@ async def ingest_upload(
     source_id: UUID | None = None,
     sheet: str | None = None,
     recipe: Sequence[Mapping[str, Any]] | None = None,
+    xlsx_limit_mib: int | None = None,
 ) -> IngestionOutcome:
     """Ingest an uploaded file as a new Dataset Version (FR-27, FR-28, FR-29, FR-30, FR-31, FR-32,
     FR-33, FR-34).
@@ -146,7 +147,9 @@ async def ingest_upload(
             if version is not None:
                 return IngestionOutcome(version, existing, None, reused=True)
 
-    frame = await read_tabular_off_loop(data, filename, sheet=sheet)
+    frame = await read_tabular_off_loop(
+        data, filename, sheet=sheet, xlsx_limit_mib=xlsx_limit_mib
+    )
 
     try:
         mapping = normalise_columns(list(frame.columns))

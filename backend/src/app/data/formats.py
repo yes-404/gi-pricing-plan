@@ -50,9 +50,12 @@ SUPPORTED_SUFFIXES: Final[tuple[str, ...]] = (
 MAX_DECOMPRESSED_BYTES: Final = 2 * 1024**3
 
 
-def _xlsx_limit_bytes() -> int:
-    """What an uploaded workbook may expand to, in total (FR-2188): one typed setting."""
-    return load_settings().upload_xlsx_max_expanded_mib * xlsx_bound.MIB
+def _xlsx_limit_bytes(limit_mib: int | None = None) -> int:
+    """What an uploaded workbook may expand to, in total (FR-2188): one typed setting, the
+    caller's when it passes one (the app's own `Settings`), otherwise the environment's."""
+    if limit_mib is None:
+        limit_mib = load_settings().upload_xlsx_max_expanded_mib
+    return limit_mib * xlsx_bound.MIB
 
 
 def _is_workbook(name: str) -> bool:
@@ -60,10 +63,10 @@ def _is_workbook(name: str) -> bool:
     return lowered.endswith((".xlsx", ".xlsx.gz", ".xlsx.zst"))
 
 
-def _limit_for(inner_name: str) -> int:
+def _limit_for(inner_name: str, xlsx_limit_mib: int | None) -> int:
     """A compressed workbook is held to the workbook limit at its outer layer too."""
     if inner_name.lower().endswith(".xlsx"):
-        return _xlsx_limit_bytes()
+        return _xlsx_limit_bytes(xlsx_limit_mib)
     return MAX_DECOMPRESSED_BYTES
 
 
@@ -72,15 +75,17 @@ def _limit_for(inner_name: str) -> int:
 _GZIP_PIECE_BYTES: Final = 1024**2
 
 
-def _decompress(data: bytes, name: str) -> tuple[bytes, str]:
+def _decompress(
+    data: bytes, name: str, xlsx_limit_mib: int | None = None
+) -> tuple[bytes, str]:
     """Transparently handle `.gz` and `.zst`, returning the inner name (FR-28)."""
     lowered = name.lower()
     if lowered.endswith(".gz"):
         inner = name[: -len(".gz")]
-        return _gunzip_bounded(data, _limit_for(inner)), inner
+        return _gunzip_bounded(data, _limit_for(inner, xlsx_limit_mib)), inner
     if lowered.endswith(".zst"):
         inner = name[: -len(".zst")]
-        limit = _limit_for(inner)
+        limit = _limit_for(inner, xlsx_limit_mib)
         _refuse_if_zstd_states_more_than(data, limit)
         decompressor = zstandard.ZstdDecompressor()
         try:
@@ -151,13 +156,27 @@ def _refuse_if_oversized(size: int, limit: int | None = None) -> None:
         )
 
 
-def read_tabular(data: bytes, filename: str, *, sheet: str | None = None) -> pl.DataFrame:
-    """Read an uploaded file into a frame, choosing the reader by suffix (FR-28)."""
-    return _read(data, filename, sheet, stop=None)
+def read_tabular(
+    data: bytes,
+    filename: str,
+    *,
+    sheet: str | None = None,
+    xlsx_limit_mib: int | None = None,
+) -> pl.DataFrame:
+    """Read an uploaded file into a frame, choosing the reader by suffix (FR-28).
+
+    `xlsx_limit_mib` is the expanded-size limit of a workbook (FR-2188), in MiB; a caller that
+    holds the application's `Settings` passes its value, and without one the environment's
+    setting applies."""
+    return _read(data, filename, sheet, None, xlsx_limit_mib)
 
 
 async def read_tabular_off_loop(
-    data: bytes, filename: str, *, sheet: str | None = None
+    data: bytes,
+    filename: str,
+    *,
+    sheet: str | None = None,
+    xlsx_limit_mib: int | None = None,
 ) -> pl.DataFrame:
     """`read_tabular`, with a workbook read on the bounded reader pool (FR-2188).
 
@@ -166,20 +185,29 @@ async def read_tabular_off_loop(
     format is read where the caller is, as before.
     """
     if not _is_workbook(filename):
-        return read_tabular(data, filename, sheet=sheet)
-    return await xlsx_bound.run_bounded(_read_for_pool, data, filename, sheet)
+        return read_tabular(data, filename, sheet=sheet, xlsx_limit_mib=xlsx_limit_mib)
+    return await xlsx_bound.run_bounded(_read_for_pool, data, filename, sheet, xlsx_limit_mib)
 
 
 def _read_for_pool(
-    data: bytes, filename: str, sheet: str | None, *, stop: threading.Event
+    data: bytes,
+    filename: str,
+    sheet: str | None,
+    xlsx_limit_mib: int | None,
+    *,
+    stop: threading.Event,
 ) -> pl.DataFrame:
-    return _read(data, filename, sheet, stop=stop)
+    return _read(data, filename, sheet, stop, xlsx_limit_mib)
 
 
 def _read(
-    data: bytes, filename: str, sheet: str | None, *, stop: threading.Event | None
+    data: bytes,
+    filename: str,
+    sheet: str | None,
+    stop: threading.Event | None,
+    xlsx_limit_mib: int | None,
 ) -> pl.DataFrame:
-    payload, name = _decompress(data, filename)
+    payload, name = _decompress(data, filename, xlsx_limit_mib)
     lowered = name.lower()
 
     try:
@@ -189,7 +217,7 @@ def _read(
             # The reader opens the archive the platform re-wrote, not the upload (FR-2188).
             # `sheet_name=None` reads the first sheet, which is FR-28's default.
             with xlsx_bound.rewritten_xlsx(
-                payload, limit_bytes=_xlsx_limit_bytes(), stop=stop
+                payload, limit_bytes=_xlsx_limit_bytes(xlsx_limit_mib), stop=stop
             ) as path:
                 return pl.read_excel(path, sheet_name=sheet, infer_schema_length=0)
         if lowered.endswith((".tsv", ".txt")):

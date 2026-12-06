@@ -212,6 +212,7 @@ def _source_view(row: SourceRow) -> SourceView:
 )
 async def preview_source(
     source_id: UUID,
+    request: Request,
     caller: WriteDatasets,
     database: DatabaseDep,
     file: Annotated[UploadFile, File()],
@@ -240,7 +241,11 @@ async def preview_source(
     if source is None:
         raise PlatformError("NOT_FOUND", "Source not found", 404, f"No source {source_id}.")
 
-    frame = await read_tabular_off_loop(await file.read(), file.filename or "upload.csv")
+    frame = await read_tabular_off_loop(
+        await file.read(),
+        file.filename or "upload.csv",
+        xlsx_limit_mib=request.app.state.settings.upload_xlsx_max_expanded_mib,
+    )
     mapping = normalise_columns(frame.columns)
     frame = frame.rename(mapping.rename_map)
     inferred = infer_schema(frame)

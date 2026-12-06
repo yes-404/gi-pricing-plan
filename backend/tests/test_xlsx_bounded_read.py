@@ -303,7 +303,7 @@ def spy(monkeypatch: pytest.MonkeyPatch) -> _Spy:
 def _limit(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
     # `raising=False`: where the limit is not a function of its own, the patch changes nothing
     # and the assertions below are what fail.
-    monkeypatch.setattr(formats, "_xlsx_limit_bytes", lambda: size, raising=False)
+    monkeypatch.setattr(formats, "_xlsx_limit_bytes", lambda limit_mib=None: size, raising=False)
 
 
 def _capture(data: bytes, name: str = "book.xlsx") -> PlatformError | pl.DataFrame:
