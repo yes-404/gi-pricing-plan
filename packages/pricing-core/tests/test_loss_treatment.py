@@ -268,6 +268,51 @@ def test_a_burning_cost_excess_without_its_claim_count_is_refused_by_name() -> N
 
 
 @pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    "bad", [np.nan, np.inf, -1.0, 1.5], ids=["null-or-nan", "infinite", "negative", "fractional"]
+)
+def test_a_claim_count_that_is_not_a_whole_non_negative_number_is_refused_naming_the_column(
+    bad: float,
+) -> None:
+    """VR-ACT-8 holds a claim count to a non-negative integer; a row failing it is not "a row with
+    no claims" (whose excess is 0), it is a row the fit cannot read. The refusal names the column
+    and counts the rows, and carries no value."""
+    with pytest.raises(GlmFitError) as refused:
+        apply_loss_treatment(
+            np.array([1.0, 1.0, 1.0]), _excess(500, None, "n_claims"), GlmFitError,
+            response_kind=ResponseKind.BURNING_COST,
+            claim_count=np.array([1.0, bad, bad]), exposure=np.array([1.0, 1.0, 1.0]),
+        )
+    assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_INVALID"
+    message = str(refused.value)
+    assert "'n_claims'" in message
+    assert "2 row(s)" in message
+    assert "1.5" not in message
+
+
+@pytest.mark.req("FR-127")
+def test_a_null_claim_count_in_a_frame_is_refused_not_read_as_no_claims() -> None:
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    data = pl.DataFrame(
+        {"amount": [1_000.0, 1_000.0], "exposure": [1.0, 1.0], "n": [1, None]}
+    )
+    with pytest.raises(GlmFitError) as refused:
+        treated_response(data, _burning_spec(_excess(500, None, "n")), GlmFitError)
+    assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_INVALID"
+
+
+@pytest.mark.req("FR-127")
+def test_a_row_the_fit_leaves_out_at_weight_zero_is_not_refused_for_its_claim_count() -> None:
+    out = apply_loss_treatment(
+        np.array([1_000.0, 0.0]), _excess(500, None, "n"), GlmFitError,
+        response_kind=ResponseKind.BURNING_COST,
+        claim_count=np.array([1.0, np.nan]), exposure=np.array([1.0, 0.0]),
+    )
+    assert out[0] == 500.0
+
+
+@pytest.mark.req("FR-127")
 def test_a_frame_without_the_declared_claim_count_column_is_refused_by_name() -> None:
     from pricing_core.modelling.loss_treatment import treated_response
 

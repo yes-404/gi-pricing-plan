@@ -189,6 +189,9 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # claim-count column its average claim is read from.
         "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
         "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        # A burning-cost `excess` whose claim-count column holds a null, non-finite, negative or
+        # fractional value (FR-127 item 4, VR-ACT-8): a count the fit cannot read.
+        "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
         # FR-127 items 2 and 10 (slice 4): a spliced model whose `excess_model` or `exceed_model`
         # is not fitted, is a splice itself, or is not the excess conditional on exceeding.
         "SPLICE_EXCESS_MODEL_INVALID",

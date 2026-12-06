@@ -141,6 +141,24 @@ def _excess(
         # before the layer is cut: `claim_count * min(max(s - a, 0), L)` with `s = amount /
         # claim_count` is `min(max(amount - claim_count * a, 0), claim_count * L)`, which never
         # divides before it compares and so never compares a float to the attachment (#1507, O11).
+        # A count is a non-negative whole number (VR-ACT-8). A row that is not one is not "a row
+        # with no claims", whose excess is 0: it is a row the fit cannot read, refused by name with
+        # the column and the number of rows and never a value. A row the fit leaves out at weight 0
+        # is not read (FR-111).
+        read = exposure != 0.0
+        with np.errstate(invalid="ignore"):
+            whole = np.isfinite(claim_count) & (claim_count >= 0.0)
+            whole &= claim_count == np.rint(claim_count)
+            unusable = read & ~whole
+        if unusable.any():
+            raise error(
+                "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
+                f"the `claim_count_column` {treatment.claim_count_column!r} of the `excess` loss "
+                f"treatment holds {int(unusable.sum())} row(s) that are null, not finite, negative "
+                "or not a whole number (FR-127 item 4, VR-ACT-8). A row with no claims holds 0; "
+                "any other value is not guessed at. Nothing was estimated.",
+                terms=["excess"],
+            )
         has_claims = claim_count > 0
         safe_count = np.where(has_claims, claim_count, 1.0)
         amount, _ = recovered_amounts(response, exposure)
