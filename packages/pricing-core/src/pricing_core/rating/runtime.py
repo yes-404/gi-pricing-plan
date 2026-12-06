@@ -713,8 +713,9 @@ def _required_slugs(
             continue
         scorer = glm_scorers.get(ref)
         factors = scorer.factors if scorer is not None else ()
+        fit_result = stored_fit_result(payloads, ref)
         try:
-            order = consumed_features(stored_fit_result(payloads, ref))
+            order = consumed_features(fit_result)
         except ValueError:
             raise CodedError(
                 f"{STORED_PAYLOAD_INVALID}: the stored payload of {ref} carries a fit result "

@@ -94,7 +94,7 @@ from pricing_core.rating.compile import Bundle, ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import CompiledBundle
 from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID, validated
 from pricing_core.rating.testing import evaluate_golden_quotes
-from pricing_core.safe_error import safe_error_detail
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 #: `reference.rows_as_at`'s default `limit` (200) is a UI page size. A compiled Bundle
 #: must be self-contained (FR-239) and embed a pinned reference table's rows in full —
@@ -339,10 +339,13 @@ async def create_rating_version(
                 422,
                 str(exc),
             ) from exc
+        except CodedError:
+            # A stored algorithm that no longer validates is the owned refusal, 409 (FR-240); this
+            # route re-codes nothing else of a stored payload, so it passes through unchanged.
+            raise
         except ValueError as exc:
-            # FD-1589 row 7 (NFR-499): a stored algorithm that no longer validates. The code is
-            # kept (RL Q2 (a)); its `ValidationError` text prints the failing input, so the
-            # detail is the allow-listed text only.
+            # FD-1589 row 7 (NFR-499): any other `ValueError` of the mode check. The code is
+            # kept (RL Q2 (a)); the detail is the allow-listed text only.
             raise PlatformError(
                 "MODEL_REFERENCE_MODE_INCONSISTENT",
                 "Model reference mode inconsistent",

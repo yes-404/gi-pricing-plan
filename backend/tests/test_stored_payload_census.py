@@ -213,3 +213,101 @@ def test_a_new_bare_validation_with_an_allowlisted_receiver_in_an_allowlisted_fi
     assert [f.rsplit(":", 1)[0] for f in _uncovered(tmp_path)] == [
         "backend/src/app/platform/rating_versions.py:_planted:ArtifactRef"
     ]
+
+
+# -- no broad handler re-codes the owned refusal (FR-240, #1716) -------------------------------
+#
+# The refusal is a `CodedError` and so a `ValueError`: a handler for either, around a read of a
+# stored payload, would answer it under another code. Each such handler is either listed here
+# with what it does with the refusal, or passes it on first (`except CodedError: raise`).
+#: The calls that read a stored payload or run a load or compile that does.
+_READS = {
+    "validated", "stored_payload", "stored_field", "stored_fit_result",
+    "compile_bundle", "load_bundle", "check_rateable_intent", "hydrate", "load_stored_bundle",
+}
+_BROAD = {"ValueError", "Exception", "BaseException", "CodedError"}
+#: (file, function) -> what the handler does with the owned refusal.
+RECODING_HANDLERS: dict[tuple[str, str], str] = {
+    ("backend/src/app/platform/bundle_hydration.py", "load_stored_bundle"): "the load guard: the refusal is answered 409 under its own code and recorded",
+    ("backend/src/app/platform/bundle_hydration.py", "hydrate"): "the load guard: the refusal is answered 409 under its own code and recorded",
+    ("backend/src/app/platform/bundle_hydration.py", "revalidate"): "the load guard: the refusal is answered 409 under its own code and recorded",
+    ("backend/src/app/platform/rating_versions.py", "compile_rating_version"): "`compile_refusal` answers the refusal 409 under its own code",
+    ("packages/pricing-core/src/pricing_core/rating/analysis.py", "attribute"): "OPEN: the subset compile answers the refusal as `BUNDLE_COMPILE_FAILED` of an `AttributionError`; the file is outside the paths this Work may change, so the maintainer decides",
+}
+
+
+def _passes_on_first(handlers: list[ast.ExceptHandler], index: int) -> bool:
+    """An earlier `except CodedError: raise` in the same `try` lets the refusal through."""
+    return any(
+        isinstance(h.type, ast.Name)
+        and h.type.id == "CodedError"
+        and len(h.body) == 1
+        and isinstance(h.body[0], ast.Raise)
+        and h.body[0].exc is None
+        for h in handlers[:index]
+    )
+
+
+def _recoding_handlers(root: Path) -> set[tuple[str, str]]:
+    found: set[tuple[str, str]] = set()
+    for rel in ROOTS:
+        for path in sorted((root / rel).rglob("*.py")):
+            tree = ast.parse(path.read_text())
+            parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Try):
+                    continue
+                reads = {
+                    c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "")
+                    for stmt in node.body
+                    for c in ast.walk(stmt)
+                    if isinstance(c, ast.Call)
+                } & _READS
+                if not reads:
+                    continue
+                for index, handler in enumerate(node.handlers):
+                    caught = (
+                        {"<bare>"}
+                        if handler.type is None
+                        else {
+                            t.id if isinstance(t, ast.Name) else getattr(t, "attr", "")
+                            for t in (
+                                handler.type.elts
+                                if isinstance(handler.type, ast.Tuple)
+                                else [handler.type]
+                            )
+                        }
+                    )
+                    if not (caught & (_BROAD | {"<bare>"})) or _passes_on_first(node.handlers, index):
+                        continue
+                    if len(handler.body) == 1 and isinstance(handler.body[0], ast.Raise) and handler.body[0].exc is None:
+                        continue  # a bare re-raise changes nothing
+                    cursor: ast.AST = node
+                    while cursor in parents and not isinstance(cursor, ast.FunctionDef | ast.AsyncFunctionDef):
+                        cursor = parents[cursor]
+                    function = getattr(cursor, "name", "<module>")
+                    found.add((path.relative_to(root).as_posix(), function))
+    return found
+
+
+@pytest.mark.req("FR-240")
+def test_no_broad_handler_around_a_stored_payload_read_re_codes_the_owned_refusal() -> None:
+    found = _recoding_handlers(ROOT)
+    unlisted = sorted(found - set(RECODING_HANDLERS))
+    assert unlisted == [], (
+        "a handler for ValueError, CodedError or Exception around a read of a stored payload "
+        "would answer the owned refusal under another code: pass it on first "
+        "(`except CodedError: raise`) or list the handler in RECODING_HANDLERS with what it does"
+    )
+    assert set(RECODING_HANDLERS) <= found, "a listed handler no longer exists: remove its entry"
+
+
+@pytest.mark.req("FR-240")
+def test_a_planted_handler_that_re_codes_the_refusal_turns_the_census_red(tmp_path: Path) -> None:
+    _copy_roots(tmp_path)
+    with (tmp_path / "backend/src/app/platform/traces.py").open("a") as handle:
+        handle.write(
+            "\n\ndef _planted(row):\n    try:\n        return validated(M, row)\n"
+            "    except ValueError:\n        return None\n"
+        )
+    assert ("backend/src/app/platform/traces.py", "_planted") in _recoding_handlers(tmp_path)
