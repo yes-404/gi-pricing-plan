@@ -67,3 +67,15 @@ def stored_field(payload: object, field: str, *, artifact: object) -> Any:
             f"{field!r} (FR-240)"
         ) from None
     return payload[field]
+
+
+def stored_fit_result(payloads: Mapping[str, Any], ref: object) -> Mapping[str, Any]:
+    """The fit result of the pinned model `ref`, or the owned refusal when the stored payload
+    does not carry it as an object (a string, a list and a null are refused alike)."""
+    fit_result = stored_field(stored_payload(payloads, ref), "fit_result", artifact=ref)
+    if not isinstance(fit_result, Mapping):
+        raise CodedError(
+            f"{STORED_PAYLOAD_INVALID}: the stored payload of {ref} does not carry 'fit_result' "
+            "as an object (FR-240)"
+        ) from None
+    return fit_result

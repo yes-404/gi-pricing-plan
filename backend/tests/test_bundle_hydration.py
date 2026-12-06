@@ -964,3 +964,45 @@ async def test_an_invalid_carried_grouping_payload_is_a_409_with_one_event_and_n
     assert "SENTINEL-3f9a" not in str(refused.value)
     assert [e["action"] for e in events] == [REFUSAL_ACTION]
     assert "SENTINEL-3f9a" not in str(events[0])
+
+
+_FIT_RESULTS = {
+    "a-string": lambda fit: "SENTINEL-8c41",
+    "a-list": lambda fit: ["SENTINEL-8c41"],
+    "null": lambda fit: None,
+    "an-unknown-model-type": lambda fit: {**fit, "model_type": "SENTINEL-8c41"},
+}
+
+
+def _bundle_with_fit_result(case: str) -> dict[str, Any]:
+    raw = json.loads((FIXTURES / "clean.bundle.json").read_text())
+    key = next(k for k in raw["resolved_payloads"] if k.startswith("model:"))
+    payload = raw["resolved_payloads"][key]
+    fit_result = _FIT_RESULTS[case](payload["fit_result"])
+    raw["resolved_payloads"][key] = {**payload, "fit_result": fit_result}
+    return raw
+
+
+@pytest.mark.req("FR-240", "FR-243", "NFR-499")
+@pytest.mark.parametrize("case", sorted(_FIT_RESULTS))
+@pytest.mark.asyncio
+async def test_a_carried_fit_result_that_cannot_be_read_is_a_409_with_one_event_and_no_value(
+    case: str, events: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fit result that is not an object, is null or names a model type no derivation knows is the
+    owned stored-payload refusal at load: 409, one event, and the stored value in no output."""
+    with caplog.at_level("DEBUG"), pytest.raises(PlatformError) as refused:
+        await hydrate(
+            Bundle.model_validate(_bundle_with_fit_result(case)),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    outputs = [str(refused.value), str(events[0]), caplog.text]
+    assert all("SENTINEL-8c41" not in text for text in outputs)

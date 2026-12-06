@@ -93,6 +93,7 @@ _INPUT_FREE = {
     # static sentence built in `runtime.py`, never a model's or the engine's own error text.
     ("rating/score.py", "_check_model_call_sentinel"): 1,
     ("rating/runtime.py", "_load_boosters"): 1,  # step id and ref string, no quote
+    ("rating/runtime.py", "_required_slugs"): 1,  # the ref string and a fixed sentence, `from None`
     # `_grouping_ancestry` (#1947, FR-239, NFR-499): a malformed ancestry record is refused at
     # load with RATING_VERSION_UNPINNED, like `_glm_scorer`'s sites. The two texts name Grouping
     # refs and slugs from the stored Bundle (the record's `ancestors`, the carried Groupings'
@@ -178,6 +179,7 @@ _INPUT_FREE = {
     ("rating/stored_payload.py", "validated"): 1,
     ("rating/stored_payload.py", "stored_field"): 1,
     ("rating/stored_payload.py", "stored_payload"): 1,
+    ("rating/stored_payload.py", "stored_fit_result"): 1,
     # mount point, port and value names (WK-1250 Slice 2)
     ("rating/compile.py", "_refuse_mount_port_type_mismatch"): 1,
     ("rating/compile.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)

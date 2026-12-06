@@ -216,6 +216,13 @@ _LOAD_SITES: dict[str, tuple[str, Callable[[dict[str, Any]], Any]]] = {
     ),
     "model-spec": (_carried_key("model"), lambda p: {**p, "spec": {"model_type": SENTINEL}}),
     "model-payload-not-an-object": (_carried_key("model"), lambda p: SENTINEL),
+    "model-fit-result-a-string": (_carried_key("model"), lambda p: {**p, "fit_result": SENTINEL}),
+    "model-fit-result-a-list": (_carried_key("model"), lambda p: {**p, "fit_result": [SENTINEL]}),
+    "model-fit-result-null": (_carried_key("model"), lambda p: {**p, "fit_result": None}),
+    "model-fit-result-unknown-type": (
+        _carried_key("model"),
+        lambda p: {**p, "fit_result": {**p["fit_result"], "model_type": SENTINEL}},
+    ),
     "model-spec-absent": (
         _carried_key("model"), lambda p: {k: v for k, v in p.items() if k != "spec"}
     ),

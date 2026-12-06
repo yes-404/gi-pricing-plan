@@ -88,7 +88,13 @@ from pricing_core.rating.compile import (
     refuse_control_in_features,
 )
 from pricing_core.rating.inline import inline_mounts, mounted_fragments
-from pricing_core.rating.stored_payload import stored_field, stored_payload, validated
+from pricing_core.rating.stored_payload import (
+    STORED_PAYLOAD_INVALID,
+    stored_field,
+    stored_fit_result,
+    stored_payload,
+    validated,
+)
 from pricing_core.safe_error import CodedError
 
 __all__ = [
@@ -707,9 +713,13 @@ def _required_slugs(
             continue
         scorer = glm_scorers.get(ref)
         factors = scorer.factors if scorer is not None else ()
-        order = consumed_features(
-            stored_field(stored_payload(payloads, ref), "fit_result", artifact=ref)
-        )
+        try:
+            order = consumed_features(stored_fit_result(payloads, ref))
+        except ValueError:
+            raise CodedError(
+                f"{STORED_PAYLOAD_INVALID}: the stored payload of {ref} carries a fit result "
+                "from which no feature list can be read (FR-240)"
+            ) from None
         required.update(required_model_inputs(factors, order))
     return frozenset(required)
 
@@ -1128,7 +1138,7 @@ def load_glm_scorers(
         for ref in step_model_refs(step, payloads):
             if ref in scorers or ref not in payloads:
                 continue
-            if (stored_payload(payloads, ref).get("fit_result") or {}).get("model_type") == "glm":
+            if stored_fit_result(payloads, ref).get("model_type") == "glm":
                 scorers[ref] = _glm_scorer(ref, payloads, ancestry)
     return scorers
 
