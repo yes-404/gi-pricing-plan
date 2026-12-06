@@ -7,6 +7,7 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
 
 ### Changed
 
+- **The checkpoint of a batch scoring run gained parts in its key, and earlier checkpoints are not read.** A chunk is now stored under the bundle, the Rating Version reference, the scored table, the chunk size, the Dataset Version, the chunk index and the worker's version and build. A run that was cancelled before the upgrade is scored again in full, and a run resumed after a deploy scores again the chunks an earlier build wrote. No sweeper exists: chunks stored under the earlier format, and the chunks of a cancelled run left under a build that is no longer deployed, stay in the scratch store and are not read.
 - **`POST /api/v1/custom-objectives` and `POST /api/v1/custom-metrics` now refuse a JSON boolean or a numeric string as a template parameter in `params` with `422`; they coerced `true` to `1` and `"5"` to `5` before.** Send a JSON number: an integer for a money-kind parameter (integer minor units, so `{"cap": 1000}` stays an integer), a number for any other (#1904).
 - **`POST /api/v1/models`, `POST /api/v1/model-specs/validate` and `POST /api/v1/peril-structures` now refuse an `evidence_blob` that is absent or that the workspace cannot read, with `422 EVIDENCE_BLOB_UNREADABLE`;** they accepted any digest before. Upload the evidence first. Stored models and structures are not re-checked (FR-127, FR-189).
 - **A Grouping with a parent now refuses a value that is a source level of one of its
