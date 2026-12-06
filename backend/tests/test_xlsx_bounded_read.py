@@ -876,6 +876,41 @@ def test_a_zstd_frame_without_a_content_size_is_held_to_the_limit_and_a_damaged_
     _refused(outcome, *_BAD_STRUCTURE)
 
 
+def _zstd_frame_stating(size: int) -> bytes:
+    """A zstd frame whose header carries `size` as its content size, with an empty last block."""
+    return b"\x28\xb5\x2f\xfd" + b"\xe0" + struct.pack("<Q", size) + b"\x01\x00\x00"
+
+
+@pytest.mark.req("FR-2188")
+@pytest.mark.parametrize("size", [3 * 1024**3 + 768 * MIB, 1024**4])
+def test_a_zstd_outer_layer_that_states_a_size_past_the_limit_is_refused_413_under_an_address_cap(
+    size: int,
+) -> None:
+    """The limit holds under a small address-space cap, set in a child process of the test."""
+    import resource
+
+    frame = _zstd_frame_stating(size)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        pid = os.fork()
+    if pid == 0:
+        outcome = 1
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
+            try:
+                formats._decompress(frame, "book.xlsx.zst")
+            except PlatformError as error:
+                outcome = (
+                    0 if (error.status_code, error.code) == (413, "REJECT_RATE_EXCEEDED") else 2
+                )
+            except BaseException:
+                outcome = 3
+        finally:
+            os._exit(outcome)
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0
+
+
 @pytest.mark.req("FR-2188")
 def test_a_zstd_workbook_without_a_content_size_under_the_limit_is_read(spy: _Spy) -> None:
     import zstandard
