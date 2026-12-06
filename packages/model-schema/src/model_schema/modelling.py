@@ -28,7 +28,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
-from model_schema.input_free import InputFreeError
+from model_schema.input_free import InputFreeError, identifier
 from model_schema.money import MONEY_MINOR_FLOAT_EXACT_MAX, DecimalStr, MoneyMinor
 from model_schema.prediction import UncertaintyBasis
 from model_schema.profiles import OneWayRow
@@ -856,6 +856,10 @@ class WeightSpec(BaseModel):
         return self
 
 
+#: The kinds and the parameter names of `LossTreatment`: the identifiers its refusals may name.
+LOSS_TREATMENT_NAME_PATTERN = r"[a-z][a-z_]*"
+
+
 class LossTreatment(BaseModel):
     """How large losses are treated **as the model is fitted** (FR-127).
 
@@ -928,19 +932,18 @@ class LossTreatment(BaseModel):
         for name in required[self.kind]:
             if getattr(self, name) is None:
                 raise InputFreeError(
-                    "this loss treatment kind requires a parameter it was not given (FR-127): "
-                    "excess needs attachment_minor and evidence_blob; spliced needs "
-                    "attachment_minor, excess_model, exceed_model and evidence_blob"
+                    "loss treatment {kind} requires {field}, which was not given (FR-127)",
+                    kind=identifier(self.kind, LOSS_TREATMENT_NAME_PATTERN),
+                    field=identifier(name, LOSS_TREATMENT_NAME_PATTERN),
                 )
         for name in ("cap_minor", "restoration_loading", "attachment_minor", "limit_minor",
                      "claim_count_column", "excess_model", "exceed_model"):
             if name not in own[self.kind] and getattr(self, name) is not None:
                 raise InputFreeError(
-                    "this loss treatment kind sets a parameter that belongs to another kind "
-                    "(FR-127; cap_minor and restoration_loading are capped's, attachment_minor "
-                    "is excess's and spliced's, limit_minor and claim_count_column are "
-                    "excess's, excess_model and exceed_model are spliced's): a parameter read "
-                    "by nothing reads as one that is"
+                    "loss treatment {kind} sets {field}, which belongs to another kind "
+                    "(FR-127): a parameter read by nothing reads as one that is",
+                    kind=identifier(self.kind, LOSS_TREATMENT_NAME_PATTERN),
+                    field=identifier(name, LOSS_TREATMENT_NAME_PATTERN),
                 )
         if (self.attachment_minor is not None and self.limit_minor is not None
                 and self.attachment_minor + self.limit_minor > MONEY_MINOR_FLOAT_EXACT_MAX):

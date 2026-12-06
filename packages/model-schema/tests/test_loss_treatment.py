@@ -142,6 +142,59 @@ def test_a_kind_missing_a_parameter_it_needs_is_refused(params: dict[str, Any]) 
 
 
 @pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("params", "kind", "field", "others"),
+    [
+        ({k: v for k, v in _excess().items() if k != "attachment_minor"}, "excess",
+         "attachment_minor", ["evidence_blob"]),
+        (_excess(evidence_blob=None), "excess", "evidence_blob", ["attachment_minor"]),
+        ({k: v for k, v in _spliced().items() if k != "excess_model"}, "spliced",
+         "excess_model", ["exceed_model", "attachment_minor"]),
+        ({k: v for k, v in _spliced().items() if k != "exceed_model"}, "spliced",
+         "exceed_model", ["excess_model", "attachment_minor"]),
+    ],
+    ids=["excess-no-attachment", "excess-no-evidence", "spliced-no-excess-model",
+         "spliced-no-exceed-model"],
+)
+def test_a_missing_parameter_is_refused_naming_the_kind_and_the_field(
+    params: dict[str, Any], kind: str, field: str, others: list[str]
+) -> None:
+    """Item 1: every refusal message names the field, the kind and the cause. The field at
+    fault, not every field the kind could need."""
+    with pytest.raises(ValidationError) as caught:
+        LossTreatment(**params)
+    message = _messages(caught.value)
+    assert field in message
+    assert kind in message
+    for other in others:
+        assert other not in message
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("params", "kind", "field", "others"),
+    [
+        (_excess(cap_minor=300), "excess", "cap_minor", ["restoration_loading", "exceed_model"]),
+        (_spliced(limit_minor=300), "spliced", "limit_minor", ["cap_minor", "claim_count_column"]),
+        (_excess(exceed_model=EXCEED), "excess", "exceed_model",
+         ["cap_minor", "claim_count_column"]),
+    ],
+    ids=["excess-with-cap", "spliced-with-limit", "excess-with-exceed-model"],
+)
+def test_another_kinds_parameter_is_refused_naming_the_kind_and_the_field(
+    params: dict[str, Any], kind: str, field: str, others: list[str]
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        LossTreatment(**params)
+    message = _messages(caught.value)
+    assert field in message
+    assert kind in message
+    assert "300" not in message
+    for other in others:
+        assert other not in message
+
+
+@pytest.mark.req("FR-127")
 def test_the_old_shape_of_a_spliced_or_excess_spec_is_refused() -> None:
     """Until this change every kind but `none` required `cap_minor`; that is how a stored
     `spliced` or `excess` spec was shaped. It is now another kind's parameter."""
