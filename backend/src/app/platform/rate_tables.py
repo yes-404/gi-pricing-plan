@@ -908,13 +908,14 @@ async def _load_baseline(
     slug: str,
     version: int,
     blob_store: BlobStore,
-) -> RateTableVersion:
-    """The addressed version as a plain value, read in a unit of work that is closed on return,
-    so nothing holds a connection while an upload is parsed (FR-2188)."""
+) -> tuple[RateTableVersion, UUID]:
+    """The addressed version as a plain value, with the id of its stored row, read in a unit of
+    work that is closed on return, so nothing holds a connection while an upload is parsed
+    (FR-2188)."""
     async with database.unit_of_work() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        return await _to_version(session, version_row, blob_store)
+        return await _to_version(session, version_row, blob_store), version_row.id
 
 
 def _with_upload_digest(result: Any, upload: bytes) -> Any:
@@ -974,7 +975,7 @@ async def import_preview(
     CSV vs XLSX (the core dispatches the same way); the verdict's canonical filename
     is the upload's name as received (DP5).
     """
-    table = await _load_baseline(database, workspace_id, slug, version, blob_store)
+    table, _ = await _load_baseline(database, workspace_id, slug, version, blob_store)
     operation = import_from_csv if filename.endswith(".csv") else import_from_xlsx
     preview: ImportPreview = await _parse_import(operation, table, filename, content)
     return preview
@@ -1001,13 +1002,14 @@ async def import_confirmed(
     storage decision follows the workspace threshold like any other version (DP2).
     """
     assert actor.id is not None
-    parsed_against = await _load_baseline(database, workspace_id, slug, version, blob_store)
-    result = await _parse_import(import_confirmed_op, parsed_against, filename, content)
+    table, parsed_row_id = await _load_baseline(database, workspace_id, slug, version, blob_store)
+    result = await _parse_import(import_confirmed_op, table, filename, content)
     async with database.unit_of_work() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        table = await _to_version(session, version_row, blob_store)
-        if table != parsed_against:
+        # A stored version is immutable, so the value read before the parse is the version to
+        # persist against; the row is the same one only if the address still names it.
+        if version_row.id != parsed_row_id:
             raise PlatformError(
                 "VALIDATION_FAILED",
                 "Rate table version changed",

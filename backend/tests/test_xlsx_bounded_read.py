@@ -1050,12 +1050,14 @@ class _World:
     """The rate-table service without a database: the units of work are counted, the stored
     baseline is a real table, and what would be persisted is captured."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *tables: Any) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, row_ids: tuple[int, ...] = (2,)) -> None:
         from types import SimpleNamespace
 
         from app.platform import rate_tables as service
 
-        self.tables = list(tables) or [_baseline()]
+        self.tables = [_baseline()]
+        self.row_ids = row_ids
+        self.versions_loaded = 0
         self.entered = 0
         self.open = 0
         self.persisted: list[Any] = []
@@ -1065,7 +1067,9 @@ class _World:
             return SimpleNamespace(id=1)
 
         async def load_version(*_: Any) -> Any:
-            return SimpleNamespace(id=2, seeded_from=None, version_number=1)
+            row_id = self.row_ids[min(self.versions_loaded, len(self.row_ids) - 1)]
+            self.versions_loaded += 1
+            return SimpleNamespace(id=row_id, seeded_from=None, version_number=1)
 
         async def to_version(*_: Any) -> Any:
             table = self.tables[min(self.loaded, len(self.tables) - 1)]
@@ -1324,24 +1328,25 @@ def test_the_created_version_carries_the_digest_of_the_received_file(
 
 
 @pytest.mark.req("FR-2188")
-def test_a_confirm_refuses_when_the_addressed_version_changed_between_the_two_units_of_work(
+def test_a_confirm_refuses_when_the_addressed_row_is_not_the_one_parsed_against(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = _World(monkeypatch, _baseline("as parsed"), _baseline("changed since"))
+    world = _World(monkeypatch, row_ids=(2, 3))
     outcome = _import(world, "import_confirmed", _export(world.tables[0]))
     assert world.persisted == []
     _refused(outcome, 409, "VALIDATION_FAILED")
 
 
 @pytest.mark.req("FR-2188")
-def test_a_confirm_persists_when_the_addressed_version_is_the_one_parsed(
+def test_a_confirm_persists_when_the_addressed_row_is_the_one_parsed_against(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    world = _World(monkeypatch, _baseline(), _baseline())
+    world = _World(monkeypatch)
     outcome = _import(world, "import_confirmed", _export(world.tables[0]))
     assert not isinstance(outcome, PlatformError), outcome
     assert len(world.persisted) == 1
     assert world.entered == 2
+    assert world.loaded == 1  # the baseline is built once, before the parse
 
 
 @pytest.mark.req("FR-2188")
