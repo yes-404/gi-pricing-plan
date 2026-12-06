@@ -14,7 +14,6 @@ read the stored keys against a real Blob store are in `test_scoring_handlers.py`
 from __future__ import annotations
 
 import asyncio
-import inspect
 import io
 import threading
 from contextlib import asynccontextmanager
@@ -146,24 +145,19 @@ def _run(
 ) -> pl.DataFrame | None:
     """One run of the chunk loop; `None` when it was cancelled after `cancel_after` chunks."""
     store.clear_output()
-    arguments: dict[str, Any] = {
-        "progress": _Progress(store, cancel_after),
-        "workspace_id": WORKSPACE,
-        "dataset_version_id": DATASET_VERSION,
-        "table": table,
-        "table_sha256": "sha256:" + table["val"][0],
-        "ref": ref,
-        "chunk_rows": chunk_rows,
-        "build": build,
-        "effective_threshold": None,
-        "fraction_span": (0.0, 1.0),
-    }
-    # The table digest and the build are passed only to a function that takes them, so that this
-    # file also runs against a handler without them.
-    accepted = inspect.signature(handler._score_one_ref).parameters
-    arguments = {name: value for name, value in arguments.items() if name in accepted}
     try:
-        handler._score_one_ref(**arguments)
+        handler._score_one_ref(
+            progress=_Progress(store, cancel_after),
+            workspace_id=WORKSPACE,
+            dataset_version_id=DATASET_VERSION,
+            table=table,
+            table_sha256="sha256:" + table["val"][0],
+            ref=ref,
+            chunk_rows=chunk_rows,
+            build=build,
+            effective_threshold=None,
+            fraction_span=(0.0, 1.0),
+        )
     except _CancelledError:
         return None
     assert store.output is not None
