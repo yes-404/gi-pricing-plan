@@ -7,6 +7,8 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
 
 ### Changed
 
+- **A Model whose Dataset Version was validated by a run of a Rule Set version with an unapproved or missing member is now refused final approval with `409 RULE_NOT_APPROVED`; it was approved before.**
+  The check reads the report the Dataset Version stores as its `validation_report_id`, the Rule Set version that report names, and each enabled member of it: a member whose rule is missing from the workspace, or whose rule is not `approved` today, refuses. The refusal names each offending rule. It runs inside the approval decision, in its transaction, at final approval only; the Model and its approval request stay in `review`, and no stored Dataset Version or report is rewritten. A Model already approved is not changed. A rule approved after the run is not examined by this check (FR-50).
 - **`POST /api/v1/custom-objectives` and `POST /api/v1/custom-metrics` now refuse a JSON boolean or a numeric string as a template parameter in `params` with `422`; they coerced `true` to `1` and `"5"` to `5` before.** Send a JSON number: an integer for a money-kind parameter (integer minor units, so `{"cap": 1000}` stays an integer), a number for any other (#1904).
 - **`POST /api/v1/models`, `POST /api/v1/model-specs/validate` and `POST /api/v1/peril-structures` now refuse an `evidence_blob` that is absent or that the workspace cannot read, with `422 EVIDENCE_BLOB_UNREADABLE`;** they accepted any digest before. Upload the evidence first. Stored models and structures are not re-checked (FR-127, FR-189).
 - **A Grouping with a parent now refuses a value that is a source level of one of its
