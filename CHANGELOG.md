@@ -87,6 +87,17 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   contract file changes). It lists the 85 such paths that exist today, each with the side it is on, which a test recomputes. A change that adds a nested
   property to one side only now fails the guard.
 
+- **An uploaded workbook (`.xlsx`) is now re-written and bounded before any reader sees it** (Closes #2035; FR-2188, NFR-2189).
+  The source preview, the ingestion job and the rate-table import refuse with `422` an archive the
+  standard library cannot read to its end (more than 2,000 entries, duplicate or overlapping
+  entries, an encrypted entry, a compression method other than stored or deflate, a size the data
+  does not match) and with `413 REJECT_RATE_EXCEEDED` one that expands past the limit: the new
+  setting `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` (default 128 MiB), or 32 MiB for a rate-table import.
+  A `.xlsx.gz` or `.xlsx.zst` is held to the same limit. A workbook is read off the request loop on
+  a bounded pool; when it is full the answer is the new `503 UPLOAD_READ_BUSY` with `Retry-After`.
+  The re-written copy is a temporary file in the default temporary directory (deflated, removed when
+  the read ends); on a host whose temporary directory is memory-backed it costs memory up to the limit.
+
 ### Security
 
 - Two advisories are published for the GLM change above (#1882), both fixed on `main` at
