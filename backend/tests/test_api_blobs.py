@@ -207,3 +207,16 @@ async def test_another_workspaces_trace_digest_is_refused_even_when_the_caller_o
     await trace_blob(database, new_uuid7(), sha256)
     await job_result_owner(database, workspace_id, sha256)
     _assert_indistinguishable_404(_get(client, reader_headers, sha256), sha256)
+
+
+@pytest.mark.req("NFR-499")
+@pytest.mark.parametrize("bad", ["A" * 64, "a" * 63, "g" * 64], ids=["upper", "short", "non-hex"])
+async def test_a_malformed_blob_digest_is_refused_without_echoing_it(
+    client: TestClient, reader_headers: dict[str, str], bad: str
+) -> None:
+    """The route takes 64 lowercase hex and nothing else, so the digest a refusal echoes (the
+    stated exception in `test_error_sinks.py`) can carry no free text: a value that is not one
+    is a 422 from the framework and the value is not in the body."""
+    response = _get(client, reader_headers, bad)
+    assert response.status_code == 422, response.text
+    assert bad not in response.text
