@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Derive a workstream's expected scope from the specs, then look for evidence.
 
-`CLAUDE.md` §13 step 1. The order is the whole point: **enumerate what the specification
-requires, then search for evidence of each item.** Auditing the other way round — starting
+The evidence rule: scope is derived from the specification, then evidenced. The order is
+the whole point: **enumerate what the specification requires, then search for evidence of
+each item.** Auditing the other way round — starting
 from what was built and checking it works — can only ever confirm what was built, and is
 silent about everything the workstream was supposed to cover and did not.
 
