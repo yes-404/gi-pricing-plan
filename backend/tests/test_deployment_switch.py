@@ -37,6 +37,7 @@ def _message(phase: str = "prepare", switch_id: str = "s1") -> SwitchMessage:
         deployment_id=NEW.deployment_id,
         rating_version_ref=NEW.rating_version_ref,
         bundle_hash=NEW.bundle_hash,
+        payload_sha256="c" * 64,
     )
 
 

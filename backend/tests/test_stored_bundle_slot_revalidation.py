@@ -13,12 +13,14 @@ one as such. DB-backed; runs in the window the lead grants.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 from uuid import UUID
 
 import pytest
 from backend.tests.test_stored_bundle_revalidation import (
     CODE,
+    FIXTURES,
     assert_one_event,
     stored_version,
 )
@@ -36,8 +38,8 @@ from model_schema import ArtifactRef
 def test_a_new_process_starts_with_an_empty_slot() -> None:
     """The restart premise: nothing carries a hold from the previous code into a new process."""
     slot = BundleSlot()
-    assert slot.get("sha256:" + "0" * 64) is None
-    assert slot.hash_for(ArtifactRef(type="rating_version", slug="rv-empty", version=1)) is None
+    assert slot.get("sha256:" + "0" * 64, "0" * 64) is None
+    assert slot.held_for(ArtifactRef(type="rating_version", slug="rv-empty", version=1)) is None
 
 
 @pytest.mark.req("FR-88")
@@ -51,6 +53,8 @@ async def test_a_refused_fetch_leaves_nothing_in_the_slot_and_is_refused_again(
         database, blob_store, workspace_id, "offender.bundle.json"
     )
     ref = ArtifactRef.parse(ref_str)
+    # the digest the row records: the blob store's address of the fixture's bytes
+    held_digest = hashlib.sha256((FIXTURES / "offender.bundle.json").read_bytes()).hexdigest()
     slot = BundleSlot()
     for _ in range(2):  # every request is refused; the event is written once (DP-1)
         with pytest.raises(PlatformError) as refused:
@@ -58,8 +62,8 @@ async def test_a_refused_fetch_leaves_nothing_in_the_slot_and_is_refused_again(
                 database, blob_store, slot, database=database, workspace_id=workspace_id, ref=ref
             )
         assert refused.value.code == CODE
-        assert slot.get(content_hash) is None
-        assert slot.hash_for(ref) is None
+        assert slot.get(content_hash, held_digest) is None
+        assert slot.held_for(ref) is None
     await assert_one_event(database, workspace_id, ref_str, content_hash)
 
 

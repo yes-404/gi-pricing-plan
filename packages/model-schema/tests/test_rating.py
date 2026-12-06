@@ -8,7 +8,7 @@ from uuid import uuid4
 import pydantic
 import pytest
 
-from model_schema import ArtifactRef, RatingVersion, RatingVersionStatus
+from model_schema import ArtifactRef, GroupingAncestry, RatingVersion, RatingVersionStatus
 
 
 def _rating(**over: object) -> RatingVersion:
@@ -53,3 +53,30 @@ def test_the_status_must_be_a_member_of_the_closed_set() -> None:
 def test_the_version_number_is_positive() -> None:
     with pytest.raises(pydantic.ValidationError, match="version"):
         _rating(version=0)
+
+
+@pytest.mark.req("FR-239")
+def test_a_grouping_ancestry_names_a_grouping_and_its_ancestors_in_the_canonical_form() -> None:
+    ancestry = GroupingAncestry(
+        grouping="grouping:region@1", ancestors=("grouping:area@2", "grouping:postcode@1")
+    )
+    assert ancestry.ancestors == ("grouping:area@2", "grouping:postcode@1")
+    assert GroupingAncestry.model_validate_json(ancestry.model_dump_json()) == ancestry
+
+
+@pytest.mark.req("FR-239")
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"grouping": "grouping:region@1", "ancestors": ()},
+        {"grouping": "grouping:region@1", "ancestors": ("model:area@1",)},
+        {"grouping": "model:region@1", "ancestors": ("grouping:area@1",)},
+        {"grouping": "region", "ancestors": ("grouping:area@1",)},
+        {"grouping": "grouping:region@1", "ancestors": ("grouping:area@1",), "extra": 1},
+    ],
+)
+def test_a_grouping_ancestry_refuses_what_is_not_a_grouping_chain(
+    fields: dict[str, object],
+) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        GroupingAncestry(**fields)  # type: ignore[arg-type]
