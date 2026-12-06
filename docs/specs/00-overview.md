@@ -157,7 +157,7 @@ term must be added here before it is used in any other document.**
 | **Peril structure** | The composition rule turning per-peril frequency × severity (or burning cost) predictions into a **Risk Premium**. |
 | **Risk Premium** | Expected claims cost for a risk over the exposure period, before expenses, commission, profit loading, or optimisation. |
 | **Loss treatment** | The way a Model Spec treats large losses in the response it fits: `none`, `capped`, `spliced` or `excess` (`02` FR-127). It is applied to the response at fit time and is part of `spec_hash`; the Dataset Version stays assumption-free. A Peril Structure declares its own per-peril *large-loss treatment* (`02` FR-189). |
-| **Average claim** | A row's amount divided by its claim count. It is the one quantity a loss threshold cuts, on every side of a treatment; never the amount divided by exposure (`02` FR-127). |
+| **Average claim** | A row's amount divided by its claim count. It is the quantity an attachment or a splice point is compared with, on every side of those treatments, never the amount divided by exposure; a cap acts on the response itself (`02` FR-127). |
 | **Attachment** | The threshold, in integer minor units, above which a loss is in the layer above it; compared with a row's average claim. |
 | **Limit** | The width of the excess layer, in integer minor units and optional; the layer's top is the attachment plus the limit. Absent, the layer has no top. |
 | **Excess layer** | The part of a loss between the attachment and, where a limit is declared, the attachment plus the limit: `min(max(s - a, 0), L)` for an average claim `s`, an attachment `a` and a limit `L`. |
