@@ -41,14 +41,16 @@ SUPPORTED_SUFFIXES: Final[tuple[str, ...]] = (
 #: endpoint that accepts uploads is exactly where one arrives.
 MAX_DECOMPRESSED_BYTES: Final = 2 * 1024**3
 
+#: How much of a `.gz` upload is expanded at a time, so the limit is checked while it grows and
+#: not after the whole expansion is in memory (FD-2031).
+_GZIP_PIECE_BYTES: Final = 1024**2
+
 
 def _decompress(data: bytes, name: str) -> tuple[bytes, str]:
     """Transparently handle `.gz` and `.zst`, returning the inner name (FR-28)."""
     lowered = name.lower()
     if lowered.endswith(".gz"):
-        expanded = gzip.decompress(data)
-        _refuse_if_oversized(len(expanded))
-        return expanded, name[: -len(".gz")]
+        return _gunzip_bounded(data), name[: -len(".gz")]
     if lowered.endswith(".zst"):
         decompressor = zstandard.ZstdDecompressor()
         expanded = decompressor.decompress(data, max_output_size=MAX_DECOMPRESSED_BYTES)
@@ -57,14 +59,31 @@ def _decompress(data: bytes, name: str) -> tuple[bytes, str]:
     return data, name
 
 
+def _gunzip_bounded(data: bytes) -> bytes:
+    """Expand a gzip payload in pieces, refusing as soon as the output passes the limit.
+
+    `gzip.decompress` expands everything before a limit can look at it; here at most the limit
+    plus one piece is held when the refusal is raised. Concatenated members expand as they do
+    there.
+    """
+    pieces: list[bytes] = []
+    total = 0
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as reader:
+        while piece := reader.read(_GZIP_PIECE_BYTES):
+            total += len(piece)
+            _refuse_if_oversized(total)
+            pieces.append(piece)
+    return b"".join(pieces)
+
+
 def _refuse_if_oversized(size: int) -> None:
     if size > MAX_DECOMPRESSED_BYTES:
         raise PlatformError(
             "REJECT_RATE_EXCEEDED",
             "Decompressed upload is too large",
             413,
-            f"The archive expands to {size} bytes, beyond the {MAX_DECOMPRESSED_BYTES} "
-            "limit. Ingest it from an object store rather than as an upload.",
+            f"The archive expands beyond the {MAX_DECOMPRESSED_BYTES} byte limit. Ingest it from "
+            "an object store rather than as an upload.",
         )
 
 

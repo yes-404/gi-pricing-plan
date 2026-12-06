@@ -92,9 +92,9 @@ async def test_a_row_whose_record_does_not_validate_is_refused_never_answered_by
     monkeypatch.setattr(score.rating_versions_service, "resolve_rating_version_ref", resolved)
     monkeypatch.setattr(score, "to_ref", lambda row: row)
     ref = _slot_ref(1)
-    slot = BundleSlot()
-    slot.put(ref, _compiled(HELD_HASH), HELD_DIGEST)
-    assert slot.held_for(ref) == (HELD_HASH, HELD_DIGEST)
+    slot, workspace = BundleSlot(), uuid4()
+    slot.put(workspace, ref, _compiled(HELD_HASH), HELD_DIGEST)
+    assert slot.held_for(workspace, ref) == (HELD_HASH, HELD_DIGEST)
 
     with pytest.raises(PlatformError) as refused:
         await score._compiled_held_for(
@@ -102,7 +102,7 @@ async def test_a_row_whose_record_does_not_validate_is_refused_never_answered_by
             _Blobs(),  # type: ignore[arg-type]
             slot,
             database=_Database(),  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=workspace,
             ref=ref,
         )
     assert (refused.value.code, refused.value.status_code) == (

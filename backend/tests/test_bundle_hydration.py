@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from backend.tests.test_held_bundle_answers_only_when_the_row_is_unreadable import (
@@ -43,6 +43,8 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 CODE = "CONTROL_FACTOR_IN_RATEABLE_PATH"
 REF = ArtifactRef(type="rating_version", slug="rv-offender", version=1)
 DIGEST = "d" * 64
+#: The workspace the held bundle and its refusal belong to.
+WS = UUID(int=1)
 
 
 def _bundle(name: str) -> Bundle:
@@ -83,7 +85,7 @@ async def _refused(
             _bundle(name),
             slot=slot,
             database=database,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=WS,
             ref=REF,
             payload_sha256=payload_sha256,
         )
@@ -172,7 +174,7 @@ async def test_a_prepare_digest_that_disagrees_is_refused_and_audited_once(
             content_hash=content_hash,
             slot=slot,
             database=database,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=WS,
             ref=REF,
         )
 
@@ -223,8 +225,7 @@ async def test_an_audit_write_that_fails_is_retried_not_swallowed(
     slot, database = BundleSlot(), _FakeDatabase()
     with pytest.raises(RuntimeError, match="audit store down"):
         await _refused(slot, database)
-    key = bundle_hydration.refusal_key(_bundle("offender.bundle.json").content_hash, None)
-    assert slot.first_refusal(key) is True
+    assert slot.first_refusal(WS, _bundle("offender.bundle.json").content_hash, None) is True
 
 
 @pytest.mark.req("FR-88")
@@ -239,12 +240,12 @@ async def test_a_held_refused_bundle_is_evicted_and_not_served_when_the_store_is
     slot, database = BundleSlot(), _FakeDatabase()
     offender = _bundle("offender.bundle.json")
     held = load_bundle(_bundle("clean.bundle.json"))  # same hash: a pre-guard hold, planted
-    slot.put(REF, held, DIGEST)
-    assert slot.held_for(REF) == (offender.content_hash, DIGEST)
+    slot.put(WS, REF, held, DIGEST)
+    assert slot.held_for(WS, REF) == (offender.content_hash, DIGEST)
 
     await _refused(slot, database)  # the refusal evicts the hash and its ref memo
-    assert slot.get(offender.content_hash, DIGEST) is None
-    assert slot.held_for(REF) is None
+    assert slot.get(WS, offender.content_hash, DIGEST) is None
+    assert slot.held_for(WS, REF) is None
 
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
@@ -256,7 +257,7 @@ async def test_a_held_refused_bundle_is_evicted_and_not_served_when_the_store_is
             None,
             slot,
             database=database,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=WS,
             ref=REF,
         )
 
@@ -403,7 +404,7 @@ async def test_a_governance_refusal_is_never_deduplicated_and_names_the_acting_p
                 _bundle("offender.bundle.json"),
                 slot=slot,
                 database=database,  # type: ignore[arg-type]
-                workspace_id=uuid4(),
+                workspace_id=WS,
                 ref=REF,
                 **extra,
             )

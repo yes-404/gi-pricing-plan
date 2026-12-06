@@ -37,9 +37,10 @@ from model_schema import ArtifactRef
 @pytest.mark.req("FR-243")
 def test_a_new_process_starts_with_an_empty_slot() -> None:
     """The restart premise: nothing carries a hold from the previous code into a new process."""
-    slot = BundleSlot()
-    assert slot.get("sha256:" + "0" * 64, "0" * 64) is None
-    assert slot.held_for(ArtifactRef(type="rating_version", slug="rv-empty", version=1)) is None
+    slot, workspace = BundleSlot(), UUID(int=1)
+    assert slot.get(workspace, "sha256:" + "0" * 64, "0" * 64) is None
+    ref = ArtifactRef(type="rating_version", slug="rv-empty", version=1)
+    assert slot.held_for(workspace, ref) is None
 
 
 @pytest.mark.req("FR-88")
@@ -62,8 +63,8 @@ async def test_a_refused_fetch_leaves_nothing_in_the_slot_and_is_refused_again(
                 database, blob_store, slot, database=database, workspace_id=workspace_id, ref=ref
             )
         assert refused.value.code == CODE
-        assert slot.get(content_hash, held_digest) is None
-        assert slot.held_for(ref) is None
+        assert slot.get(workspace_id, content_hash, held_digest) is None
+        assert slot.held_for(workspace_id, ref) is None
     await assert_one_event(database, workspace_id, ref_str, content_hash)
 
 

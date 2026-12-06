@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "Single source of truth for every shape crossing a module boundary (ADR-704)"
 requires-python = ">=3.12"
 license = "Apache-2.0"
-dependencies = ["pydantic>=2.9"]
+dependencies = [
+    "pydantic>=2.9",
+    # Imported directly (#1791). `pydantic` pins it exactly, so the floor is the pin of the
+    # locked `pydantic`, and the two move together.
+    "pydantic-core>=2.50.5",
+]
 
 [build-system]
 requires = ["hatchling"]
