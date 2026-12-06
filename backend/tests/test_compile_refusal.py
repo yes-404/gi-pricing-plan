@@ -69,7 +69,7 @@ def test_a_stored_payload_refusal_that_reaches_any_route_is_a_409_problem() -> N
 @pytest.mark.req("FR-240", "NFR-499")
 def test_a_stored_payload_refusal_answered_by_the_handler_carries_no_stored_value() -> None:
     try:
-        validated(_Stored, {"count": _SENTINEL}, artifact="factor:a@1")
+        validated(_Stored, {"count": _SENTINEL}, artifact="factor:aa@1")
     except CodedError as refusal:
         response = _app_raising(refusal).get("/boom")
     else:
@@ -77,7 +77,7 @@ def test_a_stored_payload_refusal_answered_by_the_handler_carries_no_stored_valu
 
     body = response.json()
     assert (response.status_code, body["code"]) == (409, "STORED_ARTIFACT_PAYLOAD_INVALID")
-    assert "factor:a@1" in body["detail"]
+    assert "factor:aa@1" in body["detail"]
     assert _SENTINEL not in response.text
 
 
