@@ -11,9 +11,12 @@ mapped onto the module's API error codes (03 §5.2): the four validation codes b
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import io
 import json
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
@@ -26,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.pagination import COUNT_CAP, MAX_LIMIT, Page, decode_int_cursor, encode_cursor
 from app.config import Settings
+from app.data import xlsx_bound
 from app.db.models import (
     BlobRow,
     DatasetVersionRow,
@@ -903,6 +907,63 @@ async def export_xlsx(
         return export_to_xlsx(table)
 
 
+async def _load_baseline(
+    database: Database,
+    workspace_id: UUID,
+    slug: str,
+    version: int,
+    blob_store: BlobStore,
+) -> tuple[RateTableVersion, UUID]:
+    """The addressed version as a plain value, with the id of its stored row, read in a unit of
+    work that is closed on return, so nothing holds a connection while an upload is parsed
+    (FR-2188)."""
+    async with database.unit_of_work() as session:
+        table_row = await _load_table(session, workspace_id, slug)
+        version_row = await _load_version(session, table_row.id, version, slug)
+        return await _to_version(session, version_row, blob_store), version_row.id
+
+
+def _with_upload_digest(result: Any, upload: bytes) -> Any:
+    """The verdict's `content_sha256` names the file that was received (03 §4.2), not the
+    re-written copy the parser read."""
+    verdict = result.created_by_import.model_copy(
+        update={"content_sha256": hashlib.sha256(upload).hexdigest()}
+    )
+    if isinstance(result, ImportPreview):
+        return result.model_copy(update={"created_by_import": verdict})
+    return dataclasses.replace(result, created_by_import=verdict)
+
+
+def _parse_in_pool(
+    operation: Callable[..., Any],
+    table: RateTableVersion,
+    filename: str,
+    content: bytes,
+    *,
+    stop: threading.Event,
+) -> Any:
+    """Runs on the reader pool: re-write the workbook under the rate-table limit, then run the
+    pricing-core operation on the re-written bytes. No session is in reach of this thread."""
+    rewritten = xlsx_bound.rewrite_to_bytes(
+        content, limit_bytes=xlsx_bound.RATE_TABLE_MAX_EXPANDED_BYTES, stop=stop
+    )
+    return _with_upload_digest(operation(table, rewritten, filename=filename), content)
+
+
+async def _parse_import(
+    operation: Callable[..., Any], table: RateTableVersion, filename: str, content: bytes
+) -> Any:
+    """The strict import pipeline on an upload. A CSV is parsed as it came; a workbook is
+    re-written and parsed off the event loop (FR-2188). The case-sensitive `.csv` test is
+    pricing-core's own routing, so a name it would parse as a workbook is bounded as one."""
+    try:
+        if filename.endswith(".csv"):
+            return operation(table, content, filename=filename)
+        return await xlsx_bound.run_bounded(_parse_in_pool, operation, table, filename, content)
+    except ValueError as exc:
+        raise _map_operation_error(exc) from exc
+
+
 async def import_preview(
     database: Database,
     workspace_id: UUID,
@@ -919,16 +980,10 @@ async def import_preview(
     CSV vs XLSX (the core dispatches the same way); the verdict's canonical filename
     is the upload's name as received (DP5).
     """
-    async with database.unit_of_work() as session:
-        table_row = await _load_table(session, workspace_id, slug)
-        version_row = await _load_version(session, table_row.id, version, slug)
-        table = await _to_version(session, version_row, blob_store)
-        try:
-            if filename.endswith(".csv"):
-                return import_from_csv(table, content, filename=filename)
-            return import_from_xlsx(table, content, filename=filename)
-        except ValueError as exc:
-            raise _map_operation_error(exc) from exc
+    table, _ = await _load_baseline(database, workspace_id, slug, version, blob_store)
+    operation = import_from_csv if filename.endswith(".csv") else import_from_xlsx
+    preview: ImportPreview = await _parse_import(operation, table, filename, content)
+    return preview
 
 
 async def import_confirmed(
@@ -952,14 +1007,20 @@ async def import_confirmed(
     storage decision follows the workspace threshold like any other version (DP2).
     """
     assert actor.id is not None
+    table, parsed_row_id = await _load_baseline(database, workspace_id, slug, version, blob_store)
+    result = await _parse_import(import_confirmed_op, table, filename, content)
     async with database.unit_of_work() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        table = await _to_version(session, version_row, blob_store)
-        try:
-            result = import_confirmed_op(table, content, filename=filename)
-        except ValueError as exc:
-            raise _map_operation_error(exc) from exc
+        # A stored version is immutable, so the value read before the parse is the version to
+        # persist against; the row is the same one only if the address still names it.
+        if version_row.id != parsed_row_id:
+            raise PlatformError(
+                "VALIDATION_FAILED",
+                "Rate table version changed",
+                409,
+                f"{slug}@{version} changed while the import was read; send the import again.",
+            )
         derived = RateTableVersion(
             slug=slug,
             version=version + 1,

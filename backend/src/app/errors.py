@@ -116,6 +116,9 @@ DATA_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "REFERENCE_VERSION_NOT_PINNED",
         "SOURCE_UNREACHABLE",
         "REJECT_RATE_EXCEEDED",
+        # FR-2188 (#2035): 503 with `Retry-After`. The bounded reader of an upload has its pool
+        # and queue full; named for the condition so any bounded upload reader may use it.
+        "UPLOAD_READ_BUSY",
         # OQ-563, decided 2026-08-17. Every declared derivation except `split` is
         # refused until it is materialised (FR-78), and the refusal needs its own
         # code rather than `VALIDATION_FAILED`: the request is well formed and will be

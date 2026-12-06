@@ -53,6 +53,7 @@ from app.api.body_limit import MIB, BodyLimitMiddleware
 from app.api.responses import problems, without_fastapi_validation_error
 from app.auth.oidc import OidcVerifier
 from app.config import Settings, load_settings
+from app.data import xlsx_bound
 from app.db.session import Database, database_probe
 from app.errors import install_error_handlers
 from app.observability.logging import configure_logging, get_logger
@@ -193,6 +194,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         health.clear_probes()
         await reconciler.stop()
         await subscription.stop()
+        xlsx_bound.shutdown_pool()  # FR-2188: drops queued workbook reads
         await switch_client.aclose()
         await redis_client.aclose()
         await database.dispose()
