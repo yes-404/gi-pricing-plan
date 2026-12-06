@@ -190,7 +190,7 @@ class Settings(BaseSettings):
     # FR-2188 (#2035): what an uploaded workbook may expand to, in total, in MiB. Counted while the
     # archive is re-written, so a small file cannot make a reader allocate what it names. The
     # rate-table import has its own lower limit, a constant (`app.data.xlsx_bound`).
-    upload_xlsx_max_expanded_mib: Annotated[int, Field(ge=1, le=4096)] = 256
+    upload_xlsx_max_expanded_mib: Annotated[int, Field(ge=1, le=4096)] = 128
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 

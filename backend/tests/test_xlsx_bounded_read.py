@@ -364,6 +364,15 @@ def test_the_default_limit_is_the_typed_setting() -> None:
 
 
 @pytest.mark.req("FR-2188")
+def test_the_default_limit_is_the_measured_one() -> None:
+    from app.config import Settings
+
+    # 128 MiB: at 256 MiB a one-sheet numeric workbook read to 501 MiB over baseline, past the
+    # 400 MiB each of four readers may use (#2035 measurement); at 128 MiB it read to 259.
+    assert Settings.model_fields["upload_xlsx_max_expanded_mib"].default == 128
+
+
+@pytest.mark.req("FR-2188")
 def test_the_environment_sets_the_limit(monkeypatch: pytest.MonkeyPatch, spy: _Spy) -> None:
     monkeypatch.setenv("GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB", "1")
     outcome = _capture(_bomb(4 * MIB))
