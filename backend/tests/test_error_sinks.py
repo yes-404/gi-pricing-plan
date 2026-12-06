@@ -4,13 +4,18 @@ allow-list (NFR-499, RL-917), and a coverage guard keeps it that way.
 `pricing_core.safe_error` / `app.platform.safe_exception` keep an exception's text only where it
 is ours and input-free. That holds only while every **sink** uses them. This file enumerates the
 sinks by AST, over the files a quote input can reach (the scoring route, the job runner, the
-batch handler, the request middleware, the outbox, and `pricing_core.rating`), and fails when one
+batch handler, the request middleware, the outbox, and `pricing_core.rating`) and over the
+operator scripts in `scripts/`, whose output reaches job logs (#1935), and fails when one
 is added, moved or removed without a matching line in `_SINKS` saying what covers it.
 
 A sink is: a logging call passed `exc_info`, a `.exception(` call, a `JobError(` construction, an
 assignment to `last_error`, a use of an exception's text (`str(exc)`, `{exc}`, `repr(exc)`,
 `{exc!r}`, `exc.args`), a bound exception passed bare as an argument of a logging call (the
 logger formats it with `%s`), and a dict entry `error_message`.
+
+Out of scope, and not seen by the walker: an exception's attribute read (`exc.detail`,
+`exc.title`, `exc.stderr`, `exc.reason`) and a bare `print(exc)`. The kinds above are the ones
+counted.
 """
 
 from __future__ import annotations
@@ -38,17 +43,19 @@ _ROOT = Path(__file__).resolve().parents[2]
 _GLOBS = (
     "backend/src/app/**/*.py",
     "packages/pricing-core/src/pricing_core/**/*.py",
+    "scripts/**/*.py",
 )
 #: Files the globs match and the census leaves out, each with why. A file not listed here is in.
-#: Empty on purpose: every file under the two globbed trees is counted, and a sink in one that is
+#: Empty on purpose: every file under the three globbed trees is counted, and a sink in one that is
 #: not a quote-input path is listed in `_SINKS` with why, so a new one is still seen.
 _EXCLUDED: dict[str, str] = {}
-#: Handlers a list once omitted; the census test asserts each is in the derived set.
+#: Files a hand-kept list once omitted; the census test asserts each is in the derived set.
 _MUST_BE_IN_SCOPE = (
     "backend/src/app/worker/rating_handlers.py",
     "backend/src/app/worker/model_handlers.py",
     "backend/src/app/worker/data_handlers.py",
     "backend/src/app/worker/rate_table_handlers.py",
+    "scripts/audit-docs.py",
 )
 
 _SENTINEL = "SENTINEL-quote-input-d7e3c518"
@@ -281,6 +288,82 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("packages/pricing-core/src/pricing_core/rating/compile.py", "_consumed_features", "{exc}"): (
         1, "a `ValueError` from `consumed_features` of a pinned model's fit result, at compile "
         "(same texts as rating_algorithms.py): no quote exists at compile"),
+    # scripts/ (#1935): an operator script's output is read by whatever runs it (a job runner, a CI
+    # log, a ticket), so each sink there is listed with why and the stream it prints on. None is
+    # a quote-input path.
+    ("scripts/audit-docs.py", "check_process_core_drift", "{exc}"): (
+        1, "a `json.JSONDecodeError` on the tracked process-core file, into a failure line "
+        "of the docs audit, printed on stdout"),
+    ("scripts/audit-docs.py", "check_header_fields", "{exc}"): (
+        1, "a `RuntimeError` from `derive_field_policies` over the files in `docs/_templates/` "
+        "(audit-docs.py:1075-1131: the template set or a block shape is not the expected one, "
+        "naming the file and the sets), into the failure line `check 30: ...`, printed on stdout"),
+    ("scripts/audit-docs.py", "_header_problems", "{exc}"): (
+        1, "a `HeaderError` naming a tracked docs file's front matter, into a problem line "
+        "printed on stdout"),
+    ("scripts/audit-docs.py", "rollup_raise_problems", "{exc}"): (
+        1, "a `ValueError` from the roll-up of tracked plan headers, into a problem line "
+        "printed on stdout"),
+    ("scripts/audit-docs.py", "unstampable_reason", "{exc}"): (
+        1, "a `HeaderError` on a vendored manifest's front matter, returned as a reason "
+        "string to the caller (no stream of its own)"),
+    ("scripts/audit-docs.py", "check_spec_examples", "{exc}"): (
+        1, "a JSON parse error on a spec's example block, into a failure line printed on "
+        "stdout"),
+    ("scripts/audit-docs.py", "main", "{exc}"): (
+        1, "a JSON parse or duplicate-key error on a tracked contract file, into a failure "
+        "line printed on stdout"),
+    ("scripts/bench-compiled-for.py", "_git_head", "{exc}"): (
+        1, "the text of a failed `git rev-parse` in a benchmark's header, printed on stdout: "
+        "repository state, no input"),
+    ("scripts/bench-model.py", "bench_certify", "{exc}"): (
+        1, "the text of an exception while building a certification benchmark's fixture or "
+        "running its certification, printed on stdout beside the template's name; no dataset "
+        "row"),
+    ("scripts/bench-score-batch.py", "_git_head", "{exc}"): (
+        1, "the text of a failed `git rev-parse` in a benchmark's header, printed on stdout: "
+        "repository state, no input"),
+    ("scripts/demo.py", "main", "{exc}"): (
+        1, "a `DemoRefusedError`, the demo command's own refusal text, printed on stderr; one "
+        "refusal (line 617) also carries the last 300 characters of a docker compose child "
+        "process's stderr: the stack's text, no input"),
+    ("scripts/doc-id.py", "scan_governed_headers", "str(exc)"): (
+        1, "a `HeaderError` on a tracked docs file, kept in the skipped list the command "
+        "reports on stderr"),
+    ("scripts/doc-id.py", "git_ls_files", "{exc}"): (
+        1, "an `OSError` from invoking git, in the message of `GitLsFilesError` (printed on "
+        "stderr by its caller)"),
+    ("scripts/doc-id.py", "_cmd_next", "{exc}"): (
+        1, "a `GitArchiveError` or `ExampleIdCollisionError`: git's own and tracked-file "
+        "text, printed on stderr"),
+    ("scripts/file-census.py", "git_ls_files", "{exc}"): (
+        1, "an `OSError` from invoking git, in the message of `GitLsFilesError` (printed on "
+        "stderr by its caller)"),
+    ("scripts/file-census.py", "main", "{exc}"): (
+        1, "a `GitLsFilesError`: git's own text, printed on stderr"),
+    ("scripts/hooks/retry_cap_hook.py", "_load_state", "{exc}"): (
+        1, "a JSON error on the session's runtime state file, named in the same message and "
+        "raised as `SystemExit` text, so on stderr; no quote input"),
+    ("scripts/reconcile-approvals.py", "main", "str(exc)"): (
+        1, "CHECKED: the text of any exception of the reconciliation's database run, as the "
+        "`detail` of a JSON line printed on stderr. It can carry the server's message, the names "
+        "of the user, host and database, and statement text. A run showed no credential, no "
+        "connection string and no stored value on every path tried"),
+    ("scripts/revalidate-artifacts.py", "_excerpt", "str(exc)"): (
+        1, "OWED under #2023: the first 300 characters of a validation error over a stored "
+        "artifact, in a failure line printed on stdout; the excerpt printed per failing row "
+        "carries stored values, and its fix is that issue's, not this census's"),
+    ("scripts/sweep-stored-bundles.py", "_refusal", "str(exc)"): (
+        1, "splits `CODE: text` off a load-guard refusal and returns the guard's own text "
+        "only for a code in `LOAD_GUARD_CODES`"),
+    ("scripts/sweep-stored-bundles.py", "sweep", "str(exc)"): (
+        2, "two reads: line 100 keeps the code before the first colon of a refusal that is "
+        "not a load guard's, into an `UNREADABLE` line; line 106 keeps a loss-route "
+        "refusal's `{code} {text}` when the code is in `ROUTE_CODES`, into an `OFFENDER` "
+        "line. Both lines are printed on stdout"),
+    ("scripts/sweep-stored-bundles.py", "_read_versions", "str(exc)"): (
+        1, "the code before the first colon, kept in the version's row and re-raised by "
+        "`intent_check`; the line printed on stdout carries only the exception's type name"),
     ("packages/pricing-core/src/pricing_core/rating/runtime.py", "handler", "str(exc)"): (
         1, "a `_ModelCallRefusal`, raised only at `_predict_model`'s last line, with the step id "
         "(authored in the graph) and the model_type (from the artifact); read first, A6: the "
