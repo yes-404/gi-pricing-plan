@@ -36,6 +36,7 @@ from pricing_core.rating.compile import (
 )
 from pricing_core.rating.inline import mounted_fragments
 from pricing_core.rating.runtime import (
+    _grouping_ancestry,
     _load_boosters,
     _predict_model,
     _rate_table_rows,
@@ -268,3 +269,15 @@ async def test_a_stored_rate_table_payload_without_its_value_column_is_refused(
     payload: dict[str, Any],
 ) -> None:
     _holds(await _refusal(lambda: _rate_table_rows(payload, artifact=TABLE)), TABLE)
+
+
+@pytest.mark.req("FR-239", "FR-240", "NFR-499")
+@pytest.mark.parametrize(
+    "payload", [{"name": SENTINEL}, SENTINEL, None], ids=["fields", "string", "none"]
+)
+async def test_a_carried_grouping_payload_that_does_not_validate_is_refused_with_the_owned_code(
+    payload: Any,
+) -> None:
+    """The ancestry record is checked at hydrate over every carried `grouping:` payload."""
+    key = "grouping:region@1"
+    _holds(await _refusal(lambda: _grouping_ancestry([], {key: payload})), key)

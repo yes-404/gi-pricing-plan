@@ -876,13 +876,15 @@ async def test_a_hash_valid_blob_that_is_not_a_bundle_is_a_409_refusal_with_one_
 async def test_two_versions_with_no_recorded_hash_each_write_their_own_refusal_event(
     events: list[dict[str, Any]],
 ) -> None:
-    """An unrecorded content hash is keyed by its Rating Version, never shared across versions."""
+    """In one workspace the same blob under two Rating Versions with no recorded hash writes two
+    events: an unrecorded content hash is keyed by its reference, never shared across versions."""
     import hashlib
 
     from app.platform.bundle_hydration import load_stored_bundle
 
     blob = b"not a bundle"
     slot = BundleSlot()
+    workspace_id = uuid4()
     for version in (1, 2):
         ref = REF.model_copy(update={"version": version})
         with pytest.raises(PlatformError):
@@ -892,7 +894,7 @@ async def test_two_versions_with_no_recorded_hash_each_write_their_own_refusal_e
                 recorded=None,
                 slot=slot,
                 database=_FakeDatabase(),  # type: ignore[arg-type]
-                workspace_id=uuid4(),
+                workspace_id=workspace_id,
                 ref=ref,
             )
     assert [e["entity_ref"] for e in events] == [
