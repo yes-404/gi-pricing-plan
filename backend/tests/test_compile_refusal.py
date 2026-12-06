@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.errors import install_error_handlers
+from app.errors import _KNOWN_CODES, install_error_handlers
 from app.observability.middleware import TraceMiddleware
 from app.platform.rating_versions import compile_refusal
 from pricing_core.safe_error import CodedError
@@ -86,3 +86,43 @@ def test_any_other_coded_error_is_logged_by_the_trace_middleware_with_its_trace_
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
         "request failed"
     ]
+
+
+OWNED = "STORED_ARTIFACT_PAYLOAD_INVALID"
+
+
+@pytest.mark.req("FR-240")
+@pytest.mark.parametrize("code", sorted(_KNOWN_CODES - {OWNED}))
+def test_the_handler_is_keyed_on_the_one_code_and_every_other_registered_code_keeps_its_500(
+    code: str,
+) -> None:
+    response = _app_raising(CodedError(f"{code}: a message")).get("/boom")
+    assert (response.status_code, response.json()["code"]) == (500, "INTERNAL_ERROR"), code
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+def test_the_problem_of_a_corrupt_stored_row_names_the_artifact_and_no_stored_value() -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.platform.modelling import to_factor
+
+    row = SimpleNamespace(
+        id=uuid4(), slug="driver-age", version=2, dataset_id=uuid4(), body={"name": "SENTINEL-3f9a"}
+    )
+
+    def read() -> None:
+        to_factor(row)  # type: ignore[arg-type]
+
+    app = FastAPI()
+    install_error_handlers(app)
+
+    @app.get("/boom")
+    async def boom() -> None:
+        read()
+
+    response = TestClient(app, raise_server_exceptions=False).get("/boom")
+    assert response.status_code == 409
+    assert response.json()["code"] == OWNED
+    assert "factor:driver-age@2" in response.text
+    assert "SENTINEL-3f9a" not in response.text
