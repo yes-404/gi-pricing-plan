@@ -1545,3 +1545,22 @@ def test_a_request_that_goes_away_stops_a_running_rewrite_before_the_end_of_the_
     assert xlsx_bound._in_flight == 0
     assert pieces < 10, f"the re-write read {pieces} pieces after the request went away"
     assert _leftovers(tmp_root) == []
+
+
+@pytest.mark.req("FR-2188")
+@pytest.mark.parametrize("outer", ["gz", "zst"])
+def test_the_outer_layer_of_a_compressed_workbook_applies_the_limit_the_caller_passes(
+    outer: str,
+) -> None:
+    """The inner file is not a zip, so only the outer layer can refuse it with 413: a layer that
+    ignored the given limit would hand it on and the re-write would answer 422."""
+    import gzip
+
+    import zstandard
+
+    raw = b"\0" * (2 * MIB)  # inside the shipped 128 MiB, over a limit of 1 MiB
+    packed = gzip.compress(raw) if outer == "gz" else zstandard.ZstdCompressor().compress(raw)
+    outcome = _outcome_of(
+        lambda: formats.read_tabular(packed, f"book.xlsx.{outer}", xlsx_limit_mib=1)
+    )
+    _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
