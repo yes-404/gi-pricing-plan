@@ -349,10 +349,6 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
         "`detail` of a JSON line printed on stderr. It can carry the server's message, the names "
         "of the user, host and database, and statement text. A run showed no credential, no "
         "connection string and no stored value on every path tried"),
-    ("scripts/revalidate-artifacts.py", "_excerpt", "str(exc)"): (
-        1, "OWED under #2023: the first 300 characters of a validation error over a stored "
-        "artifact, in a failure line printed on stdout; the excerpt printed per failing row "
-        "carries stored values, and its fix is that issue's, not this census's"),
     ("scripts/sweep-stored-bundles.py", "_refusal", "str(exc)"): (
         1, "splits `CODE: text` off a load-guard refusal and returns the guard's own text "
         "only for a code in `LOAD_GUARD_CODES`"),
