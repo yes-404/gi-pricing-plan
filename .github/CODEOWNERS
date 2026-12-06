@@ -8,116 +8,117 @@
 #
 # Every line lists the maintainer and the collaborator (widened 2026-11-15: each area's
 # paths derived from the code that implements it; the derivation is in the pull request).
+# 2026-12-06: for the period with no cross-review (ADR-2180) each line lists the maintainer only; the collaborator's handle is restored by a later change.
 
 # The rating and scoring path: the engine, the score routes and what they load and call at
 # score time. Found by following the imports of api/score.py and rating/runtime.py.
-/packages/pricing-core/src/pricing_core/rating/            @yes-404 @freynia404
-/backend/src/app/api/score.py                              @yes-404 @freynia404
+/packages/pricing-core/src/pricing_core/rating/            @yes-404
+/backend/src/app/api/score.py                              @yes-404
 # rating/runtime.py imports predict, gbm and factors (which pulls in bandings and groupings)
-/packages/pricing-core/src/pricing_core/modelling/predict.py    @yes-404 @freynia404
-/packages/pricing-core/src/pricing_core/modelling/gbm.py        @yes-404 @freynia404
-/packages/pricing-core/src/pricing_core/modelling/factors.py    @yes-404 @freynia404
-/packages/pricing-core/src/pricing_core/modelling/bandings.py   @yes-404 @freynia404
-/packages/pricing-core/src/pricing_core/modelling/groupings.py  @yes-404 @freynia404
+/packages/pricing-core/src/pricing_core/modelling/predict.py    @yes-404
+/packages/pricing-core/src/pricing_core/modelling/gbm.py        @yes-404
+/packages/pricing-core/src/pricing_core/modelling/factors.py    @yes-404
+/packages/pricing-core/src/pricing_core/modelling/bandings.py   @yes-404
+/packages/pricing-core/src/pricing_core/modelling/groupings.py  @yes-404
 # api/score.py imports these to load, switch, route and shadow a live bundle
-/backend/src/app/platform/bundle_hydration.py              @yes-404 @freynia404
-/backend/src/app/platform/bundle_slot.py                   @yes-404 @freynia404
-/backend/src/app/platform/deployment_switch.py             @yes-404 @freynia404
-/backend/src/app/platform/routing.py                       @yes-404 @freynia404
-/backend/src/app/platform/shadow.py                        @yes-404 @freynia404
+/backend/src/app/platform/bundle_hydration.py              @yes-404
+/backend/src/app/platform/bundle_slot.py                   @yes-404
+/backend/src/app/platform/deployment_switch.py             @yes-404
+/backend/src/app/platform/routing.py                       @yes-404
+/backend/src/app/platform/shadow.py                        @yes-404
 # compiles the bundle a live quote is scored against, and resolves it at score time
-/backend/src/app/platform/rating_versions.py               @yes-404 @freynia404
-/backend/src/app/worker/rating_handlers.py                 @yes-404 @freynia404
+/backend/src/app/platform/rating_versions.py               @yes-404
+/backend/src/app/worker/rating_handlers.py                 @yes-404
 # batch scoring (score_batch)
-/backend/src/app/worker/scoring_handlers.py                @yes-404 @freynia404
+/backend/src/app/worker/scoring_handlers.py                @yes-404
 # score traces, the score routes' rate limit, and the rating algorithms a bundle compiles from
-/backend/src/app/platform/traces.py                        @yes-404 @freynia404
-/backend/src/app/platform/rate_limit.py                    @yes-404 @freynia404
-/backend/src/app/api/rating_algorithms.py                  @yes-404 @freynia404
-/backend/src/app/platform/rating_algorithms.py             @yes-404 @freynia404
+/backend/src/app/platform/traces.py                        @yes-404
+/backend/src/app/platform/rate_limit.py                    @yes-404
+/backend/src/app/api/rating_algorithms.py                  @yes-404
+/backend/src/app/platform/rating_algorithms.py             @yes-404
 
 # Money handling. Found by: grep -rlE '_minor\b|Decimal' --include=*.py packages/*/src backend/src
 # The Decimal and integer-minor-unit modules; model-schema money.py is covered by the contracts line below.
-/packages/pricing-core/src/pricing_core/money.py           @yes-404 @freynia404
-/packages/pricing-core/src/pricing_core/rate_tables/       @yes-404 @freynia404
+/packages/pricing-core/src/pricing_core/money.py           @yes-404
+/packages/pricing-core/src/pricing_core/rate_tables/       @yes-404
 # integer minor units outside money.py: claim_amount_minor (ingestion), cap_minor (loss treatment),
 # change_minor and baseline_minor (dislocation), value_minor (traces, listed above)
-/backend/src/app/data/ingestion.py                         @yes-404 @freynia404
-/packages/pricing-core/src/pricing_core/modelling/loss_treatment.py @yes-404 @freynia404
-/backend/src/app/worker/dislocation_handlers.py            @yes-404 @freynia404
+/backend/src/app/data/ingestion.py                         @yes-404
+/packages/pricing-core/src/pricing_core/modelling/loss_treatment.py @yes-404
+/backend/src/app/worker/dislocation_handlers.py            @yes-404
 
 # The shared data contracts, the script that generates the committed contracts from them, and
 # the drift guard whose registry of declared one-sided paths a change to must be cross-reviewed
-/packages/model-schema/                                    @yes-404 @freynia404
-/docs/contracts/                                           @yes-404 @freynia404
-/scripts/generate-contracts.py                             @yes-404 @freynia404
-/backend/tests/test_contracts.py                           @yes-404 @freynia404
+/packages/model-schema/                                    @yes-404
+/docs/contracts/                                           @yes-404
+/scripts/generate-contracts.py                             @yes-404
+/backend/tests/test_contracts.py                           @yes-404
 
 # Authentication and roles: what decides identity, permissions and roles. The Permission enum
 # and the built-in roles are in packages/model-schema/, covered above.
-/backend/src/app/auth/                                     @yes-404 @freynia404
-/backend/src/app/api/authz.py                              @yes-404 @freynia404
-/backend/src/app/api/deps.py                               @yes-404 @freynia404
-/backend/src/app/api/service_accounts.py                   @yes-404 @freynia404
+/backend/src/app/auth/                                     @yes-404
+/backend/src/app/api/authz.py                              @yes-404
+/backend/src/app/api/deps.py                               @yes-404
+/backend/src/app/api/service_accounts.py                   @yes-404
 # effective_permissions, require_permission, grant_role, break-glass
-/backend/src/app/platform/rbac.py                          @yes-404 @freynia404
+/backend/src/app/platform/rbac.py                          @yes-404
 # returns the caller's identity and permissions
-/backend/src/app/api/me.py                                 @yes-404 @freynia404
+/backend/src/app/api/me.py                                 @yes-404
 # the separation-of-duties checks: who may approve what, and their routes
-/backend/src/app/platform/approvals.py                     @yes-404 @freynia404
-/backend/src/app/api/approvals.py                          @yes-404 @freynia404
+/backend/src/app/platform/approvals.py                     @yes-404
+/backend/src/app/api/approvals.py                          @yes-404
 # workspace tenancy: whose data a caller may reach
-/backend/src/app/platform/tenancy.py                       @yes-404 @freynia404
+/backend/src/app/platform/tenancy.py                       @yes-404
 # a dataset-scoped grant on validation rules (#1837), and its two tests
-/backend/src/app/api/validation.py                         @yes-404 @freynia404
-/backend/src/app/platform/validation_rules.py              @yes-404 @freynia404
-/backend/tests/test_dataset_scoped_writes.py               @yes-404 @freynia404
-/backend/tests/test_route_scope_guard.py                   @yes-404 @freynia404
+/backend/src/app/api/validation.py                         @yes-404
+/backend/src/app/platform/validation_rules.py              @yes-404
+/backend/tests/test_dataset_scoped_writes.py               @yes-404
+/backend/tests/test_route_scope_guard.py                   @yes-404
 # the database's least-privilege check on the connecting role
-/backend/src/app/db/immutability.py                        @yes-404 @freynia404
+/backend/src/app/db/immutability.py                        @yes-404
 # the application's login role, and the script that provisions it
-/deploy/postgres/                                          @yes-404 @freynia404
-/scripts/provision-app-role.py                             @yes-404 @freynia404
+/deploy/postgres/                                          @yes-404
+/scripts/provision-app-role.py                             @yes-404
 # the test fixtures that build the login role and the owner connection (decision on #1854)
-/backend/tests/conftest_db.py                              @yes-404 @freynia404
+/backend/tests/conftest_db.py                              @yes-404
 
 # The audit trail: how an audit event is recorded and chained, and its routes (ADR-02154).
 # record() is the only writer of an audit event; the hash function, the append-only triggers
 # and their grant are covered by the contracts and migrations lines.
-/backend/src/app/platform/audit.py                         @yes-404 @freynia404
-/backend/src/app/api/audit.py                              @yes-404 @freynia404
-/backend/src/app/api/artifacts.py                          @yes-404 @freynia404
-/scripts/reset-unbacked-rule-approvals.py                  @yes-404 @freynia404
-/backend/tests/test_audit*.py                              @yes-404 @freynia404
-/backend/tests/test_api_audit.py                           @yes-404 @freynia404
-/backend/tests/test_nfr498_audit_events.py                 @yes-404 @freynia404
-/backend/tests/test_auth_failure_audit.py                  @yes-404 @freynia404
-/backend/tests/test_artifact_immutability.py               @yes-404 @freynia404
+/backend/src/app/platform/audit.py                         @yes-404
+/backend/src/app/api/audit.py                              @yes-404
+/backend/src/app/api/artifacts.py                          @yes-404
+/scripts/reset-unbacked-rule-approvals.py                  @yes-404
+/backend/tests/test_audit*.py                              @yes-404
+/backend/tests/test_api_audit.py                           @yes-404
+/backend/tests/test_nfr498_audit_events.py                 @yes-404
+/backend/tests/test_auth_failure_audit.py                  @yes-404
+/backend/tests/test_artifact_immutability.py               @yes-404
 
 # Database migrations
-/backend/migrations/                                       @yes-404 @freynia404
-/alembic.ini                                               @yes-404 @freynia404
+/backend/migrations/                                       @yes-404
+/alembic.ini                                               @yes-404
 
 # The project's own rules and CI
-/CLAUDE.md                                                 @yes-404 @freynia404
-/CONTRIBUTING.md                                           @yes-404 @freynia404
-/SECURITY.md                                               @yes-404 @freynia404
-/.github/                                                  @yes-404 @freynia404
+/CLAUDE.md                                                 @yes-404
+/CONTRIBUTING.md                                           @yes-404
+/SECURITY.md                                               @yes-404
+/.github/                                                  @yes-404
 # the agent settings and hooks, the scripts CI runs as checks, and the tests that hold CI's rules
-/.claude/settings.json                                     @yes-404 @freynia404
-/scripts/hooks/                                            @yes-404 @freynia404
-/scripts/freeze-check.py                                   @yes-404 @freynia404
-/scripts/_frozen.py                                        @yes-404 @freynia404
-/scripts/_gitenv.py                                        @yes-404 @freynia404
-/scripts/audit-docs.py                                     @yes-404 @freynia404
-/scripts/req-coverage.py                                   @yes-404 @freynia404
-/scripts/doc-id.py                                         @yes-404 @freynia404
-/scripts/_docid.py                                         @yes-404 @freynia404
-/tests/test_audit_docs_*.py                                @yes-404 @freynia404
-/tests/test_ci_paths_cover_mypy_files.py                   @yes-404 @freynia404
-/tests/test_freeze_check.py                                @yes-404 @freynia404
-/tests/test_doc_id.py                                      @yes-404 @freynia404
-/tests/test_hook_registration.py                           @yes-404 @freynia404
-/tests/test_retry_cap_hook.py                              @yes-404 @freynia404
-/tests/test_repository_invariants.py                       @yes-404 @freynia404
-/tests/test_req_coverage_markers.py                        @yes-404 @freynia404
+/.claude/settings.json                                     @yes-404
+/scripts/hooks/                                            @yes-404
+/scripts/freeze-check.py                                   @yes-404
+/scripts/_frozen.py                                        @yes-404
+/scripts/_gitenv.py                                        @yes-404
+/scripts/audit-docs.py                                     @yes-404
+/scripts/req-coverage.py                                   @yes-404
+/scripts/doc-id.py                                         @yes-404
+/scripts/_docid.py                                         @yes-404
+/tests/test_audit_docs_*.py                                @yes-404
+/tests/test_ci_paths_cover_mypy_files.py                   @yes-404
+/tests/test_freeze_check.py                                @yes-404
+/tests/test_doc_id.py                                      @yes-404
+/tests/test_hook_registration.py                           @yes-404
+/tests/test_retry_cap_hook.py                              @yes-404
+/tests/test_repository_invariants.py                       @yes-404
+/tests/test_req_coverage_markers.py                        @yes-404
