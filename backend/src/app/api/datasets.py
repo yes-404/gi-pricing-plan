@@ -53,7 +53,7 @@ from app.api.pagination import (
 )
 from app.api.responses import problems
 from app.data import ingestion
-from app.data.formats import read_tabular
+from app.data.formats import read_tabular_off_loop
 from app.db.models import (
     DatasetRow,
     DatasetVersionRow,
@@ -240,7 +240,7 @@ async def preview_source(
     if source is None:
         raise PlatformError("NOT_FOUND", "Source not found", 404, f"No source {source_id}.")
 
-    frame = read_tabular(await file.read(), file.filename or "upload.csv")
+    frame = await read_tabular_off_loop(await file.read(), file.filename or "upload.csv")
     mapping = normalise_columns(frame.columns)
     frame = frame.rename(mapping.rename_map)
     inferred = infer_schema(frame)

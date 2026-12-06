@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import json
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,6 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.pagination import COUNT_CAP, MAX_LIMIT, Page, decode_int_cursor, encode_cursor
 from app.config import Settings
+from app.data import xlsx_bound
 from app.db.models import (
     BlobRow,
     DatasetVersionRow,
@@ -898,6 +900,21 @@ async def export_xlsx(
         return export_to_xlsx(table)
 
 
+async def _bounded_workbook(filename: str, content: bytes) -> bytes:
+    """A workbook upload re-written through the standard library, off the event loop, under the
+    rate-table limit (FR-2188). It runs before any database connection is taken, so a slow or
+    refused parse holds none. A CSV is returned as it came."""
+    if filename.endswith(".csv"):
+        return content
+    return await xlsx_bound.run_bounded(_rewrite_for_pool, content)
+
+
+def _rewrite_for_pool(content: bytes, *, stop: threading.Event) -> bytes:
+    return xlsx_bound.rewrite_to_bytes(
+        content, limit_bytes=xlsx_bound.RATE_TABLE_MAX_EXPANDED_BYTES, stop=stop
+    )
+
+
 async def import_preview(
     database: Database,
     workspace_id: UUID,
@@ -914,6 +931,7 @@ async def import_preview(
     CSV vs XLSX (the core dispatches the same way); the verdict's canonical filename
     is the upload's name as received (DP5).
     """
+    content = await _bounded_workbook(filename, content)
     async with database.unit_of_work() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
@@ -947,6 +965,7 @@ async def import_confirmed(
     storage decision follows the workspace threshold like any other version (DP2).
     """
     assert actor.id is not None
+    content = await _bounded_workbook(filename, content)
     async with database.unit_of_work() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)

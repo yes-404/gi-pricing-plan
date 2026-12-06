@@ -27,6 +27,7 @@ import tracemalloc
 import warnings
 import zipfile
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -484,11 +485,14 @@ def test_a_name_that_differs_between_the_central_and_the_local_header_is_refused
 def test_entries_that_share_one_local_header_are_refused_before_anything_is_inflated(
     monkeypatch: pytest.MonkeyPatch, spy: _Spy
 ) -> None:
-    constructed = []
+    constructed: list[int] = []
     real = zlib.decompressobj
-    monkeypatch.setattr(
-        zlib, "decompressobj", lambda *a, **k: constructed.append(1) or real(*a, **k)
-    )
+
+    def counting(*a: Any, **k: Any) -> Any:
+        constructed.append(1)
+        return real(*a, **k)
+
+    monkeypatch.setattr(zlib, "decompressobj", counting)
     data = _shared_header(200, 4_000_000)  # a 20 MB stream, 200 times over if each were read
     outcome = _capture(data)
     assert spy.calls == 0
@@ -580,12 +584,18 @@ def test_a_password_protected_workbook_container_is_refused(spy: _Spy) -> None:
 def test_an_entry_in_a_method_other_than_stored_or_deflate_is_refused_unread(
     monkeypatch: pytest.MonkeyPatch, spy: _Spy, method: int
 ) -> None:
-    ran = []
+    ran: list[Any] = []
     import bz2
     import lzma
 
-    monkeypatch.setattr(bz2, "BZ2Decompressor", lambda *a, **k: ran.append("bz2") or None)
-    monkeypatch.setattr(lzma, "LZMADecompressor", lambda *a, **k: ran.append("lzma") or None)
+    def note(kind: str) -> Callable[..., None]:
+        def hook(*a: Any, **k: Any) -> None:
+            ran.append(kind)
+
+        return hook
+
+    monkeypatch.setattr(bz2, "BZ2Decompressor", note("bz2"))
+    monkeypatch.setattr(lzma, "LZMADecompressor", note("lzma"))
     outcome = _capture(_zip(_PARTS, method=method))
     assert spy.calls == 0
     _refused(outcome, *_BAD_STRUCTURE)
@@ -821,7 +831,7 @@ def test_the_request_body_limit_and_the_expansion_limit_have_different_codes() -
     from app.api import body_limit
 
     assert body_limit._CODE == "PAYLOAD_TOO_LARGE"
-    assert body_limit._CODE != "REJECT_RATE_EXCEEDED"
+    assert "REJECT_RATE_EXCEEDED" not in {body_limit._CODE}
 
 
 # ---------------------------------------------------------------------------------------
@@ -971,3 +981,85 @@ def test_the_callers_of_the_tabular_reader_are_the_three_known_ones() -> None:
         and path.name != "formats.py"
     )
     assert callers == ["backend/src/app/api/datasets.py", "backend/src/app/data/ingestion.py"]
+
+
+# ---------------------------------------------------------------------------------------
+# the rate-table import: its own, lower limit, and no database connection while it parses
+# ---------------------------------------------------------------------------------------
+class _NoDatabase:
+    """Stands for the database: taking a connection is the failure."""
+
+    entered = 0
+
+    def unit_of_work(self) -> Any:
+        _NoDatabase.entered += 1
+        raise AssertionError("a connection was taken before the workbook was bounded")
+
+
+def _import(function: str, data: bytes, name: str = "table.xlsx") -> PlatformError | object:
+    from app.platform import rate_tables as service
+
+    _NoDatabase.entered = 0
+    args: dict[str, Any] = {"filename": name, "content": data}
+    call = getattr(service, function)
+
+    async def run() -> object:
+        if function == "import_preview":
+            return await call(_NoDatabase(), None, "slug", 1, None, **args)
+        return await call(
+            _NoDatabase(),
+            None,
+            type("A", (), {"id": 1})(),
+            None,
+            None,
+            slug="slug",
+            version=1,
+            **args,
+        )
+
+    try:
+        return asyncio.run(run())
+    except PlatformError as error:
+        return error
+
+
+@pytest.mark.req("FR-2188")
+@pytest.mark.parametrize("function", ["import_preview", "import_confirmed"])
+def test_a_rate_table_workbook_over_the_constant_is_refused_before_a_connection_or_the_reader(
+    monkeypatch: pytest.MonkeyPatch, function: str
+) -> None:
+    from app.data import xlsx_bound
+
+    calls: list[int] = []
+    for module in ("app.platform.rate_tables",):
+        monkeypatch.setattr(
+            f"{module}.import_from_xlsx", lambda *a, **k: calls.append(1), raising=False
+        )
+        monkeypatch.setattr(
+            f"{module}.import_confirmed_op", lambda *a, **k: calls.append(1), raising=False
+        )
+    monkeypatch.setattr(xlsx_bound, "RATE_TABLE_MAX_EXPANDED_BYTES", 1 * MIB, raising=False)
+    outcome = _import(function, _bomb(4 * MIB))
+    assert calls == []
+    assert _NoDatabase.entered == 0
+    _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
+
+
+@pytest.mark.req("FR-2188")
+def test_the_rate_table_limit_is_a_32_mib_constant_below_the_dataset_default() -> None:
+    from app.config import Settings
+    from app.data import xlsx_bound
+
+    assert xlsx_bound.RATE_TABLE_MAX_EXPANDED_BYTES == 32 * MIB
+    assert (
+        Settings.model_fields["upload_xlsx_max_expanded_mib"].default * MIB
+    ) > xlsx_bound.RATE_TABLE_MAX_EXPANDED_BYTES
+
+
+@pytest.mark.req("FR-2188")
+def test_a_malformed_rate_table_workbook_is_refused_before_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outcome = _import("import_preview", _zip([*_PARTS, _PARTS[-1]]))
+    assert _NoDatabase.entered == 0
+    _refused(outcome, *_BAD_STRUCTURE)
