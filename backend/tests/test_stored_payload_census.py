@@ -228,22 +228,19 @@ _READS = {
 _BROAD = {"ValueError", "Exception", "BaseException", "CodedError"}
 #: (file, function) -> what the handler does with the owned refusal.
 RECODING_HANDLERS: dict[tuple[str, str], str] = {
-    ("backend/src/app/platform/bundle_hydration.py", "load_stored_bundle"): "the load guard: the refusal is answered 409 under its own code and recorded",
-    ("backend/src/app/platform/bundle_hydration.py", "hydrate"): "the load guard: the refusal is answered 409 under its own code and recorded",
-    ("backend/src/app/platform/bundle_hydration.py", "revalidate"): "the load guard: the refusal is answered 409 under its own code and recorded",
     ("backend/src/app/platform/rating_versions.py", "compile_rating_version"): "`compile_refusal` answers the refusal 409 under its own code",
-    ("packages/pricing-core/src/pricing_core/rating/analysis.py", "attribute"): "OPEN: the subset compile answers the refusal as `BUNDLE_COMPILE_FAILED` of an `AttributionError`; the file is outside the paths this Work may change, so the maintainer decides",
 }
 
 
+def _re_raises(handler: ast.ExceptHandler) -> bool:
+    """The handler re-raises (bare `raise`), whole or on a condition, so the refusal can leave it."""
+    return any(isinstance(n, ast.Raise) and n.exc is None for n in ast.walk(handler))
+
+
 def _passes_on_first(handlers: list[ast.ExceptHandler], index: int) -> bool:
-    """An earlier `except CodedError: raise` in the same `try` lets the refusal through."""
+    """An earlier handler of the same `try` that re-raises lets the refusal through."""
     return any(
-        isinstance(h.type, ast.Name)
-        and h.type.id == "CodedError"
-        and len(h.body) == 1
-        and isinstance(h.body[0], ast.Raise)
-        and h.body[0].exc is None
+        isinstance(h.type, ast.Name) and h.type.id == "CodedError" and _re_raises(h)
         for h in handlers[:index]
     )
 
@@ -280,8 +277,8 @@ def _recoding_handlers(root: Path) -> set[tuple[str, str]]:
                     )
                     if not (caught & (_BROAD | {"<bare>"})) or _passes_on_first(node.handlers, index):
                         continue
-                    if len(handler.body) == 1 and isinstance(handler.body[0], ast.Raise) and handler.body[0].exc is None:
-                        continue  # a bare re-raise changes nothing
+                    if _re_raises(handler):
+                        continue  # it lets the refusal out, whole or on a condition
                     cursor: ast.AST = node
                     while cursor in parents and not isinstance(cursor, ast.FunctionDef | ast.AsyncFunctionDef):
                         cursor = parents[cursor]
