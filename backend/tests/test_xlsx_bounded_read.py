@@ -1441,3 +1441,55 @@ def test_a_forked_child_starts_with_no_pool_and_no_reads_in_flight() -> None:
         assert os.waitstatus_to_exitcode(status) == 0
     finally:
         xlsx_bound._in_flight = 0
+
+
+# ---------------------------------------------------------------------------------------
+# the limit comes from the caller's settings, not only from the environment
+# ---------------------------------------------------------------------------------------
+def _outcome_of(call: Callable[[], Any]) -> object:
+    """Whatever the call raised, or returned, as a value: `_refused` then reports it at its
+    own assertion, so a read that is not refused (or fails some other way) is a plain failure."""
+    try:
+        return call()
+    except Exception as error:
+        return error
+
+
+@pytest.mark.req("FR-2188")
+@pytest.mark.parametrize("outer", ["", "gz", "zst"])
+def test_a_limit_given_by_the_caller_is_the_one_applied_not_the_environments(outer: str) -> None:
+    import gzip
+
+    import zstandard
+
+    raw = _bomb(2 * MIB)  # 2 MiB expanded: inside the shipped 128 MiB, over a limit of 1 MiB
+    packed = {
+        "": raw,
+        "gz": gzip.compress(raw),
+        "zst": zstandard.ZstdCompressor().compress(raw),
+    }[outer]
+    name = "book.xlsx" + (f".{outer}" if outer else "")
+    outcome = _outcome_of(lambda: formats.read_tabular(packed, name, xlsx_limit_mib=1))
+    _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
+
+
+@pytest.mark.req("FR-2188")
+def test_a_limit_given_by_the_caller_is_held_on_the_pool_path_too() -> None:
+    async def run() -> object:
+        try:
+            return await formats.read_tabular_off_loop(
+                _bomb(2 * MIB), "book.xlsx", xlsx_limit_mib=1
+            )
+        except Exception as error:
+            return error
+
+    _refused(asyncio.run(run()), 413, "REJECT_RATE_EXCEEDED")
+
+
+@pytest.mark.req("FR-2188")
+def test_without_a_given_limit_the_environments_setting_still_applies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB", "1")
+    outcome = _outcome_of(lambda: formats.read_tabular(_bomb(2 * MIB), "book.xlsx"))
+    _refused(outcome, 413, "REJECT_RATE_EXCEEDED")

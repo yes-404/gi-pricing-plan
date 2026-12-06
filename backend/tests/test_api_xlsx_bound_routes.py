@@ -148,3 +148,18 @@ def test_the_import_routes_record_the_digest_of_the_received_workbook(
     )
     assert created.status_code == 201, created.text
     assert created.json()["created_by_import"]["content_sha256"] == digest
+
+
+@pytest.mark.req("FR-2188")
+def test_the_preview_route_applies_the_limit_of_the_apps_own_settings(
+    api_client: TestClient, analyst: dict[str, str]
+) -> None:
+    settings = api_client.app.state.settings
+    api_client.app.state.settings = settings.model_copy(update={"upload_xlsx_max_expanded_mib": 1})
+    try:
+        source = _source(api_client, analyst)
+        response = _preview(api_client, analyst, source, _bomb(2 * MIB))
+    finally:
+        api_client.app.state.settings = settings
+    assert response.status_code == 413, response.text
+    assert response.json()["code"] == "REJECT_RATE_EXCEEDED"
