@@ -87,7 +87,7 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   contract file changes). It lists the 85 such paths that exist today, each with the side it is on, which a test recomputes. A change that adds a nested
   property to one side only now fails the guard.
 
-- **An uploaded workbook (`.xlsx`) is now re-written and bounded before any reader sees it** (Closes #2035; FR-2188, NFR-2189).
+- **The expanded size and the entry count of an uploaded workbook (`.xlsx`) are now bounded before a reader opens it** (Closes #2035; FR-2188, NFR-2189).
   The source preview, the ingestion job and the rate-table import refuse with `422` an archive the
   standard library cannot read to its end (more than 2,000 entries, duplicate or overlapping
   entries, an encrypted entry, a compression method other than stored or deflate, a size the data
