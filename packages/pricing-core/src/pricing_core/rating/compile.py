@@ -849,7 +849,7 @@ async def _refuse_control_factor_keys(
                 continue
             factor = validated(ArtifactRef, factor_ref, artifact=table_ref)
             resolved = await resolver.resolve(factor)
-            bound = validated(Factor, resolved.payload, artifact=factor_ref)
+            bound = validated(Factor, resolved.payload, artifact=factor)
             try:
                 control = control_factor_in(bound, resolved.factors)
             except OperandNotSuppliedError as error:

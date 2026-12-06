@@ -22,7 +22,6 @@ from collections.abc import Awaitable, Mapping
 from typing import Any, Protocol
 from uuid import UUID
 
-from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import BlobRow
@@ -35,6 +34,7 @@ from app.platform.bundle_slot import BundleSlot
 from model_schema import ActorKind, ArtifactRef, JobSource, Principal
 from pricing_core.rating.compile import Bundle, bundle_hash, check_rateable_intent
 from pricing_core.rating.runtime import CompiledBundle, load_bundle
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError
 
 __all__ = [
@@ -355,20 +355,23 @@ async def load_stored_bundle(
             payload_sha256=payload_sha256,
         )
     try:
-        bundle = Bundle.model_validate_json(payload)
-    except ValidationError:
-        await _record_refusal(
+        bundle = validated(Bundle, payload, artifact=ref, as_json=True)
+    except CodedError as exc:
+        guard = _load_guard_refusal(exc)
+        if guard is None:
+            raise
+        raise await _refuse(
             slot,
             database,
             workspace_id=workspace_id,
             ref=ref,
             content_hash=recorded or "",
-            refusal="its record does not validate",
+            code=guard[0],
+            refusal=guard[1],
             acting=acting,
             requester=requester,
             payload_sha256=payload_sha256,
-        )
-        raise unreadable_bundle(ref, "its record does not validate") from None
+        ) from None
     await verify_bundle(
         bundle,
         recorded=recorded,

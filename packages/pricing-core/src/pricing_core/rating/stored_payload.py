@@ -9,24 +9,33 @@ and, at load, as a load-guard refusal (`03` FR-240, FR-267).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from pricing_core.safe_error import CodedError, safe_error_detail
 
 STORED_PAYLOAD_INVALID = "STORED_ARTIFACT_PAYLOAD_INVALID"
 
+
 def validated[M](
-    model: type[M] | TypeAdapter[M], payload: object, *, artifact: object, name: str | None = None
+    model: type[M] | TypeAdapter[M],
+    payload: object,
+    *,
+    artifact: object,
+    name: str | None = None,
+    as_json: bool = False,
 ) -> M:
-    """`model.model_validate(payload)` (or the adapter's `validate_python`), or the owned refusal
-    naming `artifact`. `name` is the shape's name for an adapter, whose union has none."""
+    """`model.model_validate(payload)` (the adapter's `validate_python`; `model_validate_json`
+    when `as_json`, for a stored blob), or the owned refusal naming `artifact`. `name` is the
+    shape's name for an adapter, whose union has none."""
     try:
         if isinstance(model, TypeAdapter):
             return model.validate_python(payload)
-        assert issubclass(model, BaseModel)
-        return model.model_validate(payload)
+        schema = cast(Any, model)
+        if as_json:
+            return cast(M, schema.model_validate_json(payload))
+        return cast(M, schema.model_validate(payload))
     except ValidationError as exc:
         shape = name or getattr(model, "__name__", "its shape")
         raise CodedError(

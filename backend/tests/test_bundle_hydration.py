@@ -828,3 +828,43 @@ async def test_a_revalidation_of_a_row_whose_bundle_has_a_shape_the_row_never_ho
             actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
         )
     assert (refused.value.code, refused.value.status_code) == ("BUNDLE_COMPILE_FAILED", 409)
+
+
+@pytest.mark.req("FR-240", "FR-243", "NFR-499")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blob",
+    [b'{"graph": "SENTINEL-3f9a"}', b"SENTINEL-3f9a not json"],
+    ids=["not-a-bundle", "not-json"],
+)
+async def test_a_hash_valid_blob_that_is_not_a_bundle_is_a_409_refusal_with_one_event_and_no_value(
+    blob: bytes, events: list[dict[str, Any]]
+) -> None:
+    """The blob passes its digest and does not parse as a Bundle: the owned stored-payload code,
+    409, one `rating_version.load_refused` event, and no stored value in either."""
+    import hashlib
+
+    from app.platform.bundle_hydration import load_stored_bundle
+
+    database = _FakeDatabase()
+    try:
+        await load_stored_bundle(
+            blob,
+            payload_sha256=hashlib.sha256(blob).hexdigest(),
+            recorded="sha256:recorded",
+            slot=BundleSlot(),
+            database=database,  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    except Exception as exc:
+        error = exc
+    else:
+        raise AssertionError("the load raised nothing")
+    assert isinstance(error, PlatformError), f"{type(error).__name__}"
+    assert (error.code, error.status_code) == ("STORED_ARTIFACT_PAYLOAD_INVALID", 409)
+    assert str(REF) in str(error)
+    assert "SENTINEL-3f9a" not in str(error)
+    assert len(events) == 1
+    assert events[0]["action"] == REFUSAL_ACTION
+    assert "SENTINEL-3f9a" not in str(events[0])

@@ -726,7 +726,7 @@ def _predict_model(
     go through it, so the kinds cannot diverge between the two (`predict.py`'s `score_fitted`
     makes the same point for the modelling side).
     """
-    fit_result = dict(payloads[ref_str]["fit_result"])
+    fit_result = dict(stored_payload(payloads, ref_str)["fit_result"])
     model_type = fit_result.get("model_type")
     if model_type in ("xgboost", "lightgbm"):
         fit_result.pop("booster_content", None)
@@ -1018,7 +1018,7 @@ def _grouping_ancestry(
     `parent_grouping_id`, starting from the Grouping itself (FR-239, NFR-491: nothing per quote).
     """
     by_ref = {
-        key: Grouping.model_validate(raw)
+        key: validated(Grouping, raw, artifact=key)
         for key, raw in payloads.items()
         if key.startswith("grouping:")
     }

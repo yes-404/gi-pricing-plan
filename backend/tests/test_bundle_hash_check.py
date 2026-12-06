@@ -526,15 +526,21 @@ def test_a_replaced_bundle_is_held_by_the_database_and_refused_by_the_loader(
 
 _SRC = pathlib.Path(__file__).resolve().parents[1] / "src"
 #: Built in two parts so this file does not match its own predicate.
-_PARSE = "Bundle." + "model_validate_json("
+_PARSE = "validated(" + "Bundle, payload"
+_BARE_PARSE = "Bundle." + "model_validate_json("
 _LOADER = "load_stored_" + "bundle("
 
 
 @pytest.mark.req("FR-240")
 def test_a_stored_bundle_is_parsed_in_one_place_only() -> None:
-    """The census: `grep -rn 'Bundle.model_validate_json(' backend/src` has exactly one hit, in
-    `platform/bundle_hydration.py`, inside `load_stored_bundle`. Any other parse would skip the
-    comparison."""
+    """The census: `grep -rn 'validated(Bundle, payload' backend/src` has exactly one hit, in
+    `platform/bundle_hydration.py`, inside `load_stored_bundle`, and no bare parse is left in
+    `backend/src`. Any other parse would skip the comparison."""
+    assert not [
+        path
+        for path in sorted(_SRC.rglob("*.py"))
+        if _BARE_PARSE in path.read_text()
+    ]
     hits = [
         f"{path.relative_to(_SRC)}:{number}"
         for path in sorted(_SRC.rglob("*.py"))

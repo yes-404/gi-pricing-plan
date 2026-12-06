@@ -67,6 +67,7 @@ from model_schema import (
 from pricing_core.data.expressions import ExpressionError, GrammarProfile, parse_expression
 from pricing_core.modelling import is_certainly_numeric, normalised_expression
 from pricing_core.modelling.factors import FactorResolutionError
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import safe_error_detail
 
 __all__ = [
@@ -190,8 +191,11 @@ def spec_hash_is_current(digest: str) -> bool:
 
 
 def to_factor(row: FactorRow) -> Factor:
-    return Factor.model_validate({**row.body, "id": row.id, "version": row.version,
-                                  "dataset_id": row.dataset_id})
+    return validated(
+        Factor,
+        {**row.body, "id": row.id, "version": row.version, "dataset_id": row.dataset_id},
+        artifact=f"factor:{row.slug}@{row.version}",
+    )
 
 
 def to_model(row: ModelRow, *, flags: tuple[ModelFlag, ...] = ()) -> Model:
