@@ -508,8 +508,8 @@ async def _fetch_held(
     used to discard it, paying the blob
     primary-key lookup, a ~2 MB object-store read and a full `Bundle.model_validate_json`
     on every request even when this worker already holds the exact bundle that hash names.
-    **This carries zero staleness window** — unlike `slot.held_for(ref)` (used only in
-    `_compiled_for`'s degradation branch below), the hash checked here was re-derived from
+    **This carries zero staleness window** — unlike `slot.held_for(workspace_id, ref)` (used only in
+    `_compiled_held_for`'s degradation branch), the hash checked here was re-derived from
     the authoritative row on *this* call, never served from a memo of an earlier one. A
     slot hit still calls `slot.put` to refresh the ref→hash memo `_compiled_for`'s
     degradation path depends on; a miss falls through to the blob read exactly as before.
@@ -531,9 +531,9 @@ async def _fetch_held(
     content_hash: str | None = metadata.get("content_hash")
     blob_sha256: str = metadata["blob_sha256"]
     if content_hash is not None:
-        compiled = slot.get(content_hash, blob_sha256)
+        compiled = slot.get(workspace_id, content_hash, blob_sha256)
         if compiled is not None:
-            slot.put(ref, compiled, blob_sha256)
+            slot.put(workspace_id, ref, compiled, blob_sha256)
             return compiled, blob_sha256
 
     # The row is in hand and names a pair this process does not hold: the stored bytes are read,
@@ -569,7 +569,7 @@ async def _fetch_held(
         ref=ref,
         requester=requester,
     )
-    compiled = slot.get(bundle.content_hash, blob_sha256)
+    compiled = slot.get(workspace_id, bundle.content_hash, blob_sha256)
     if compiled is None:
         compiled = await hydrate(
             bundle,
@@ -580,7 +580,7 @@ async def _fetch_held(
             requester=requester,
             payload_sha256=blob_sha256,
         )
-    slot.put(ref, compiled, blob_sha256)
+    slot.put(workspace_id, ref, compiled, blob_sha256)
     return compiled, blob_sha256
 
 
@@ -675,8 +675,8 @@ async def _compiled_held_for(
     except PlatformError:
         raise
     except Exception:
-        held = slot.held_for(ref)
-        compiled = slot.get(*held) if held is not None else None
+        held = slot.held_for(workspace_id, ref)
+        compiled = slot.get(workspace_id, *held) if held is not None else None
         if held is None or compiled is None:
             raise
         return compiled, held[1]

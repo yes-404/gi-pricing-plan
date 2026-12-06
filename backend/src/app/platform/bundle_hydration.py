@@ -65,14 +65,6 @@ _log = logging.getLogger(__name__)
 _ACTOR = Principal(kind=ActorKind.SYSTEM, display="bundle-guard")
 
 
-def refusal_key(content_hash: str, payload_sha256: str | None) -> str:
-    """The once-per-process memo key of a refused bundle: the pair that identifies a held bundle.
-
-    Two stored payloads under one content hash are two bundles, so each one's refusal is audited
-    once per process. A caller with no digest in hand keys by the hash alone."""
-    return f"{content_hash}:{payload_sha256 or ''}"
-
-
 def unreadable_bundle(ref: ArtifactRef | str, why: str) -> PlatformError:
     """A version whose bundle cannot be read to be re-validated: refused, never served."""
     return PlatformError(
@@ -138,12 +130,11 @@ async def _record_refusal(
     is the system principal (the audit contract permits one: `Principal.kind` includes `system`,
     `model_schema/jobs.py`; `AuditEvent.actor` is a `Principal`; `06` FR-369's source has
     `system`), with the requesting principal recorded in `after` where the caller has one, and the
-    event is written once per process per (content hash, payload digest) pair (DP-1, D-B3), and
-    its `after` names both.
+    event is written once per process per workspace and (content hash, payload digest) pair
+    (DP-1, D-B3), and its `after` names both.
     """
-    memo = refusal_key(content_hash, payload_sha256)
-    slot.discard(content_hash)
-    first = acting is not None or slot.first_refusal(memo)
+    slot.discard(workspace_id, content_hash)
+    first = acting is not None or slot.first_refusal(workspace_id, content_hash, payload_sha256)
     if first:
         after: dict[str, str] = {"bundle_hash": content_hash, "refusal": refusal}
         if payload_sha256 is not None:
@@ -170,7 +161,7 @@ async def _record_refusal(
                 extra={"rating_version_ref": str(ref)},
             )
             if acting is None:
-                slot.unrecord_refusal(memo)
+                slot.unrecord_refusal(workspace_id, content_hash, payload_sha256)
             raise
 
 
