@@ -327,6 +327,35 @@ def _levels_a_cross_shows(
     return shown
 
 
+def _classified_models(
+    payloads: dict[str, Any],
+) -> list[tuple[str, Any, str, GlmFitResult | None]]:
+    """Each `model:` payload with its `fit_result.model_type` and, for a GLM, its validated fit
+    (`None` for another family). Read before the scorers are loaded: the runtime's own refusal of
+    a stored payload that does not validate (FR-240) would otherwise hide the reason word the
+    operator reads here, which names the cause and never a stored value."""
+    models: list[tuple[str, Any, str, GlmFitResult | None]] = []
+    for key, payload in payloads.items():
+        if not key.startswith("model:"):
+            continue
+        fit_result = payload.get("fit_result") if isinstance(payload, dict) else None
+        if not isinstance(fit_result, dict):
+            raise _UnreadableError("no-fit-result")
+        model_type = fit_result.get("model_type")
+        if not isinstance(model_type, str):
+            raise _UnreadableError("no-model-type")
+        if model_type != "glm":
+            if model_type not in _FAMILIES:
+                raise _UnreadableError("unknown-model-type")
+            models.append((key, payload, model_type, None))
+            continue
+        fit = FIT_RESULT_ADAPTER.validate_python(fit_result)
+        if not isinstance(fit, GlmFitResult):
+            raise _UnreadableError("unknown-model-type")
+        models.append((key, payload, model_type, fit))
+    return models
+
+
 def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
     """The GLM models in `bundle`, the classes its fits and Factors fall into, the reason words of a
     NOTREACHABLE version, and the other model families it pins. Each `model:` payload is classified
@@ -353,28 +382,16 @@ def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
     other_families: set[str] = set()
     reasons: set[str] = set()
     glm_refs = 0
+    models = _classified_models(payloads)
     algorithm, purposes = inlined_algorithms(bundle)
     calls = _model_calls(bundle, algorithm, purposes)
     scorers = load_glm_scorers([algorithm, *purposes.values()], payloads)
     chains = {ref: [r for r, _ in scorer_chain(ref, scorer)] for ref, scorer in scorers.items()}
     open_factor = False
-    for key, payload in payloads.items():
-        if not key.startswith("model:"):
-            continue
-        fit_result = payload.get("fit_result") if isinstance(payload, dict) else None
-        if not isinstance(fit_result, dict):
-            raise _UnreadableError("no-fit-result")
-        model_type = fit_result.get("model_type")
-        if not isinstance(model_type, str):
-            raise _UnreadableError("no-model-type")
-        if model_type != "glm":
-            if model_type not in _FAMILIES:
-                raise _UnreadableError("unknown-model-type")
+    for key, payload, model_type, fit in models:
+        if fit is None:
             other_families.add(model_type)
             continue
-        fit = FIT_RESULT_ADAPTER.validate_python(fit_result)
-        if not isinstance(fit, GlmFitResult):
-            raise _UnreadableError("unknown-model-type")
         glm_refs += 1
         wanted = {str(i) for i in payload.get("spec", {}).get("factors", ())}
         factors = [f for f in all_factors if not wanted or str(f.id) in wanted]
