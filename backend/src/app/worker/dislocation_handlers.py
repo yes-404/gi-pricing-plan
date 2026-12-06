@@ -272,7 +272,12 @@ async def _compiled(
         ref=ref,
     )
     compiled = await hydrate(
-        bundle, slot=slot, database=progress.database, workspace_id=workspace_id, ref=ref
+        bundle,
+        slot=slot,
+        database=progress.database,
+        workspace_id=workspace_id,
+        ref=ref,
+        payload_sha256=sha256,
     )
     return compiled, bundle.content_hash
 

@@ -1246,14 +1246,14 @@ BLOB_KINDS: tuple[BlobKind, ...] = (
         "compiled rating bundle",
         (
             f"{_SRC}worker/rating_handlers.py::_rating_compile.work",
-            "scripts/bench-compiled-for.py::_setup",
+            "scripts/bench-compiled-for.py::_compile_version",
             "scripts/bench-score-batch.py::_setup",
             "scripts/bench-rating.py::_seed",
         ),
         ("rating_versions.bundle.blob_sha256",),
         (
             f"{_SRC}worker/rating_handlers.py::_rating_compile.work",
-            "scripts/bench-compiled-for.py::_setup",
+            "scripts/bench-compiled-for.py::_compile_version",
             "scripts/bench-score-batch.py::_setup",
             "scripts/bench-rating.py::_seed",
         ),
@@ -1425,7 +1425,7 @@ OWNER_WRITERS: dict[str, tuple[OwnerWriter, ...]] = {
     "rating_versions.bundle.blob_sha256": (
         OwnerWriter("backend/src/app/platform/rating_versions.py", "record_bundle_blob", "callers"),
         OwnerWriter("backend/src/app/worker/rating_handlers.py", "_rating_compile.work", "put"),
-        OwnerWriter("scripts/bench-compiled-for.py", "_setup", "put"),
+        OwnerWriter("scripts/bench-compiled-for.py", "_compile_version", "put"),
         OwnerWriter("scripts/bench-score-batch.py", "_setup", "put"),
         OwnerWriter(
             "backend/src/app/platform/rating_versions.py",

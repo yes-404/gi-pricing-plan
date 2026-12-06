@@ -7,14 +7,14 @@ created: 2026-11-16
 owner: decision-maker          # creates via adr-write; maintainer accepts draft → active
 tree: 559faad4f65209d9336de3049d95ad6f701305ae
 supersedes: []
-superseded_by: ~
+superseded_by: [ADR-2183]   # in part: decision 6 only, see the status line
 corrected_by: []
 relates: [FR-44, FR-351, FR-239, FR-240, FR-267]   # ids only — the FR-/NFR-/ADR- this decision touches
 ---
 
 # ADR-2157 — The database holds an approved rating version's content, and the loader checks the bundle it loads
 
-- **Status:** Accepted (front matter `active`). Supersedes nothing.
+- **Status:** Accepted (front matter `active`). Superseded in part by [ADR-2183](ADR-02183-a-process-holding-a-replaced-bundle-refuses-it-at-once.md) (2026-12-04), for decision 6 only. Supersedes nothing.
 - **Deciders:** the maintainer; the detail was decided on the maintainer's behalf by delegation, 16 Nov 2026.
 - **Decision issue:** [#1907](https://github.com/yes-404/gi-pricing-plan/issues/1907) (the Work: the database holds an approved rating version's content, and the loader checks the bundle it loads)
 - **Decision:** [the acceptance comment of 2026-11-16](https://github.com/yes-404/gi-pricing-plan/issues/1907#issuecomment-6912238139), which accepts the Work as two pull requests and lists what the first holds.
