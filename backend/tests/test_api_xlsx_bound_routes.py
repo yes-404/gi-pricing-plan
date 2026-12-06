@@ -71,7 +71,9 @@ def test_the_preview_route_reads_an_honest_workbook_through_the_bound(
 def test_the_preview_route_refuses_an_expansion_bomb_with_413(
     api_client: TestClient, analyst: dict[str, str]
 ) -> None:
-    over = load_settings().upload_xlsx_max_expanded_mib + 1  # one MiB past the shipped limit
+    over = (
+        getattr(load_settings(), "upload_xlsx_max_expanded_mib", 128) + 1
+    )  # one MiB past the shipped limit
     source = _source(api_client, analyst)
     response = _preview(api_client, analyst, source, _bomb(over * MIB))
     assert response.status_code == 413, response.text
