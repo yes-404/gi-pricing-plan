@@ -7,6 +7,8 @@ read, an expansion bomb is refused 413 and a full reader pool is refused 503 wit
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 import pytest_asyncio
 from backend.tests.test_api_rate_tables import _seeded_table
@@ -124,3 +126,28 @@ def test_the_rate_table_import_refuses_an_expansion_bomb_and_creates_nothing(
         assert response.json()["code"] == "REJECT_RATE_EXCEEDED"
     second = api_client.get(f"/api/v1/rate-tables/{slug}@2", headers=actuary)
     assert second.status_code == 404
+
+
+@pytest.mark.req("FR-2188")
+def test_the_import_routes_record_the_digest_of_the_received_workbook(
+    api_client: TestClient, workspace_id, actuary: dict[str, str]
+) -> None:
+    slug, _ = _seeded_table(api_client, workspace_id, actuary)
+    exported = api_client.get(f"/api/v1/rate-tables/{slug}@1/export/xlsx", headers=actuary)
+    assert exported.status_code == 200, exported.text
+    digest = hashlib.sha256(exported.content).hexdigest()
+    files = {"file": ("table.xlsx", exported.content, _XLSX)}
+    preview = api_client.post(f"/api/v1/rate-tables/{slug}@1/import", files=files, headers=actuary)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["created_by_import"]["content_sha256"] == digest
+    created = api_client.post(
+        f"/api/v1/rate-tables/{slug}@1/import",
+        files=files,
+        data={"confirm": "true"},
+        headers=actuary,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["created_by_import"]["content_sha256"] == digest
+    stored = api_client.get(f"/api/v1/rate-tables/{slug}@2", headers=actuary)
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["created_by_import"]["content_sha256"] == digest
