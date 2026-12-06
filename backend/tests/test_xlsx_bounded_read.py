@@ -873,7 +873,7 @@ def test_a_reader_that_blocks_does_not_stop_the_event_loop(
 
 @pytest.mark.req("FR-2188")
 def test_when_the_reader_pool_is_full_the_next_request_is_refused_busy(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_root: Path
 ) -> None:
     from app.data import xlsx_bound
 
@@ -901,6 +901,7 @@ def test_when_the_reader_pool_is_full_the_next_request_is_refused_busy(
         return busy.value
 
     busy = asyncio.run(scenario())
+    assert _leftovers(tmp_root) == []  # the refused request made no file, and the others cleaned up
     assert (busy.status_code, busy.code) == (503, "UPLOAD_READ_BUSY")
     assert busy.headers.get("Retry-After")
 
@@ -1063,3 +1064,18 @@ def test_a_malformed_rate_table_workbook_is_refused_before_a_connection(
     outcome = _import("import_preview", _zip([*_PARTS, _PARTS[-1]]))
     assert _NoDatabase.entered == 0
     _refused(outcome, *_BAD_STRUCTURE)
+
+
+@pytest.mark.req("FR-2188")
+def test_the_bytes_form_for_the_rate_table_leaves_no_file_on_success_or_refusal(
+    tmp_root: Path,
+) -> None:
+    from app.data import xlsx_bound
+
+    rewritten = xlsx_bound.rewrite_to_bytes(_WORKBOOK, limit_bytes=32 * MIB)
+    assert zipfile.is_zipfile(io.BytesIO(rewritten))
+    assert _leftovers(tmp_root) == []
+    with pytest.raises(PlatformError) as refusal:
+        xlsx_bound.rewrite_to_bytes(_bomb(4 * MIB), limit_bytes=1 * MIB)
+    assert (refusal.value.status_code, refusal.value.code) == (413, "REJECT_RATE_EXCEEDED")
+    assert _leftovers(tmp_root) == []
