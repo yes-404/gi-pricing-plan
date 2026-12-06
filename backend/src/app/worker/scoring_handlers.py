@@ -50,12 +50,13 @@ RL-922
 (`docs/rulings/RL-00922-the-remediation-is-ruled-into-the-reopen-and-nfr-489-s-verdict-is-ruled-out-of-it-they-are-two-different-things-and-the-record-must-not-merge-them.md`)
 put RL-921's NFR-489 remediation here deliberately, because this is the **second**
 caller that needs a `rating_version_ref -> CompiledBundle` resolution, and
-`app.api.score._compiled_for` is the only one in the repository. `CLAUDE.md` §2: *"Nobody
-hand-writes a shape that already exists"* — a second resolver here would be exactly that,
-and in a pricing platform a diverged shape is a mispricing. This handler's own
-`BundleSlot` is local to one Job run (a fresh instance per invocation, capacity 1, unraised
-per RL-921 §4) — it is not the API process's per-worker slot, and holds nothing across
-Jobs.
+`app.api.score._compiled_for` is the only one in the repository (this handler calls its
+pair-returning core, `_compiled_held_for`, to take the payload digest with the bundle).
+`CLAUDE.md` §2: *"Nobody hand-writes a shape that already exists"* — a second resolver here
+would be exactly that, and in a pricing platform a diverged shape is a mispricing. This
+handler's own `BundleSlot` is local to one Job run (a fresh instance per invocation,
+capacity 1, unraised per RL-921 §4) — it is not the API process's per-worker slot, and holds
+nothing across Jobs.
 
 ## Errors are isolated per row by `score_batch` itself; this counts and, above a
 ## threshold, aborts
@@ -82,7 +83,7 @@ from uuid import UUID
 
 import polars as pl
 
-from app.api.score import _compiled_for
+from app.api.score import _compiled_held_for
 from app.config import load_settings
 from app.db.models import BlobRow
 from app.errors import PlatformError
@@ -112,8 +113,13 @@ _DEFAULT_CHUNK_ROWS = 100_000
 _MAX_ERROR_SAMPLES = 5
 
 
-def _scratch_key(content_hash: str, dataset_version_id: UUID, chunk_index: int) -> str:
-    return f"score-batch/{content_hash}/{dataset_version_id}/{chunk_index}"
+def _scratch_key(
+    content_hash: str, payload_sha256: str, dataset_version_id: UUID, chunk_index: int
+) -> str:
+    """The scratch key of one chunk: the bundle it was scored with is identified by its content
+    hash and its payload digest together (`03` FR-243, ADR-2178), then the dataset version and
+    the chunk."""
+    return f"score-batch/{content_hash}/{payload_sha256}/{dataset_version_id}/{chunk_index}"
 
 
 class _RefStats:
@@ -204,8 +210,8 @@ def _score_one_ref(
     write timeout fired.
     """
     slot = BundleSlot()
-    bundle = progress.run_on_loop(
-        _compiled_for(
+    bundle, payload_sha256 = progress.run_on_loop(
+        _compiled_held_for(
             progress.database, progress.blob_store, slot, database=progress.database,
             workspace_id=workspace_id, ref=ref,
         )
@@ -222,7 +228,7 @@ def _score_one_ref(
     start_fraction, end_fraction = fraction_span
     for chunk_index in range(n_chunks):
         progress.check_cancelled()
-        key = _scratch_key(bundle.content_hash, dataset_version_id, chunk_index)
+        key = _scratch_key(bundle.content_hash, payload_sha256, dataset_version_id, chunk_index)
         scratch_keys.append(key)
 
         existing = progress.run_on_loop(progress.blob_store.read_scratch(key))
@@ -265,7 +271,7 @@ def _score_one_ref(
 
     parts: list[pl.DataFrame] = []
     for chunk_index in range(n_chunks):
-        key = _scratch_key(bundle.content_hash, dataset_version_id, chunk_index)
+        key = _scratch_key(bundle.content_hash, payload_sha256, dataset_version_id, chunk_index)
         part_payload = progress.run_on_loop(progress.blob_store.read_scratch(key))
         assert part_payload is not None, f"manifest entry {key!r} vanished mid-run"
         parts.append(pl.read_parquet(io.BytesIO(part_payload)))

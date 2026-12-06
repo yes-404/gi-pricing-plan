@@ -7,7 +7,7 @@ No database: the audit write is captured, so these run in the small lane. Pins, 
   request is still refused: the refused-hash memo de-duplicates the event and decides nothing;
 * the refused hash is not left in the slot, and `_compiled_for`'s "store down" degradation
   cannot serve it (a HELD refused bundle is planted);
-* the census: `hydrate` is the only caller of `load_bundle` and `_fetch_bundle` the only
+* the census: `hydrate` is the only caller of `load_bundle` and `_fetch_held` the only
   `slot.put` caller under `backend/src` (instrument proven by a planted second caller).
 """
 
@@ -20,9 +20,13 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from backend.tests.test_held_bundle_answers_only_when_the_row_is_unreadable import (
+    _MALFORMED_METADATA,
+    assert_no_exception_text,
+)
 
 from app.api import score
 from app.errors import PlatformError
@@ -38,6 +42,9 @@ FIXTURES = Path(__file__).parent / "fixtures" / "stored_bundles"
 SRC = Path(__file__).resolve().parents[1] / "src"
 CODE = "CONTROL_FACTOR_IN_RATEABLE_PATH"
 REF = ArtifactRef(type="rating_version", slug="rv-offender", version=1)
+DIGEST = "d" * 64
+#: The workspace the held bundle and its refusal belong to.
+WS = UUID(int=1)
 
 
 def _bundle(name: str) -> Bundle:
@@ -67,14 +74,20 @@ def events(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return recorded
 
 
-async def _refused(slot: BundleSlot, database: _FakeDatabase, name: str = "offender.bundle.json"):
+async def _refused(
+    slot: BundleSlot,
+    database: _FakeDatabase,
+    name: str = "offender.bundle.json",
+    payload_sha256: str | None = None,
+):
     with pytest.raises(PlatformError) as refused:
         await hydrate(
             _bundle(name),
             slot=slot,
             database=database,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=WS,
             ref=REF,
+            payload_sha256=payload_sha256,
         )
     return refused.value
 
@@ -121,6 +134,65 @@ async def test_a_repeat_is_refused_again_but_audited_once_per_process(
 
 @pytest.mark.req("FR-88")
 @pytest.mark.req("FR-240")
+@pytest.mark.req("NFR-498")
+@pytest.mark.asyncio
+async def test_two_payloads_under_one_hash_are_each_audited_once_per_process(
+    events: list[dict[str, Any]],
+) -> None:
+    """D-B3: a held bundle is identified by (content hash, payload digest), so each payload's
+    refusal is one event, and the event names its own digest beside the hash."""
+    slot, database = BundleSlot(), _FakeDatabase()
+    first_digest, second_digest = "a" * 64, "b" * 64
+    await _refused(slot, database, payload_sha256=first_digest)
+    await _refused(slot, database, payload_sha256=second_digest)
+    assert [e["after"]["payload_sha256"] for e in events] == [first_digest, second_digest]
+    assert {e["after"]["bundle_hash"] for e in events} == {
+        _bundle("offender.bundle.json").content_hash
+    }
+    # A repeat of either payload is refused again and audited no more.
+    await _refused(slot, database, payload_sha256=first_digest)
+    await _refused(slot, database, payload_sha256=second_digest)
+    assert len(events) == 2
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.req("FR-268")
+@pytest.mark.asyncio
+async def test_a_prepare_digest_that_disagrees_is_refused_and_audited_once(
+    events: list[dict[str, Any]],
+) -> None:
+    """D-B4: PREPARE's digest against the digest the bundle is held under. A disagreement is
+    `BUNDLE_HASH_MISMATCH` (500) and one audit event naming the held digest; a repeat is refused
+    again and audited no more; an agreeing digest is no refusal."""
+    slot, database = BundleSlot(), _FakeDatabase()
+    content_hash = _bundle("clean.bundle.json").content_hash
+
+    async def verify(held: str | None, named: str) -> None:
+        await bundle_hydration.verify_prepare_digest(
+            held=held,
+            named=named,
+            content_hash=content_hash,
+            slot=slot,
+            database=database,  # type: ignore[arg-type]
+            workspace_id=WS,
+            ref=REF,
+        )
+
+    await verify(DIGEST, DIGEST)
+    assert events == []
+    for _ in range(2):
+        with pytest.raises(PlatformError) as refused:
+            await verify(DIGEST, "e" * 64)
+        assert (refused.value.code, refused.value.status_code) == ("BUNDLE_HASH_MISMATCH", 500)
+    assert len(events) == 1, "one refusal per process per pair, as every other load refusal"
+    assert events[0]["action"] == REFUSAL_ACTION
+    assert events[0]["after"]["bundle_hash"] == content_hash
+    assert events[0]["after"]["payload_sha256"] == DIGEST
+    assert "e" * 64 not in str(events[0]["after"])
+
+
+@pytest.mark.req("FR-88")
+@pytest.mark.req("FR-240")
 @pytest.mark.asyncio
 async def test_the_memo_never_makes_a_hash_clean(events: list[dict[str, Any]]) -> None:
     """A hash covers the pins, not the carried payloads: the clean twin shares the offender's
@@ -153,7 +225,7 @@ async def test_an_audit_write_that_fails_is_retried_not_swallowed(
     slot, database = BundleSlot(), _FakeDatabase()
     with pytest.raises(RuntimeError, match="audit store down"):
         await _refused(slot, database)
-    assert slot.first_refusal(_bundle("offender.bundle.json").content_hash) is True
+    assert slot.first_refusal(WS, _bundle("offender.bundle.json").content_hash, None) is True
 
 
 @pytest.mark.req("FR-88")
@@ -168,24 +240,24 @@ async def test_a_held_refused_bundle_is_evicted_and_not_served_when_the_store_is
     slot, database = BundleSlot(), _FakeDatabase()
     offender = _bundle("offender.bundle.json")
     held = load_bundle(_bundle("clean.bundle.json"))  # same hash: a pre-guard hold, planted
-    slot.put(REF, held)
-    assert slot.hash_for(REF) == offender.content_hash
+    slot.put(WS, REF, held, DIGEST)
+    assert slot.held_for(WS, REF) == (offender.content_hash, DIGEST)
 
     await _refused(slot, database)  # the refusal evicts the hash and its ref memo
-    assert slot.get(offender.content_hash) is None
-    assert slot.hash_for(REF) is None
+    assert slot.get(WS, offender.content_hash, DIGEST) is None
+    assert slot.held_for(WS, REF) is None
 
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
 
-    monkeypatch.setattr(score, "_fetch_bundle", store_down)
+    monkeypatch.setattr(score, "_read_row", store_down)
     with pytest.raises(ConnectionError):
         await score._compiled_for(
             database,
             None,
             slot,
             database=database,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=WS,
             ref=REF,
         )
 
@@ -226,8 +298,9 @@ def _callers(root: Path, name: str, receiver: str | None) -> list[tuple[str, str
 @pytest.mark.req("FR-243")
 def test_hydrate_is_the_only_caller_of_load_bundle_and_fetch_bundle_the_only_slot_put() -> None:
     assert _callers(SRC, "load_bundle", None) == [("app/platform/bundle_hydration.py", "hydrate")]
-    # Two sites, both in `_fetch_bundle`: the slot-hit memo refresh and the post-hydrate put.
-    assert _callers(SRC, "put", "slot") == [("app/api/score.py", "_fetch_bundle")] * 2
+    # Two sites, both in `_fetch_held` (the pair-returning core `_fetch_bundle` calls): the
+    # slot-hit memo refresh and the post-hydrate put.
+    assert _callers(SRC, "put", "slot") == [("app/api/score.py", "_fetch_held")] * 2
 
 
 @pytest.mark.req("FR-243")
@@ -236,12 +309,78 @@ def test_the_census_sees_a_planted_second_caller(tmp_path: Path) -> None:
     copy = tmp_path / "src"
     shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
     (copy / "app" / "planted.py").write_text(
-        "def sneaky(bundle, slot, ref):\n"
+        "def sneaky(bundle, slot, ref, digest):\n"
         "    compiled = load_bundle(bundle)\n"
-        "    slot.put(ref, compiled)\n"
+        "    slot.put(ref, compiled, digest)\n"
     )
     assert ("app/planted.py", "sneaky") in _callers(copy, "load_bundle", None)
     assert ("app/planted.py", "sneaky") in _callers(copy, "put", "slot")
+
+
+#: The one caller of `hydrate` that holds no payload digest, with its reason: it compiles the
+#: bundle in memory, so there are no stored bytes to digest (`03` `rating_version.load_refused`).
+_HYDRATE_WITHOUT_DIGEST = {
+    (
+        "app/worker/dislocation_handlers.py",
+        "_exact_twin",
+    ): "an in-memory compile has no stored bytes",
+}
+
+
+def _hydrate_calls(root: Path) -> dict[tuple[str, str], list[bool]]:
+    """(file, enclosing function) -> for each call of `hydrate`, whether it passes the digest."""
+    found: dict[tuple[str, str], list[bool]] = {}
+    for path in sorted(root.rglob("*.py")):
+
+        def visit(node: ast.AST, function: str, path: Path = path) -> None:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                function = node.name
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "hydrate"
+            ):
+                passes = any(k.arg == "payload_sha256" for k in node.keywords)
+                found.setdefault((str(path.relative_to(root)), function), []).append(passes)
+            for child in ast.iter_child_nodes(node):
+                visit(child, function, path)
+
+        visit(ast.parse(path.read_text()), "<module>")
+    return found
+
+
+def _hydrate_without_a_reason(root: Path) -> list[tuple[str, str]]:
+    return [
+        site
+        for site, calls in _hydrate_calls(root).items()
+        if not all(calls) and site not in _HYDRATE_WITHOUT_DIGEST
+    ]
+
+
+@pytest.mark.req("FR-243")
+def test_every_hydrate_caller_passes_the_payload_digest_or_is_listed_with_its_reason() -> None:
+    calls = _hydrate_calls(SRC)
+    assert _hydrate_without_a_reason(SRC) == []
+    # A listed caller is real and is the one that does not pass it.
+    for site in _HYDRATE_WITHOUT_DIGEST:
+        assert calls[site] == [False], site
+    assert {site for site, calls_ in calls.items() if all(calls_)} == {
+        ("app/api/score.py", "_fetch_held"),
+        ("app/platform/bundle_hydration.py", "revalidate"),
+        ("app/worker/dislocation_handlers.py", "_compiled"),
+        ("app/worker/rating_handlers.py", "prepare"),
+    }
+
+
+@pytest.mark.req("FR-243")
+def test_the_hydrate_census_sees_a_planted_caller_without_the_digest(tmp_path: Path) -> None:
+    """Instrument proof: one planted `hydrate(` with no keyword is found."""
+    copy = tmp_path / "src"
+    shutil.copytree(SRC, copy, ignore=shutil.ignore_patterns("__pycache__"))
+    (copy / "app" / "planted.py").write_text(
+        "async def sneaky(bundle, slot):\n    return await hydrate(bundle, slot=slot)\n"
+    )
+    assert ("app/planted.py", "sneaky") in _hydrate_without_a_reason(copy)
 
 
 @pytest.mark.req("FR-88")
@@ -265,7 +404,7 @@ async def test_a_governance_refusal_is_never_deduplicated_and_names_the_acting_p
                 _bundle("offender.bundle.json"),
                 slot=slot,
                 database=database,  # type: ignore[arg-type]
-                workspace_id=uuid4(),
+                workspace_id=WS,
                 ref=REF,
                 **extra,
             )
@@ -289,8 +428,13 @@ def _unproducible_bundle() -> Bundle:
     payloads = raw["resolved_payloads"]
     region = payloads["factor:region@1"]
     grouping = Grouping(
-        id=uuid4(), slug="region-ab", dataset_id=region["dataset_id"], version=1,
-        column="region", method=GroupingMethod.MANUAL, mapping={"A": "A", "B": "B"},
+        id=uuid4(),
+        slug="region-ab",
+        dataset_id=region["dataset_id"],
+        version=1,
+        column="region",
+        method=GroupingMethod.MANUAL,
+        mapping={"A": "A", "B": "B"},
         unseen_level_behaviour=UnseenLevelBehaviour.ERROR,
     )
     region.update(type="grouping", grouping_id=str(grouping.id))
@@ -514,3 +658,132 @@ async def test_a_bundle_carrying_a_whole_offset_chain_loads_and_each_quote_is_re
         await score_one(compiled, context)
     assert str(refused.value).startswith("MODEL_CALL_FAILED")
     assert "MODEL_OFFSET_MISSING" in str(refused.value)
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.asyncio
+async def test_a_refused_pin_re_resolution_records_the_payload_digest_of_the_stored_bundle(
+    events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal event of a pin the resolver refuses names the pair: the hash and the digest."""
+    from types import SimpleNamespace
+
+    from model_schema import ActorKind, Principal
+
+    bundle = _bundle("clean.bundle.json")
+
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle={"blob_sha256": DIGEST, "content_hash": bundle.content_hash})
+
+    async def stored(*_a: object, **_k: object) -> Bundle:
+        return bundle
+
+    async def hydrated(*_a: object, **_k: object) -> None:
+        return None
+
+    async def refused(*_a: object, **_k: object) -> None:
+        raise PlatformError("NOT_FOUND", "Factor not found", 404)
+
+    class _Session:
+        async def get(self, *_a: object) -> object:
+            return object()
+
+    class _Blobs:
+        async def read(self, _ref: object) -> bytes:
+            return b""
+
+    service = bundle_hydration.rating_versions_service
+    monkeypatch.setattr(service, "resolve_rating_version_ref", resolved)
+    monkeypatch.setattr(
+        service, "to_schema", lambda _row: SimpleNamespace(algorithm_ref="a", pins="p")
+    )
+    monkeypatch.setattr(service, "WorkspaceResolver", lambda *_a: None)
+    monkeypatch.setattr(bundle_hydration, "to_ref", lambda row: row)
+    monkeypatch.setattr(bundle_hydration, "load_stored_bundle", stored)
+    monkeypatch.setattr(bundle_hydration, "hydrate", hydrated)
+    monkeypatch.setattr(bundle_hydration, "check_rateable_intent", refused)
+
+    with pytest.raises(PlatformError):
+        await bundle_hydration.revalidate(
+            _Session(),  # type: ignore[arg-type]
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            blob_store=_Blobs(),  # type: ignore[arg-type]
+            slot=BundleSlot(),
+            workspace_id=uuid4(),
+            ref=REF,
+            actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
+        )
+    assert [e["after"].get("payload_sha256") for e in events] == [DIGEST]
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.asyncio
+async def test_a_revalidation_whose_stored_bytes_cannot_be_read_is_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from types import SimpleNamespace
+
+    from model_schema import ActorKind, Principal
+
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle={"blob_sha256": DIGEST, "content_hash": "sha256:" + "1" * 64})
+
+    class _Session:
+        async def get(self, *_a: object) -> object:
+            return object()
+
+    class _Blobs:
+        async def read(self, _ref: object) -> bytes:
+            raise ConnectionError("secret-value-42")
+
+    service = bundle_hydration.rating_versions_service
+    monkeypatch.setattr(service, "resolve_rating_version_ref", resolved)
+    monkeypatch.setattr(bundle_hydration, "to_ref", lambda row: row)
+    with (
+        caplog.at_level("DEBUG", logger="app.platform.bundle_hydration"),
+        pytest.raises(PlatformError) as refused,
+    ):
+        await bundle_hydration.revalidate(
+            _Session(),  # type: ignore[arg-type]
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            blob_store=_Blobs(),  # type: ignore[arg-type]
+            slot=BundleSlot(),
+            workspace_id=uuid4(),
+            ref=REF,
+            actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
+        )
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
+    records = [r for r in caplog.records if r.name == "app.platform.bundle_hydration"]
+    assert [(r.levelname, r.rating_version_ref, r.error_class) for r in records] == [  # type: ignore[attr-defined]
+        ("ERROR", str(REF), "ConnectionError")
+    ]
+    assert_no_exception_text(records, "secret-value-42")
+
+
+@pytest.mark.req("FR-243")
+@pytest.mark.parametrize("stored", _MALFORMED_METADATA.values(), ids=_MALFORMED_METADATA)
+@pytest.mark.asyncio
+async def test_a_revalidation_of_a_row_whose_bundle_has_a_shape_the_row_never_holds_is_refused(
+    monkeypatch: pytest.MonkeyPatch, stored: object
+) -> None:
+    from types import SimpleNamespace
+
+    from model_schema import ActorKind, Principal
+
+    async def resolved(*_a: object, **_k: object) -> SimpleNamespace:
+        return SimpleNamespace(bundle=stored)
+
+    monkeypatch.setattr(
+        bundle_hydration.rating_versions_service, "resolve_rating_version_ref", resolved
+    )
+    with pytest.raises(PlatformError) as refused:
+        await bundle_hydration.revalidate(
+            object(),  # type: ignore[arg-type]
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            blob_store=object(),  # type: ignore[arg-type]
+            slot=BundleSlot(),
+            workspace_id=uuid4(),
+            ref=REF,
+            actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
+        )
+    assert (refused.value.code, refused.value.status_code) == ("BUNDLE_COMPILE_FAILED", 409)

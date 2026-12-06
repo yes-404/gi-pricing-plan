@@ -33,6 +33,7 @@ from model_schema import (
 from pricing_core.modelling.bandings import check_fit_bandings
 from pricing_core.modelling.errors import FactorResolutionError
 from pricing_core.modelling.factors import resolve_factors
+from pricing_core.modelling.groupings import check_fit_groupings
 from pricing_core.modelling.loss_treatment import treated_response
 from pricing_core.modelling.weights import require_usable_weights
 from pricing_core.progress import NullProgress, ProgressCallback
@@ -124,6 +125,7 @@ def fit_ebm(
     data = kept.data
     # FR-100 over the rows fitted (after the weight-0 exclusion): empty refused, thin recorded.
     banding_warnings = check_fit_bandings(data, factors, bandings)
+    grouping_unmapped = check_fit_groupings(data, factors, groupings)
     report.update(0.05, "ebm: encoding")
     matrix = resolve_factors(data, factors, bandings=bandings, groupings=groupings)
 
@@ -295,4 +297,5 @@ def fit_ebm(
         rows_with_multiple_claims=kept.multi_claim_rows,
         rows_excluded_above_splice_point=kept.excluded_above_splice_point,
         non_integer_amount_rows=kept.non_integer_amount_rows,
+        grouping_unmapped=grouping_unmapped,
     )

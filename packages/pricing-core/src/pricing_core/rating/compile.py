@@ -38,6 +38,7 @@ from model_schema.modelling import Banding, Factor, Grouping
 from model_schema.perils import LargeLossKind, PerilStructure
 from model_schema.rating import (
     AlgorithmOutput,
+    GroupingAncestry,
     ModelReferenceModeError,
     Pins,
     RatingAlgorithm,
@@ -64,6 +65,7 @@ from pricing_core.modelling.factors import (
     gbm_transformed_factors,
     required_model_inputs,
 )
+from pricing_core.modelling.groupings import grouping_ancestors
 from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
 from pricing_core.rating.authored import authored_expression_fields
 from pricing_core.rating.inline import inline_mounts, mounted_fragments, selected_purposes
@@ -660,17 +662,24 @@ class Bundle(BaseModel):
     resolved_payloads: dict[str, Any]
     pins: Pins
     purpose_graphs: dict[str, JdmGraph] = Field(default_factory=dict)
+    #: Each chained Grouping a GLM pin carries, with its ancestors as the compile resolved them
+    #: (`03` FR-239). Scoring reads whether a value is at an ancestor's level from this record
+    #: and nothing else. Hashed when not empty (FR-239).
+    grouping_ancestry: tuple[GroupingAncestry, ...] = ()
     content_hash: str
     compiled_at: datetime
 
     @model_serializer(mode="wrap")
-    def _without_an_empty_purpose_graphs(self, handler: SerializerFunctionWrapHandler) -> Any:
+    def _without_what_is_empty(self, handler: SerializerFunctionWrapHandler) -> Any:
         """`graph` is the base graph; one more graph per purpose a mount selects (`RL-1628`
         DP-S3-2 (a)). A version with no purpose mount serialises as it did before the field, so
-        recompiling it gives byte-identical bundle bytes (FR-239, as for `pins`)."""
+        recompiling it gives byte-identical bundle bytes (FR-239, as for `pins`). The same holds
+        for `grouping_ancestry`: a Bundle that carries no chained Grouping serialises without
+        it."""
         data = handler(self)
-        if not data.get("purpose_graphs"):
-            data.pop("purpose_graphs", None)
+        for key in ("purpose_graphs", "grouping_ancestry"):
+            if not data.get(key):
+                data.pop(key, None)
         return data
 
     @field_serializer("pins")
@@ -696,7 +705,10 @@ def _canonical_default(value: object) -> str:
 
 
 def bundle_hash(
-    graph: JdmGraph, pins: Pins, purpose_graphs: Mapping[str, JdmGraph] | None = None
+    graph: JdmGraph,
+    pins: Pins,
+    purpose_graphs: Mapping[str, JdmGraph] | None = None,
+    grouping_ancestry: Sequence[GroupingAncestry] = (),
 ) -> str:
     """A reproducible content hash from the graph and the pins (FR-239).
 
@@ -705,6 +717,9 @@ def bundle_hash(
     DP1 and FR-239, the hash is reproducible from the pins and the graph (03 §5.2,
     corrected 2026-08-27, F-W9-3-2). The purpose graphs (FR-218; `RL-1628` DP-S3-2 (a)) are
     covered only when there are any, so a version with no purpose mount hashes as it always did.
+    The ancestry record (`grouping_ancestry`, FR-239 as amended 2026-11-24) is covered the same
+    way: a Bundle with no record hashes as it always did, and one that carries a record has a
+    hash that covers it.
 
     A `Decimal` in the graph hashes as its string (`_canonical_default`). No stored hash
     changes: a `Decimal` there made `json.dumps` raise before, so no bundle containing one was
@@ -718,6 +733,8 @@ def bundle_hash(
     hashed: dict[str, Any] = {"graph": graph.model_dump(), "pins": pins_dump}
     if purpose_graphs:
         hashed["purpose_graphs"] = {p: g.model_dump() for p, g in purpose_graphs.items()}
+    if grouping_ancestry:
+        hashed["grouping_ancestry"] = [a.model_dump() for a in grouping_ancestry]
     canonical = json.dumps(
         hashed,
         sort_keys=True,
@@ -982,16 +999,41 @@ def _refuse_control_factor_features(model_ref: str, resolved: ResolvedArtifact) 
         _refuse_control_factor_features(str(offset.get("offset_model_ref")), source)
 
 
-def _carry_glm_inputs(payloads: dict[str, Any], resolved: ResolvedArtifact) -> None:
+def _carry_glm_inputs(
+    payloads: dict[str, Any],
+    resolved: ResolvedArtifact,
+    ancestry: dict[str, tuple[str, ...]],
+) -> None:
     """Write a GLM pin's Factors, Bandings and Groupings into the Bundle (`PL-1464` DP-1 (a)).
 
     Each travels under its own `ArtifactRef` string as its `model-schema` class's dump, so the
     Bundle's shape and `bundle_hash` are unchanged: the inputs are fixed by the pinned model
     version. A GBM pin adds nothing (`predict_gbm` reads its features off the frame). A model
     offset's source model is carried the same way, under its own ref (DP-3 (a)).
+
+    `ancestry` gains, for each carried Grouping that has a parent, that Grouping's ancestors as
+    `grouping_ancestors` walks them over **this pin's own resolved Groupings**: the chain the
+    workspace stores, never the Groupings the Bundle pools from other pins (FR-239). A ref two
+    pins both record carries the same ancestors, because a Grouping is immutable; a resolution
+    that gives it two is refused.
     """
     if (resolved.payload.get("fit_result") or {}).get("model_type") != "glm":
         return
+    by_id = {grouping.id: grouping for grouping in resolved.groupings}
+    for grouping in resolved.groupings:
+        ancestors = grouping_ancestors(grouping, by_id)
+        if not ancestors:
+            continue
+        key = str(ArtifactRef(type="grouping", slug=grouping.slug, version=grouping.version))
+        refs = tuple(
+            str(ArtifactRef(type="grouping", slug=each.slug, version=each.version))
+            for each in ancestors
+        )
+        if ancestry.setdefault(key, refs) != refs:
+            _raise_named(
+                "RATING_VERSION_UNPINNED",
+                f"{key} resolves to two different ancestor chains: a malformed resolution (FR-239)",
+            )
     for kind, items in (
         ("factor", resolved.factors),
         ("banding", resolved.bandings),
@@ -1005,7 +1047,7 @@ def _carry_glm_inputs(payloads: dict[str, Any], resolved: ResolvedArtifact) -> N
     if source is not None:
         offset = resolved.payload["spec"]["offset"]
         payloads[str(offset["offset_model_ref"])] = source.payload
-        _carry_glm_inputs(payloads, source)
+        _carry_glm_inputs(payloads, source, ancestry)
 
 
 def peril_component_refs(structure: PerilStructure) -> list[ArtifactRef]:
@@ -1442,6 +1484,7 @@ async def compile_bundle(
         *pins.sub_graphs,
     ]
     resolved_pins: dict[str, ResolvedArtifact] = {}
+    ancestry: dict[str, tuple[str, ...]] = {}
     for ref in all_refs:
         resolved = mounted.get(str(ref)) or await resolver.resolve(ref)
         exempt = ref.type in _MATURITY_CHECK_EXEMPT
@@ -1451,7 +1494,7 @@ async def compile_bundle(
                 f"{ref} is {resolved.status!r}, not approved or better (FR-20)",
             )
         payloads[str(ref)] = resolved.payload
-        _carry_glm_inputs(payloads, resolved)
+        _carry_glm_inputs(payloads, resolved, ancestry)
         resolved_pins[str(ref)] = resolved
     component_refs: list[ArtifactRef] = []
     for ref in version.pins.models:
@@ -1462,7 +1505,7 @@ async def compile_bundle(
         )
         for component_ref, component in components.items():
             payloads[component_ref] = component.payload
-            _carry_glm_inputs(payloads, component)
+            _carry_glm_inputs(payloads, component, ancestry)
             resolved_pins.setdefault(component_ref, component)
             component_refs.append(ArtifactRef.model_validate(component_ref))
     await _refuse_unapproved_objectives(version, payloads, resolver, component_refs)
@@ -1480,13 +1523,18 @@ async def compile_bundle(
 
     graph = to_jdm(inlined)
     purpose_graphs = {p: to_jdm(a) for p, a in purpose_inlined.items()}
+    records = tuple(
+        GroupingAncestry(grouping=grouping, ancestors=ancestors)
+        for grouping, ancestors in sorted(ancestry.items())
+    )
     return Bundle(
         algorithm_ref=str(version.algorithm_ref),
         graph=graph,
         resolved_payloads=payloads,
         pins=pins,
         purpose_graphs=purpose_graphs,
-        content_hash=bundle_hash(graph, pins, purpose_graphs),
+        grouping_ancestry=records,
+        content_hash=bundle_hash(graph, pins, purpose_graphs, records),
         compiled_at=datetime.now(UTC),
     )
 

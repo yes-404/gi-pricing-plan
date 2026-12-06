@@ -1018,8 +1018,8 @@ class DatasetRow(Base):
             "info": {
                 "immutability": "mutable",
                 "reason": (
-                    "a named container that holds no data (CLAUDE.md §7); its dictionary, "
-                    "owner and rule set change (datasets.py:291, :352; "
+                    "a named container that holds no data (the Dataset Version holds the data); "
+                    "its dictionary, owner and rule set change (datasets.py:291, :352; "
                     "validation_rules.py:892)"
                 ),
             }
@@ -1120,8 +1120,9 @@ class DatasetVersionRow(Base):
                 "immutability": "guarded",
                 "guards": ["dataset_versions_snapshot_guard"],
                 "reason": (
-                    "'the immutable snapshot' (00 §2, CLAUDE.md §7): the data frozen from the "
-                    "first draft → validating, forever; status per VALID_DATASET_TRANSITIONS; "
+                    "'the immutable snapshot' (00 §2): "
+                    "the data frozen from the first draft → validating, forever; "
+                    "status per VALID_DATASET_TRANSITIONS; "
                     "the report id moves only out of validating (13:27:39)"
                 ),
             }

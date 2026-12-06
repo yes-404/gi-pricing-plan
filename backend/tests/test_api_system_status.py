@@ -168,9 +168,11 @@ async def test_the_schema_version_is_the_migration_revision(
 def test_caches_report_the_bundle_slot_and_not_the_diff_cache(client: TestClient, headers) -> None:
     """`07` §4.6: a slot that has been read twice and holds nothing shows 0 hits and 2
     misses; `diff_cache` reports nothing until a caller is given one, so it has no entry."""
+    from backend.tests.test_bundle_slot import WS
+
     slot = client.app.state.bundle_slot
-    assert slot.get("a" * 64) is None
-    assert slot.get("b" * 64) is None
+    assert slot.get(WS, "a" * 64, "d" * 64) is None
+    assert slot.get(WS, "b" * 64, "d" * 64) is None
     caches = client.get(STATUS, headers=headers).json()["caches"]
     assert caches == [{"name": "bundle_slot", "hits": 0, "misses": 2}]
 

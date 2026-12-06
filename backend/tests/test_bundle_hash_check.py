@@ -66,6 +66,10 @@ CODE = "BUNDLE_HASH_MISMATCH"
 _ACTOR = Principal(kind=ActorKind.USER, id=new_uuid7(), display="actor")
 
 
+#: The payload digest `_stored` records for the clean fixture: the sha256 of its bytes.
+_CLEAN_DIGEST = hashlib.sha256((FIXTURES / "clean.bundle.json").read_bytes()).hexdigest()
+
+
 def _clean() -> Bundle:
     return Bundle.model_validate_json((FIXTURES / "clean.bundle.json").read_bytes())
 
@@ -283,11 +287,69 @@ async def test_switch_prepare_refuses_a_bundle_the_deployment_does_not_record(
         deployment_id=new_uuid7(),
         rating_version_ref=str(ref),
         bundle_hash="sha256:" + "5" * 64,
+        payload_sha256=_CLEAN_DIGEST,
     )
     with pytest.raises(PlatformError) as refused:
         await hydrate_for_switch(database, blob_store, BundleSlot(), message)
     assert (refused.value.code, refused.value.status_code) == (CODE, 500)
     assert [e.action for e in await refusal_events(database, workspace_id)] == [REFUSAL_ACTION]
+
+
+@pytest.mark.req("FR-268")
+@pytest.mark.parametrize("slot_state", ["empty", "holds_the_right_bundle"])
+async def test_switch_prepare_acknowledges_only_a_message_naming_both_hash_and_digest(
+    database: Database, blob_store: Any, workspace_id: UUID, slot_state: str
+) -> None:
+    """PREPARE compares the content hash and the payload digest. A message whose hash is the
+    version's and whose digest is not the row's is refused, whether the slot is empty or already
+    holds the version's bundle; a message naming both is acknowledged."""
+    clean = _clean()
+    ref = await _stored(database, blob_store, workspace_id, recorded=clean.content_hash)
+
+    def message(digest: str) -> SwitchMessage:
+        return SwitchMessage(
+            switch_id=str(new_uuid7()),
+            phase="prepare",
+            workspace_id=workspace_id,
+            environment="dev",
+            deployment_id=new_uuid7(),
+            rating_version_ref=str(ref),
+            bundle_hash=clean.content_hash,
+            payload_sha256=digest,
+        )
+
+    slot = BundleSlot()
+    if slot_state == "holds_the_right_bundle":
+        await hydrate_for_switch(database, blob_store, slot, message(_CLEAN_DIGEST))
+    with pytest.raises(PlatformError) as refused:
+        await hydrate_for_switch(database, blob_store, slot, message("6" * 64))
+    assert (refused.value.code, refused.value.status_code) == (CODE, 500)
+    await hydrate_for_switch(database, blob_store, slot, message(_CLEAN_DIGEST))
+
+
+@pytest.mark.req("FR-443")
+@pytest.mark.req("FR-268")
+async def test_switch_prepare_comparison_of_the_digest_is_not_a_slot_lookup(
+    database: Database, blob_store: Any, workspace_id: UUID
+) -> None:
+    """`07` §5.1 (amended 2026-11-24, #1947): PREPARE's comparison of the digest it names with the
+    digest the bundle is held under is a check, not a lookup. On an empty slot the fetch looks the
+    slot up twice (both misses) and the comparison adds nothing: `(hits, misses) == (0, 2)`."""
+    clean = _clean()
+    ref = await _stored(database, blob_store, workspace_id, recorded=clean.content_hash)
+    message = SwitchMessage(
+        switch_id=str(new_uuid7()),
+        phase="prepare",
+        workspace_id=workspace_id,
+        environment="dev",
+        deployment_id=new_uuid7(),
+        rating_version_ref=str(ref),
+        bundle_hash=clean.content_hash,
+        payload_sha256=_CLEAN_DIGEST,
+    )
+    slot = BundleSlot()
+    await hydrate_for_switch(database, blob_store, slot, message)
+    assert (slot.hits, slot.misses) == (0, 2)
 
 
 # ---------------------------------------------------------------------------------------
@@ -353,7 +415,10 @@ def test_a_replaced_bundle_is_held_by_the_database_and_refused_by_the_loader(
     Hold 2, the loader: with the database's hold removed (an owner edit that skips triggers),
     a fresh application refuses the replaced bundle, both when only the blob key moved (the
     row's recorded hash disagrees) and when the whole bundle moved (the Deployment's hash does).
-    A process that already holds the bundle keeps serving it until it loads again.
+    A process that already holds the bundle refuses it at its next request: it holds the bundle
+    under the pair of the content hash and the payload digest, so a row that now records another
+    digest is a miss, the replaced bytes are loaded, and their hash disagrees with the row's
+    (#1947, `07` section 5.1).
     """
     register_rating_handlers()
     alg_a, alg_b = _minimal_algorithm(), _minimal_algorithm()
@@ -432,7 +497,10 @@ def test_a_replaced_bundle_is_held_by_the_database_and_refused_by_the_loader(
     try:
         run(_replace_as_owner(only_the_key, d=b2["blob_sha256"], id=v1.id))
         warm = client.post(SCORE_URL, json=_quote({}), headers=key)
-        assert warm.json().get("outputs") == live, "a process holding the bundle keeps it"
+        assert (warm.status_code, warm.json().get("code")) == (500, CODE), (
+            "a process holding the replaced bundle refuses it at once: its slot is keyed by the "
+            "pair, and the row now records another digest (ADR-2178)"
+        )
         status, body = _quote_through(api_settings, key)
         assert (status, body.get("code")) == (500, CODE)
         run(_replace_as_owner(restore, b=json.dumps(b1), id=v1.id))
@@ -899,15 +967,17 @@ class _BlobReadReachedError(Exception):
 async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Characterisation of the scoring fetch's slot-hit path (ADR-2157 decision 6: the hold is
-    made at load; a process that holds a bundle keeps it until it loads again).
+    """Characterisation of the scoring fetch's slot-hit path (ADR-2183: a held bundle serves only
+    on a match of the row's pair, and a row naming a pair the process does not hold reads the
+    stored bytes, which refuse when they cannot be read).
 
     What it compares: the content hash recorded on the version's row (read on this call) with the
     hash the slot holds the bundle under. What it does not compare: the Deployment's hash
     (`deployment_hash`), nor the stored bytes, which it does not read. A hit is served as held;
-    a row whose recorded hash the slot does not hold goes on to read the blob, where
-    `load_stored_bundle` compares every hash. The switch's PREPARE has its own explicit check
-    (`hydrate_for_switch`). Database-free: the session and the row are stand-ins.
+    a row whose recorded hash the slot does not hold goes on to read the blob (refused
+    `BLOB_NOT_FOUND` 404 when that read fails), where `load_stored_bundle` compares every hash.
+    The switch's PREPARE has its own explicit check (`hydrate_for_switch`).
+    Database-free: the session and the row are stand-ins.
     """
     held = "sha256:" + "a" * 64
     row = SimpleNamespace(bundle={"content_hash": held, "blob_sha256": "b" * 64})
@@ -917,11 +987,18 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
 
     monkeypatch.setattr(score_api.rating_versions_service, "resolve_rating_version_ref", resolve)
     session = create_autospec(AsyncSession, instance=True)
-    session.get.side_effect = _BlobReadReachedError
+    reached: list[bool] = []
+
+    async def read_blob(*_a: object) -> object:
+        reached.append(True)
+        raise _BlobReadReachedError
+
+    session.get.side_effect = read_blob
     compiled = SimpleNamespace(content_hash=held)
     slot = BundleSlot()
     ref = ArtifactRef(type="rating_version", slug="slot-hit", version=1)
-    slot.put(ref, compiled)  # type: ignore[arg-type]
+    workspace = uuid4()
+    slot.put(workspace, ref, compiled, "b" * 64)  # type: ignore[arg-type]  # the row's own digest
 
     async def fetch(deployment_hash: str | None) -> Any:
         return await _fetch_bundle(
@@ -929,7 +1006,7 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
             None,  # type: ignore[arg-type]
             slot,
             database=None,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=workspace,
             ref=ref,
             deployment_hash=deployment_hash,
         )
@@ -939,5 +1016,16 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     session.get.assert_not_called()  # no blob read on a hit
 
     row.bundle["content_hash"] = "sha256:" + "c" * 64  # the row now records a hash it does not hold
-    with pytest.raises(_BlobReadReachedError):
+    with pytest.raises(PlatformError) as refused:
         await fetch(None)
+    assert reached == [True]  # the blob read was reached
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
+
+    row.bundle["content_hash"] = held  # the hash is held again, under the digest it was held with
+    assert await fetch(None) is compiled
+    row.bundle["blob_sha256"] = "e" * 64  # a payload digest the slot does not hold it under
+    reached.clear()
+    with pytest.raises(PlatformError) as refused:
+        await fetch(None)
+    assert reached == [True]
+    assert (refused.value.code, refused.value.status_code) == ("BLOB_NOT_FOUND", 404)
