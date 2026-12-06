@@ -313,6 +313,15 @@ def _capture(data: bytes, name: str = "book.xlsx") -> PlatformError | pl.DataFra
         return error
 
 
+def _capture_anything(data: bytes, name: str) -> object:
+    """Whatever the read raised, as a value: an exception that is not a coded refusal is then
+    what `_refused` reports, at its own assertion."""
+    try:
+        return formats.read_tabular(data, name)
+    except Exception as error:
+        return error
+
+
 def _refused(outcome: object, status: int, code: str) -> None:
     assert isinstance(outcome, PlatformError), f"read instead of refused: {outcome!r}"
     assert (outcome.status_code, outcome.code) == (status, code)
@@ -438,6 +447,20 @@ def test_a_compressed_size_the_central_directory_gets_wrong_is_refused(
     else:  # the reader never uses the local header's size: the file is read from the central one
         assert spy.calls == 1
         assert outcome is _SENTINEL
+
+
+@pytest.mark.req("FR-2188")
+def test_a_central_uncompressed_size_larger_than_the_entry_is_refused_though_the_checksum_matches(
+    spy: _Spy,
+) -> None:
+    records = _central_records(_WORKBOOK)
+    infos = zipfile.ZipFile(io.BytesIO(_WORKBOOK)).infolist()
+    for index in (0, len(records) - 1):  # a middle entry, and the last one
+        data = bytearray(_WORKBOOK)
+        struct.pack_into("<I", data, records[index][0] + 24, infos[index].file_size + 1000)
+        outcome = _capture(bytes(data))
+        assert spy.calls == 0
+        _refused(outcome, *_BAD_STRUCTURE)
 
 
 @pytest.mark.req("FR-2188")
@@ -834,6 +857,32 @@ def test_a_compressed_workbook_is_held_to_the_workbook_limit_at_its_outer_layer(
     outcome = _capture(packed, f"book.xlsx.{outer}")
     assert spy.calls == 0
     _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
+
+
+@pytest.mark.req("FR-2188")
+def test_a_zstd_frame_without_a_content_size_is_held_to_the_limit_and_a_damaged_one_is_refused(
+    monkeypatch: pytest.MonkeyPatch, spy: _Spy
+) -> None:
+    import zstandard
+
+    _limit(monkeypatch, 1 * MIB)
+    sizeless = zstandard.ZstdCompressor(write_content_size=False)
+    outcome = _capture_anything(sizeless.compress(b"\0" * (4 * MIB)), "book.xlsx.zst")
+    assert spy.calls == 0
+    _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
+    damaged = sizeless.compress(_WORKBOOK)[:-8]
+    outcome = _capture_anything(damaged, "book.xlsx.zst")
+    assert spy.calls == 0
+    _refused(outcome, *_BAD_STRUCTURE)
+
+
+@pytest.mark.req("FR-2188")
+def test_a_zstd_workbook_without_a_content_size_under_the_limit_is_read(spy: _Spy) -> None:
+    import zstandard
+
+    packed = zstandard.ZstdCompressor(write_content_size=False).compress(_WORKBOOK)
+    assert _capture(packed, "book.xlsx.zst") is _SENTINEL
+    assert spy.calls == 1
 
 
 @pytest.mark.req("FR-2188")
