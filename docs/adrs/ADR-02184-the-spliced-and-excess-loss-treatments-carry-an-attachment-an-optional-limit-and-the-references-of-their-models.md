@@ -16,7 +16,7 @@ relates: [FR-127, FR-128, FR-189, FR-190, FR-206, FR-207]   # ids only — the F
 
 - **Status:** Accepted (front matter `active`).
 - **Deciders:** on the maintainer's behalf, by delegation, on 2026-11-22 (issue #1507, comment 7077806390), after the options were set out in #1525 and in the plan on #1507. The three actuarial points inside it (the combined mean of a splice, the population of an `excess` fit, how a structure's base and excess combine) stay open to the maintainer's own reading.
-- **Number:** named in that decision.
+- **Number:** ADR-2184; the decision first named it 02176.
 - **Related:** `02` FR-127, FR-128, FR-189, FR-190, FR-206, FR-207, OQ-1911; ADR-2185, which records the answers that complete this decision.
 - **Enacted by:** the pull requests of Work #1507: the specification in slice 1, the contract and `spec_hash` in slice 2, the fit path in slices 3 and 4, the structure in slices 5 and 6.
 

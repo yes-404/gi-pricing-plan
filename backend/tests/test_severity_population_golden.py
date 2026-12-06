@@ -52,7 +52,10 @@ SPEC = GlmSpec(
     link="log",
 )
 
-#: Main 055b5e6b's values as `repr(float)` strings; compared within 4 ulp (see the docstring).
+#: The estimates are main 055b5e6b's values as `repr(float)` strings, compared within 4 ulp (see the
+#: docstring). `MAIN_SPEC_HASH` is the `v12:` digest of `SPEC`, read DB-free from this tree with the
+#: locked environment: `from backend.tests.test_severity_population_golden import SPEC`, then
+#: `from app.platform.modelling import spec_hash`, then `print(spec_hash(SPEC))`.
 MAIN_SPEC_HASH = "v12:sha256:44c7cc1bca6882563a324a3078223d9143a1b2099e91f667296e1d32cdd6ed17"
 MAIN_ESTIMATES = ["7.276352218695058", "-0.37636314579832136"]
 

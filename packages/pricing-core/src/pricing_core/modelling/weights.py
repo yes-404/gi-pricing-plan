@@ -170,7 +170,8 @@ def _multi_claim_rows(
     """FR-127 item 4's count: kept rows with a claim count above 1, under `excess` or `spliced`.
 
     A severity row's claim count is its declared weight; a burning-cost row's is the
-    `claim_count_column`. `None` where the treatment is not `excess` or the column is absent.
+    `claim_count_column`. `None` where the treatment is neither `excess` nor `spliced`, or where a
+    burning-cost row's `claim_count_column` is absent from the frame.
     """
     treatment = spec.loss_treatment
     if treatment.kind not in {"excess", "spliced"}:
@@ -230,6 +231,9 @@ def require_usable_weights(
         )
 
     kept = _exclude(data, weights != 0.0, spec)
+    # Known limit: when every row is above a `spliced` fit's splice point (or at or below an
+    # `excess` attachment) nothing is left, and the refusal below is this code, whose text names
+    # the three exclusions together rather than the one that emptied the frame.
     if kept.data.height == 0:
         raise error(
             WEIGHT_INVALID_CODE,

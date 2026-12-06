@@ -16,7 +16,7 @@ relates: [FR-110, FR-111, FR-116, FR-127, FR-128, FR-189, FR-190, FR-206, FR-207
 
 - **Status:** Accepted (front matter `active`).
 - **Deciders:** on the maintainer's behalf, by delegation, on 2026-11-22 and 2026-11-24 (issue #1507, the comments listed below); and the maintainer, on 2026-12-04, for who builds the Work and for the points left open.
-- **Number:** named in that decision.
+- **Number:** ADR-2185; the decision first named it 02177.
 - **Related:** ADR-2184, which records the parameters; `02` FR-127 and FR-189 as amended on 2026-12-04, which carry each rule in full.
 - **Enacted by:** the pull requests of Work #1507.
 
@@ -38,7 +38,7 @@ The answers, each with where it is written:
 - **D8, reconciliation.** The per-peril breakdown states the base and the excess parts separately with the attachment and the limit beside them; the observed figures below and above the attachment are computed at reconcile time (FR-128, FR-189 item 5).
 - **D9, FR-110's `power(k)`.** It stays struck, reinstated only by a decision; there is no slice for it.
 - **D10, a structure's base and excess.** The base model is fitted on a response stopped at the attachment, checked at create, reconcile and compile; `separate_model` carries a limit equal to the excess model's own, applied on `Decimal`; the peril's cost is frequency times the base severity plus the excess model's burning cost per unit of exposure; no probability is fitted or declared for a structure (FR-189 items 1 to 4).
-- **P1 to P5.** Reconciliation is inside this Work; no builder input is added; no new requirement id (D2 and D5 are dated amendments of FR-127 and FR-189); the two decision records are ADR-2184 and this one; the extra model per quote is measured with `scripts/bench-rating.py` against the scoring budget.
+- **P1 to P5.** Reconciliation is inside this Work; no builder input is added; no new requirement id (D2 and D5 are dated amendments of FR-127 and FR-189); the two decision records are ADR-2184 and this one (first named 02176 and 02177 in the decision); the extra model per quote is measured with `scripts/bench-rating.py` against the scoring budget.
 - **The money bound, zero and the claim-count column (24 November).** One constant, `2**53 - 1`, beside the money types, inclusive, for `attachment_minor` and `limit_minor` on `LossTreatment` and on `separate_model`, and for their sum; both fields greater than 0; `claim_count_column` on `LossTreatment`, required on a burning-cost `excess` and refused elsewhere.
 - **Built on a recommendation, for confirmation (24 November).** Where a further point follows from the answers already given and the slice states its recommendation with the reason, the slice is built on it and lists the point under that heading; it is confirmed or changed at the review.
 - **Who builds it, and the refusal names (4 December).** The core team completes the Work from the record, under the stricter review tier of the period. The new refusal codes are `LOSS_TREATMENT_RESPONSE_UNSUPPORTED`, `LOSS_TREATMENT_CLAIM_COUNT_MISSING` and `SPLICE_EXCESS_MODEL_INVALID`; `PERIL_STRUCTURE_LAYER_MISMATCH` and `MODEL_CALL_TREATMENT_UNSUPPORTED` are not added. Two pull requests: slices 1 to 4, then slices 5 and 6; neither merges before the guard for a declared loss treatment is on `main`.
