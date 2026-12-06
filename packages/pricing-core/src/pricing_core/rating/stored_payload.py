@@ -11,20 +11,27 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from pricing_core.safe_error import CodedError, safe_error_detail
 
 STORED_PAYLOAD_INVALID = "STORED_ARTIFACT_PAYLOAD_INVALID"
 
-def validated[M: BaseModel](model: type[M], payload: object, *, artifact: object) -> M:
-    """`model.model_validate(payload)`, or the owned refusal naming `artifact`."""
+def validated[M](
+    model: type[M] | TypeAdapter[M], payload: object, *, artifact: object, name: str | None = None
+) -> M:
+    """`model.model_validate(payload)` (or the adapter's `validate_python`), or the owned refusal
+    naming `artifact`. `name` is the shape's name for an adapter, whose union has none."""
     try:
+        if isinstance(model, TypeAdapter):
+            return model.validate_python(payload)
+        assert issubclass(model, BaseModel)
         return model.model_validate(payload)
     except ValidationError as exc:
+        shape = name or getattr(model, "__name__", "its shape")
         raise CodedError(
             f"{STORED_PAYLOAD_INVALID}: the stored payload of {artifact} does not validate as "
-            f"{model.__name__}: {safe_error_detail(exc)} (FR-240)"
+            f"{shape}: {safe_error_detail(exc)} (FR-240)"
         ) from None
 
 

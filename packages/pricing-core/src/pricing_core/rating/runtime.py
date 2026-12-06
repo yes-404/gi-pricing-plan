@@ -730,7 +730,7 @@ def _predict_model(
     model_type = fit_result.get("model_type")
     if model_type in ("xgboost", "lightgbm"):
         fit_result.pop("booster_content", None)
-        gbm_result = GbmFitResult.model_validate(fit_result)
+        gbm_result = validated(GbmFitResult, fit_result, artifact=ref_str)
         booster = boosters[ref_str]
         frame = pl.DataFrame([dict(feature_row)]) if feature_row else pl.DataFrame(
             {slug: [context.get(slug)] for slug in gbm_result.feature_order}
@@ -1005,7 +1005,7 @@ def _carried(payloads: Mapping[str, Any], kind: str, model: type[Any]) -> dict[A
         item.id: item
         for key, raw in payloads.items()
         if key.startswith(prefix)
-        for item in (model.model_validate(raw),)
+        for item in (validated(model, raw, artifact=key),)
     }
 
 
@@ -1048,8 +1048,8 @@ def _glm_scorer(
     ancestry: Mapping[UUID, tuple[Grouping, ...]] | None = None,
 ) -> _GlmScorer:
     payload = payloads[ref]
-    fit = FIT_RESULT_ADAPTER.validate_python(payload["fit_result"])
-    spec = MODEL_SPEC_ADAPTER.validate_python(payload["spec"])
+    fit = validated(FIT_RESULT_ADAPTER, payload["fit_result"], artifact=ref, name="a fit result")
+    spec = validated(MODEL_SPEC_ADAPTER, payload["spec"], artifact=ref, name="a model spec")
     if not isinstance(fit, GlmFitResult) or not isinstance(spec, GlmSpec):
         raise ValueError(f"{ref} is not a GLM with a GLM spec (FR-193)")
     carried = _carried(payloads, "factor", Factor)
