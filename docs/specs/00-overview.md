@@ -421,6 +421,9 @@ the submitted artifact's own structure only when that identifier matches the sch
 pattern; a fixed-text error type; and an error type given its own fixed authored text. Any
 other message is
 `The value is not valid (<TYPE>).` `errors[].code` and `errors[].field` are unchanged.
+*(Clarified 2026-12-06, #1713.)* For a body key that no loaded model declares, `errors[].field` is the fixed
+marker `<key>` and the key is not echoed anywhere in the response. A key that some model declares is named as
+before. `errors[].code` is unchanged. A list index or an integer dictionary key is shown as that number.
 
 **`INTERNAL_ERROR`.** *(Added 2026-10-22, WK-674 Slice 6, the maintainer's ruling in `to-lead.md`
 entry "2026-10-22 19:52:20 BST" item 3, which amends the "owning platform spec" reading of its entry
