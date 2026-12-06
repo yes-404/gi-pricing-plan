@@ -27,6 +27,8 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+from pricing_core.safe_error import safe_error_text
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT / "backend" / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "backend" / "src"))
@@ -37,8 +39,13 @@ DEFAULT_DSN = "postgresql+asyncpg://gipricing:gipricing@localhost:5432/gipricing
 
 
 def _excerpt(exc: Exception) -> str:
-    """First 300 chars of the validation error, on one line."""
-    return str(exc).replace("\n", " ")[:300]
+    """First 300 chars of the validation error, on one line, with no stored value in it.
+
+    A pydantic error's own text repeats the value that failed, and this sweep reads stored
+    artifacts, so the platform's helper gives the exception type, the field names, the error
+    types and the declared bounds instead (NFR-499).
+    """
+    return safe_error_text(exc).replace("\n", " ")[:300]
 
 
 def _guard(parse: Callable[[Any], None]) -> Callable[[Any], str | None]:
