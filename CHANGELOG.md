@@ -7,6 +7,7 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
 
 ### Changed
 
+- **The generated cases of a regression run now draw a `string` input that declares a `domain` from that domain, as they do for an `enum`; they drew arbitrary text before.** The cases regenerated from a stored seed differ for such an input, and a recorded run keeps the cases it stored. A property run on a Rating Version whose contract declares such an input can therefore pass or fail differently from before. Where a `pattern` is declared as well, the domain is used. (#1715)
 - **`POST /api/v1/custom-objectives` and `POST /api/v1/custom-metrics` now refuse a JSON boolean or a numeric string as a template parameter in `params` with `422`; they coerced `true` to `1` and `"5"` to `5` before.** Send a JSON number: an integer for a money-kind parameter (integer minor units, so `{"cap": 1000}` stays an integer), a number for any other (#1904).
 - **`POST /api/v1/models`, `POST /api/v1/model-specs/validate` and `POST /api/v1/peril-structures` now refuse an `evidence_blob` that is absent or that the workspace cannot read, with `422 EVIDENCE_BLOB_UNREADABLE`;** they accepted any digest before. Upload the evidence first. Stored models and structures are not re-checked (FR-127, FR-189).
 - **A Grouping with a parent now refuses a value that is a source level of one of its
