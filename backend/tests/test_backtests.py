@@ -807,6 +807,44 @@ async def test_a_second_backtest_of_the_same_pair_is_refused_by_the_database(
             )
 
 
+@pytest.mark.req("FR-127")
+async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """The request itself refuses a `spliced` model by name (FR-127 item 2, follow-up (d)): a model
+    fitted through the real Job, its stored spec read back as a spliced one, is refused `409
+    LOSS_TREATMENT_UNIMPLEMENTED` at `request_backtest`, the service the route calls, so no Job is
+    queued for a figure that would price every row at the lower part's mean."""
+    from model_schema import BlobRef, LossTreatment
+
+    actor, model_id, dataset_id, _version_id, _split = await _fitted_model(
+        database, blob_store, workspace_id
+    )
+    later = await _later_period(database, blob_store, workspace_id, actor, dataset_id)
+    real = service.MODEL_SPEC_ADAPTER
+
+    class _SplicedOnRead:
+        @staticmethod
+        def validate_python(value):
+            spec = real.validate_python(value)
+            treatment = LossTreatment.model_construct(
+                kind="spliced", attachment_minor=500, excess_model="model:u@1",
+                exceed_model="model:e@1",
+                evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+            )
+            return spec.model_copy(update={"loss_treatment": treatment})
+
+    monkeypatch.setattr(service, "MODEL_SPEC_ADAPTER", _SplicedOnRead)
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_backtest(
+                session, workspace_id=workspace_id, actor=actor, model_id=model_id,
+                dataset_version_id=later,
+            )
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    assert refused.value.status_code == 409
+
+
 # -- The published contract ----------------------------------------------------------------
 
 
