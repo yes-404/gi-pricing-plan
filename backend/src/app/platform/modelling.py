@@ -1192,8 +1192,10 @@ def splice_refusals(
     Pure, so that validation (which has the stored spec and no job) and the fit read one rule.
     The text names the field and the cause and never a value. `excess_model` is the upper model:
     an `excess` model on a severity response, the splice's own attachment, no limit, no model
-    offset. `exceed_model` is the probability of exceeding: any fitted model that is not itself
-    a splice. Either reference being a splice is a second level, which version 1 does not build.
+    offset. `exceed_model` is the probability of exceeding: a fitted binomial GLM with a logit
+    link (FR-111) that is not itself a splice; the event it was fitted on is the caller's column,
+    which the stored spec does not declare, so only the family and the link are checked. Either
+    reference being a splice is a second level, which version 1 does not build.
     """
     treatment = spec.loss_treatment
     if own_ref is not None and ref == own_ref:
@@ -1206,6 +1208,16 @@ def splice_refusals(
             "is not built."
         )
     if field == "exceed_model":
+        is_binomial_logit = (
+            isinstance(ref_spec, GlmSpec)
+            and ref_spec.family == "binomial"
+            and ref_spec.link == "logit"
+        )
+        if not is_binomial_logit:
+            return (
+                "`exceed_model` names a model that is not a binomial GLM with a logit link: the "
+                "probability of exceeding is read as a probability."
+            )
         return None
     upper = ref_spec.loss_treatment
     if upper.kind != "excess":

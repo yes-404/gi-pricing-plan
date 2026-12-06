@@ -528,7 +528,8 @@ def _splice_spec(point: int = 500, response="claim_severity"):
 
 
 def _upper_spec(
-    *, response="claim_severity", limit=None, attachment=500, offset=None, kind="excess"
+    *, response="claim_severity", limit=None, attachment=500, offset=None, kind="excess",
+    family="gamma", link="log",
 ):
     from uuid import uuid4
 
@@ -549,8 +550,8 @@ def _upper_spec(
         response_column="amount",
         response=ResponseKind(response),
         offset=offset or OffsetSpec(kind="none"),
-        family="gamma",
-        link="log",
+        family=family,
+        link=link,
         loss_treatment=treatment,
     )
 
@@ -595,16 +596,38 @@ def test_an_upper_model_with_a_model_offset_is_refused() -> None:
 
 
 @pytest.mark.req("FR-127")
-def test_a_sound_upper_model_and_any_fitted_exceed_model_are_accepted() -> None:
+def test_a_sound_upper_model_and_a_binomial_logit_exceed_model_are_accepted() -> None:
     spec = _splice_spec()
     assert model_service.splice_refusals(
         spec, field="excess_model", ref_spec=_upper_spec(), fitted=True, own_ref=None,
         ref="model:upper@1",
     ) is None
     assert model_service.splice_refusals(
-        spec, field="exceed_model", ref_spec=_upper_spec(kind="none"), fitted=True, own_ref=None,
-        ref="model:exceed@1",
+        spec, field="exceed_model",
+        ref_spec=_upper_spec(kind="none", family="binomial", link="logit"), fitted=True,
+        own_ref=None, ref="model:exceed@1",
     ) is None
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("family", "link"), [("gamma", "log"), ("binomial", "log"), ("binomial", "identity")]
+)
+def test_an_exceed_model_that_is_not_a_binomial_with_a_logit_link_is_refused(
+    family, link
+) -> None:
+    """Item 2: the probability of exceeding is binomial with FR-111's logit link. Any other fitted
+    model would be read as a probability by the combination and would not be one."""
+    why = model_service.splice_refusals(
+        _splice_spec(), field="exceed_model",
+        ref_spec=_upper_spec(kind="none", family=family, link=link), fitted=True, own_ref=None,
+        ref="model:exceed@1",
+    )
+    assert why is not None
+    assert "`exceed_model`" in why
+    assert "binomial" in why
+    assert "logit" in why
+    assert "500" not in why
 
 
 @pytest.mark.req("FR-127")
