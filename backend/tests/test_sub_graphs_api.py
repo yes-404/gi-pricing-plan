@@ -161,6 +161,20 @@ def test_a_non_object_body_is_validation_failed(api_client: TestClient, headers)
 # --- acceptance 5: the two create routes and immutability -------------------------------------
 
 
+def test_a_nested_mount_submitted_to_the_versions_route_is_validation_failed(
+    api_client: TestClient, headers
+) -> None:
+    """The depth rule answers on the request path of both write routes: 422, never the owned
+    stored-payload code."""
+    assert api_client.post("/api/v1/sub-graphs", json=create(), headers=headers).status_code == 201
+    response = api_client.post(
+        "/api/v1/sub-graphs/ncd-ladder/versions",
+        json={**body(), "change_note": "two", "sub_graphs": [{"ref": "sub_graph:x@1"}]},
+        headers=headers,
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "VALIDATION_FAILED")
+
+
 def test_create_then_revise_then_read_and_list(api_client: TestClient, headers) -> None:
     first = api_client.post("/api/v1/sub-graphs", json=create(), headers=headers)
     assert first.status_code == 201, first.text

@@ -715,7 +715,11 @@ async def _cells_key_for(
 
 
 async def _refuse_dangling_refs(
-    session: Any, workspace_id: UUID, version_row: RateTableVersionRow, portfolio: UUID | None
+    session: Any,
+    workspace_id: UUID,
+    version_row: RateTableVersionRow,
+    portfolio: UUID | None,
+    slug: str,
 ) -> None:
     """A `factor_ref` or `banding_ref` that resolves to nothing is a `404` naming the key and the
     ref, synchronously and before any Job, on both routes and both storages (the maintainer's
@@ -723,7 +727,7 @@ async def _refuse_dangling_refs(
     portfolio-weighted query reads the refs; a query that finds its artifact never reaches this."""
     if portfolio is None:
         return
-    table = _definition_of(version_row)
+    table = _definition_of(version_row, slug)
     await _key_artifacts(session, workspace_id, table.keys)
 
 
@@ -758,7 +762,7 @@ async def diff_cells_page(
         if manifest is None:
             if in_flight is None:
                 await _refuse_dangling_refs(
-                    session, workspace_id, version_row, portfolio_dataset_version_id
+                    session, workspace_id, version_row, portfolio_dataset_version_id, slug
                 )
             return DiffCellsJobNeeded(key=key, in_flight=in_flight)
         total: int = manifest["total"]
@@ -800,7 +804,7 @@ async def diff_from_artifact(
         if manifest is None:
             if in_flight is None:
                 await _refuse_dangling_refs(
-                    session, workspace_id, version_row, portfolio_dataset_version_id
+                    session, workspace_id, version_row, portfolio_dataset_version_id, slug
                 )
             return DiffCellsJobNeeded(key=key, in_flight=in_flight)
         return RateTableDiff.model_validate(manifest["summary"])

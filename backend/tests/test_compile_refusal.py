@@ -8,7 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.errors import _KNOWN_CODES, install_error_handlers
+from app.errors import _KNOWN_CODES, RATING_ERROR_CODES, install_error_handlers
 from app.observability.middleware import TraceMiddleware
 from app.platform.rating_versions import compile_refusal
 from pricing_core.safe_error import CodedError
@@ -126,3 +126,10 @@ def test_the_problem_of_a_corrupt_stored_row_names_the_artifact_and_no_stored_va
     assert response.json()["code"] == OWNED
     assert "factor:driver-age@2" in response.text
     assert "SENTINEL-3f9a" not in response.text
+
+
+@pytest.mark.req("FR-240")
+def test_the_registry_the_other_code_cases_run_over_covers_every_rating_code() -> None:
+    """The cases above read `_KNOWN_CODES`: a rating code missing from it would escape them."""
+    assert RATING_ERROR_CODES <= _KNOWN_CODES
+    assert "VALIDATION_FAILED" in _KNOWN_CODES

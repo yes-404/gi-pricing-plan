@@ -897,3 +897,41 @@ async def test_two_versions_with_no_recorded_hash_each_write_their_own_refusal_e
     assert [e["entity_ref"] for e in events] == [
         str(REF.model_copy(update={"version": v})) for v in (1, 2)
     ]
+
+
+@pytest.mark.req("FR-217", "FR-240", "FR-243", "NFR-499")
+@pytest.mark.asyncio
+async def test_a_stored_nested_sub_graph_payload_at_load_is_a_409_with_one_event_and_no_value(
+    events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`load_bundle` inlines the pinned sub-graph payloads: one that mounts another is a corrupt
+    stored payload, refused with the owned code and one `rating_version.load_refused` event."""
+    from types import SimpleNamespace
+
+    from pricing_core.rating.inline import mounted_fragments
+
+    ref = "sub_graph:cancel@1"
+    sub_ref = ArtifactRef(type="sub_graph", slug="cancel", version=1)
+    mount = SimpleNamespace(ref=sub_ref, mount_point="m")
+
+    def load(_bundle: object) -> None:
+        algorithm = SimpleNamespace(sub_graphs=[mount])
+        pins = SimpleNamespace(sub_graphs=[mount.ref])
+        mounted_fragments(algorithm, pins, {ref: {"sub_graphs": [{"ref": "SENTINEL-3f9a"}]}})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(bundle_hydration, "load_bundle", load)
+    with pytest.raises(PlatformError) as refused:
+        await hydrate(
+            _bundle("clean.bundle.json"),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
+    assert "SENTINEL-3f9a" not in str(refused.value)
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    assert "SENTINEL-3f9a" not in str(events[0])

@@ -164,3 +164,18 @@ def test_a_stored_sub_graph_row_that_mounts_another_or_is_not_an_object_is_refus
     assert text.startswith(f"{CODE}: ")
     assert "sub_graph:cancel@2" in text
     assert SENTINEL not in text
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+async def test_a_stored_rate_table_definition_read_for_its_dangling_refs_names_the_table() -> None:
+    row = _row(version_number=3, definition={"slug": SENTINEL})
+    try:
+        await rate_tables._refuse_dangling_refs(None, uuid4(), row, uuid4(), "motor-expense")
+    except Exception as exc:
+        assert isinstance(exc, CodedError), f"{type(exc).__name__}: {str(exc)[:120]}"  # noqa: PT017
+        text = str(exc)
+    else:
+        raise AssertionError("the read raised nothing")
+    assert text.startswith(f"{CODE}: ")
+    assert "rate_table:motor-expense@3" in text
+    assert SENTINEL not in text
