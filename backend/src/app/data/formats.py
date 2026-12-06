@@ -82,10 +82,33 @@ def _decompress(data: bytes, name: str) -> tuple[bytes, str]:
         inner = name[: -len(".zst")]
         limit = _limit_for(inner)
         decompressor = zstandard.ZstdDecompressor()
-        expanded = decompressor.decompress(data, max_output_size=limit)
+        try:
+            expanded = decompressor.decompress(data, max_output_size=limit)
+        except zstandard.ZstdError as exc:
+            # A frame that states no content size fails the same way whether it expands past the
+            # limit or is damaged: read it in pieces to tell which.
+            _refuse_if_zstd_oversized(data, limit)
+            raise PlatformError(
+                "SCHEMA_INFERENCE_CONFLICT",
+                "The file could not be read",
+                422,
+                "The zstd frame is damaged or incomplete.",
+            ) from exc
         _refuse_if_oversized(len(expanded), limit)
         return expanded, inner
     return data, name
+
+
+def _refuse_if_zstd_oversized(data: bytes, limit: int) -> None:
+    """Refuse 413 if the frame expands past `limit`; return if it ends or fails first."""
+    total = 0
+    try:
+        with zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)) as reader:
+            while piece := reader.read(_GZIP_PIECE_BYTES):
+                total += len(piece)
+                _refuse_if_oversized(total, limit)
+    except zstandard.ZstdError:
+        return
 
 
 def _gunzip_bounded(data: bytes, limit: int | None = None) -> bytes:
@@ -152,8 +175,8 @@ def _read(
         if lowered.endswith((".parquet", ".pqt")):
             return pl.read_parquet(io.BytesIO(payload))
         if lowered.endswith(".xlsx"):
-            # The reader never sees the upload: it reads the archive the platform re-wrote
-            # (FR-2188). `sheet_name=None` reads the first sheet, which is FR-28's default.
+            # The reader opens the archive the platform re-wrote, not the upload (FR-2188).
+            # `sheet_name=None` reads the first sheet, which is FR-28's default.
             with xlsx_bound.rewritten_xlsx(
                 payload, limit_bytes=_xlsx_limit_bytes(), stop=stop
             ) as path:

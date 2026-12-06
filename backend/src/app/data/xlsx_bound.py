@@ -1,10 +1,10 @@
-"""A workbook upload is re-written through the standard library before any reader sees it (FR-2188).
+"""The expanded size and the entry count of a workbook upload are bounded before a reader opens it
+(FR-2188).
 
 An `.xlsx` is a zip archive, and the sizes its headers state are written by the sender. The
-reader behind polars `read_excel` inflates a stream to its end and ignores those sizes; the
-standard library trusts the central directory. Re-writing the archive entry by entry, in
-pieces, makes the standard library the only judge of the upload, counts what the entries
-really expand to, and hands the readers a file the platform wrote itself.
+archive is re-written through the standard library entry by entry, in pieces: the structure is
+checked, the bytes the entries really expand to are counted against a limit, and the readers are
+handed the file the platform wrote.
 
 **The temporary file.** `rewrite_xlsx` creates it with the standard library's secure
 temporary-file call in the default temporary directory, so its name is never built from request
@@ -171,6 +171,7 @@ def _copy(
                 source = archive.open(info)
             except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ValueError) as exc:
                 raise _malformed("an entry that cannot be opened") from exc
+            entry_total = 0
             with source, writer.open(info.filename, "w", force_zip64=True) as target:
                 while True:
                     if stop is not None and stop.is_set():
@@ -188,10 +189,14 @@ def _copy(
                         raise _malformed("an entry whose data does not match its header") from exc
                     if not piece:
                         break
+                    entry_total += len(piece)
                     total += len(piece)
                     if total > limit_bytes:
                         raise _too_large(limit_bytes)
                     target.write(piece)
+            # the library checks a stated size that is too small, not one that is too large
+            if entry_total != info.file_size:
+                raise _malformed("an entry whose data does not match its header")
 
 
 @contextlib.contextmanager

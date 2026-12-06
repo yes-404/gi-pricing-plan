@@ -1,8 +1,8 @@
-"""A workbook upload is re-written through the standard library before any reader sees it (FR-2188).
+"""A workbook upload is bounded in expanded size and entry count before a reader opens it (FR-2188).
 
-An `.xlsx` is a zip archive whose stated sizes the sender writes. The reader of a workbook
-(the Rust reader behind polars `read_excel`) must therefore only ever be handed a file the
-platform wrote itself, after the archive was checked and counted in pieces.
+An `.xlsx` is a zip archive whose stated sizes the sender writes. The expanded size and the entry
+count of the archive are bounded before a reader opens it: the archive is checked and re-written
+in pieces, and the reader is handed the file the platform wrote.
 
 Every refusal test replaces the reader with a COUNTING spy that returns a sentinel frame and
 never raises. The call count is asserted first and on its own line: a refusal that still reaches
