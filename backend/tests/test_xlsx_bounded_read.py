@@ -1493,3 +1493,55 @@ def test_without_a_given_limit_the_environments_setting_still_applies(
     monkeypatch.setenv("GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB", "1")
     outcome = _outcome_of(lambda: formats.read_tabular(_bomb(2 * MIB), "book.xlsx"))
     _refused(outcome, 413, "REJECT_RATE_EXCEEDED")
+
+
+@pytest.mark.req("FR-2188")
+def test_a_request_that_goes_away_stops_a_running_rewrite_before_the_end_of_the_entry(
+    tmp_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelling the awaiting request sets the stop flag, and the running re-write ends at its
+    next piece instead of expanding the whole entry for nobody."""
+    import functools
+
+    from app.data import xlsx_bound
+
+    monkeypatch.setattr(xlsx_bound, "PIECE_BYTES", 4096)
+    pieces = 0
+    started, release = threading.Event(), threading.Event()
+    original_read = zipfile.ZipExtFile.read
+
+    def counting_read(self: zipfile.ZipExtFile, n: int | None = -1) -> bytes:
+        nonlocal pieces
+        pieces += 1
+        if pieces == 1:
+            started.set()
+            release.wait(10)
+        return original_read(self, n)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", counting_read)
+    payload = _bomb(4 * MIB)  # 1,024 pieces of 4 KiB
+
+    async def scenario() -> None:
+        task = asyncio.ensure_future(
+            xlsx_bound.run_bounded(
+                functools.partial(xlsx_bound.rewrite_to_bytes, limit_bytes=64 * MIB), payload
+            )
+        )
+        for _ in range(500):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert started.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        for _ in range(500):  # the slot is freed when the thread's work ends
+            if xlsx_bound._in_flight == 0:
+                break
+            await asyncio.sleep(0.01)
+
+    asyncio.run(scenario())
+    assert xlsx_bound._in_flight == 0
+    assert pieces < 10, f"the re-write read {pieces} pieces after the request went away"
+    assert _leftovers(tmp_root) == []
