@@ -39,7 +39,7 @@ from app.errors import PlatformError
 from app.platform import audit, datasets, transformations
 from app.platform import jobs as job_service
 from app.platform import settings as settings_svc
-from app.platform.blobs import BlobStore, to_ref
+from app.platform.blobs import BlobStore, record_edges, to_ref
 from app.platform.diff_cache import DiffCache, cells_key, definition_hash, version_content_hash
 from app.platform.modelling import (
     load_factor_by_ref,
@@ -858,6 +858,9 @@ async def build_cells_artifact(
             "summary": json.loads(summary.model_dump_json()),
         }
         ref = await blob_store.put(session, json.dumps(manifest).encode(), "application/json")
+        # The manifest names each chunk from inside its body, which no query can read: one edge
+        # per chunk, in this transaction, so the collector's function sees them (FR-420).
+        await record_edges(session, ref.sha256, chunks)
         return ref.sha256
 
 

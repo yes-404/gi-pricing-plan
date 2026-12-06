@@ -451,6 +451,43 @@ async def test_chunk_parts_are_scratch_and_the_blob_store_holds_exactly_one_new_
     )
 
 
+@pytest.mark.req("FR-420")
+async def test_a_batch_summary_records_one_edge_to_each_output_blob_it_names(
+    api_client: TestClient, headers: dict[str, str], database: Database, blob_store: BlobStore,
+    workspace_id: UUID, principal: Principal, grant: Any,
+) -> None:
+    """#1901: the summary blob names each output blob from inside its body, which no query can read,
+    so the handler records one `blob_edges` row per output in the transaction that puts the
+    summary. The edges the table holds for the summary are exactly (summary, output) for each
+    output the summary lists: none missing, none extra, no misspelt digest.
+
+    Breakers: record no edges; record an edge to another blob that exists (the parent itself)
+    instead of the children -> the set differs."""
+    from sqlalchemy import text
+
+    await _compiled_version(
+        api_client, headers, database, blob_store, workspace_id, principal, grant
+    )
+    dataset_version_id = await _dataset_version(
+        database, blob_store, workspace_id, principal, _scoring_frame(5)
+    )
+    result, _ = await _run_handler(
+        database, blob_store, workspace_id, principal, _parameters(dataset_version_id)
+    )
+    assert result.ref is not None
+    summary = await _summary(database, blob_store, result)
+    outputs = {r["output_blob_sha256"] for r in summary["results"] if r.get("output_blob_sha256")}
+    assert outputs, "the run produced no output blob, so there is nothing to name"
+
+    async with database.session() as session:
+        rows = await session.execute(
+            text("SELECT parent_digest, child_digest FROM blob_edges WHERE parent_digest = :p"),
+            {"p": result.ref},
+        )
+        edges = {(row[0], row[1]) for row in rows}
+    assert edges == {(result.ref, output) for output in outputs}
+
+
 @pytest.mark.req("NFR-499")
 async def test_a_row_that_fails_validation_leaves_no_input_in_the_output_or_the_error_samples(
     api_client: TestClient, headers: dict[str, str], database: Database, blob_store: BlobStore,
