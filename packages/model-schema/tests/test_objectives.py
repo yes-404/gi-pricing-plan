@@ -260,6 +260,18 @@ def test_a_money_parameter_given_as_a_float_is_refused() -> None:
     assert _objective(ObjectiveTemplate.CAPPED_GAMMA, {"cap": 2_500_000}).params["cap"] == 2_500_000
 
 
+@pytest.mark.req("FR-143")
+def test_the_money_refusal_names_the_rule_and_cites_no_section_number() -> None:
+    """Runtime text names the rule it enforces. A section number of the contributor file
+    moves without any code changing, and a message that names one is then wrong unnoticed."""
+    with pytest.raises(pydantic.ValidationError) as caught:
+        _objective(ObjectiveTemplate.CAPPED_GAMMA, {"cap": 25_000.0})
+    message = str(caught.value.errors()[0]["ctx"]["error"])
+    assert "integer minor units, never a float" in message
+    assert "§" not in message
+    assert "CLAUDE.md" not in message
+
+
 @pytest.mark.req("FR-153")
 def test_an_author_may_narrow_applicability() -> None:
     template = TEMPLATE_APPLICABILITY[ObjectiveTemplate.HUBER]
