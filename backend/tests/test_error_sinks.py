@@ -349,10 +349,6 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
         "`detail` of a JSON line printed on stderr. It can carry the server's message, the names "
         "of the user, host and database, and statement text. A run showed no credential, no "
         "connection string and no stored value on every path tried"),
-    ("scripts/revalidate-artifacts.py", "_excerpt", "str(exc)"): (
-        1, "OWED under #2023: the first 300 characters of a validation error over a stored "
-        "artifact, in a failure line printed on stdout; the excerpt printed per failing row "
-        "carries stored values, and its fix is that issue's, not this census's"),
     ("scripts/sweep-stored-bundles.py", "_refusal", "str(exc)"): (
         1, "splits `CODE: text` off a load-guard refusal and returns the guard's own text "
         "only for a code in `LOAD_GUARD_CODES`"),
@@ -1011,3 +1007,156 @@ def test_the_objective_preview_derive_refusal_is_the_allow_lists_text(
     assert answer.error is not None
     assert answer.error.message == "line 1, column 1: refused", "control: the author's own text"
     assert _SENTINEL not in answer.error.message
+
+
+# -- a blob digest named in a refusal's detail (#1938) -----------------------------------------
+#
+# NFR-499 keeps a submitted value out of a refusal. A blob digest is the stated exception: it is
+# a content address the caller already holds, and the refusal that carries it answers "absent"
+# and "not readable" the same way, so it confirms nothing. The exception holds only while the
+# digest can carry no free text, so each site is listed with where its digest comes from, and
+# the routes that take a digest from a caller are held to 64 lowercase hexadecimal characters.
+#: (file, function) -> where the digest in the detail comes from. A new refusal that names a
+#: digest fails until it is listed here with its source.
+_DIGEST_ECHOES: dict[tuple[str, str], str] = {
+    ("backend/src/app/platform/blobs.py", "blob_not_found"): (
+        "the one answer for an absent, quote-input or other-workspace blob; the digest is a "
+        "caller's path parameter (`GET /blobs/{sha256}`) or `VersionCreate.blob`, each held to "
+        "64 lowercase hex by `test_the_blob_inputs_admit_only_a_64_character_lowercase_hex_digest`"
+    ),
+    ("backend/src/app/platform/blobs.py", "require_evidence_readable"): (
+        "the digest is a `BlobRef.sha256` of a Model Spec or Peril Structure body, held to 64 "
+        "lowercase hex by the same test; one code answers absent and not readable"
+    ),
+    ("backend/src/app/platform/blobs.py", "_adjust_ref_count"): (
+        "`retain` and `release` are called with a digest the platform computed or read from a "
+        "stored row, never request text"
+    ),
+    ("backend/src/app/api/blobs.py", "download"): (
+        "reached only for a digest the path parameter's pattern refused after the framework's "
+        "own check: unreachable while that pattern holds (the same test, and "
+        "`test_api_blobs.py::test_a_malformed_blob_digest_is_refused_without_echoing_it`)"
+    ),
+    ("backend/src/app/platform/dislocation_runs.py", "read_stored_blob"): (
+        "the digest is read from a stored row (a run's movers blob, a dataset version's table, a "
+        "rating version's compiled bundle), never request text"
+    ),
+}
+_DIGEST_NAMES = frozenset({"sha256", "digest"})
+
+
+def _digest_echoes(source: str, name: str) -> set[tuple[str, str]]:
+    """The (file, function) of each `PlatformError(...)` whose detail (the fourth argument, or
+    `detail=`) uses a name that holds a digest."""
+    found: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "PlatformError"
+        ):
+            detail = node.args[3] if len(node.args) > 3 else None
+            for keyword in node.keywords:
+                if keyword.arg == "detail":
+                    detail = keyword.value
+            if detail is not None and any(
+                isinstance(part, ast.Name) and part.id in _DIGEST_NAMES for part in ast.walk(detail)
+            ):
+                found.add((name, function))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), "")
+    return found
+
+
+def _digest_echo_problems(
+    sites: set[tuple[str, str]], registered: dict[tuple[str, str], str]
+) -> list[str]:
+    return [
+        *(f"unregistered: {file} {function}" for file, function in sorted(sites - set(registered))),
+        *(f"stale entry: {file} {function}" for file, function in sorted(set(registered) - sites)),
+    ]
+
+
+@pytest.mark.req("NFR-499")
+def test_every_refusal_that_names_a_digest_is_accounted_for() -> None:
+    sites: set[tuple[str, str]] = set()
+    for path in _files():
+        name = path.relative_to(_ROOT).as_posix()
+        sites |= _digest_echoes(path.read_text(encoding="utf-8"), name)
+    assert _digest_echo_problems(sites, _DIGEST_ECHOES) == []
+
+
+_PLANTED_DIGEST_ECHOES = {
+    shape: f"def refuse(sha256, digest):\n    raise PlatformError('X', 't', 404, {args})\n"
+    for shape, args in {
+        "positional": "f'no {sha256}'",
+        "keyword": "detail=f'no {sha256}'",
+        "concatenated": "'no ' + digest",
+        "formatted": "'no {}'.format(sha256)",
+    }.items()
+}
+
+
+@pytest.mark.parametrize("shape", list(_PLANTED_DIGEST_ECHOES))
+def test_the_digest_census_finds_each_planted_shape(shape: str) -> None:
+    sites = _digest_echoes(_PLANTED_DIGEST_ECHOES[shape], "planted.py")
+    assert _digest_echo_problems(sites, {}) == ["unregistered: planted.py refuse"]
+
+
+def test_the_digest_census_is_quiet_on_a_refusal_without_one_and_reports_a_stale_entry() -> None:
+    quiet = "def refuse(name):\n    raise PlatformError('X', 't', 404, f'no {name}')\n"
+    assert _digest_echoes(quiet, "planted.py") == set()
+    assert _digest_echo_problems(set(), {("planted.py", "refuse"): "a copy"}) == [
+        "stale entry: planted.py refuse"
+    ]
+
+
+#: Not 64 lowercase hex characters: upper case, a short and a long one, a trailing newline, a
+#: character outside hex, free text of the right length, a non-ASCII digit.
+_NOT_A_DIGEST = (
+    "A" * 64,
+    "a" * 63,
+    "a" * 65,
+    "a" * 64 + "\n",
+    "g" * 64,
+    "No such blob; drop table!"[:64].ljust(64, "x"),
+    chr(0x660) * 64,
+)
+
+
+@pytest.mark.req("NFR-499")
+@pytest.mark.parametrize(
+    "value",
+    _NOT_A_DIGEST,
+    ids=["upper", "short", "long", "newline", "non-hex", "free-text", "non-ascii-digit"],
+)
+def test_the_blob_inputs_admit_only_a_64_character_lowercase_hex_digest(value: str) -> None:
+    """The three places a caller's digest reaches a refusal's detail take 64 lowercase hex and
+    nothing else, so the echo can carry no free text: the download route's path parameter, a
+    dataset version's `blob`, and a `BlobRef.sha256` (a Model Spec's or Peril Structure's
+    `evidence_blob`). Each takes a digest, as the control."""
+    import typing
+
+    from pydantic import TypeAdapter
+
+    from app.api.blobs import download
+    from app.api.datasets import VersionCreate
+    from model_schema import BlobRef
+
+    good = "0123456789abcdef" * 4
+    path_parameter = TypeAdapter(typing.get_type_hints(download, include_extras=True)["sha256"])
+    assert path_parameter.validate_python(good) == good, "control: a digest is admitted"
+    assert VersionCreate.model_validate({"blob": good}).blob == good, "control"
+    assert BlobRef.model_validate({"sha256": good, "bytes": 1, "media_type": "x/y"}).sha256 == good
+
+    with pytest.raises(ValidationError):
+        path_parameter.validate_python(value)
+    with pytest.raises(ValidationError):
+        VersionCreate.model_validate({"blob": value})
+    with pytest.raises(ValidationError):
+        BlobRef.model_validate({"sha256": value, "bytes": 1, "media_type": "x/y"})

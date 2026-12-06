@@ -257,12 +257,12 @@ def test_a_cache_nobody_has_read_is_absent_not_zero(clean_cache_family: None) ->
 
 @pytest.mark.req("FR-443")
 def test_a_bundle_slot_is_read_at_scrape_time(clean_cache_family: None) -> None:
-    from backend.tests.test_bundle_slot import DIGEST
+    from backend.tests.test_bundle_slot import DIGEST, WS
 
     slot = BundleSlot(capacity=1)
     track_cache("bundle_slot", lambda: (slot.hits, slot.misses))
-    assert slot.get("h", DIGEST) is None
-    assert slot.get("h", DIGEST) is None  # a score-path miss is two lookups
+    assert slot.get(WS, "h", DIGEST) is None
+    assert slot.get(WS, "h", DIGEST) is None  # a score-path miss is two lookups
 
     assert _samples("bundle_slot") == {"miss": 2.0}
 
@@ -292,13 +292,13 @@ def test_the_apps_own_bundle_slot_is_on_the_scrape(clean_cache_family: None) -> 
     """Route level: `create_app` registers its slot, so `GET /metrics` carries the counts of
     `app.state.bundle_slot` (07 §4.6, §5.1). DB-free: the app is not entered, so no lifespan
     runs and nothing connects; the settings name no test database."""
-    from backend.tests.test_bundle_slot import DIGEST, _compiled, _ref
+    from backend.tests.test_bundle_slot import DIGEST, WS, _compiled, _ref
 
     app = create_app(Settings(environment=Environment.LOCAL, version="test"))
     slot = app.state.bundle_slot
-    assert slot.get("absent", DIGEST) is None  # a miss
-    slot.put(_ref(1), _compiled("held"), DIGEST)
-    assert slot.get("held", DIGEST) is not None  # a hit
+    assert slot.get(WS, "absent", DIGEST) is None  # a miss
+    slot.put(WS, _ref(1), _compiled("held"), DIGEST)
+    assert slot.get(WS, "held", DIGEST) is not None  # a hit
 
     body = TestClient(app).get("/metrics").text
 

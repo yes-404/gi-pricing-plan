@@ -58,3 +58,4 @@ has already been made and needs recording. Otherwise use
 | [ADR-2179](ADR-02179-one-declaration-of-a-loss-treatment-prices-and-the-models-and-the-structures-must-agree.md) | One declaration of a loss treatment prices, and the model's and the structure's must agree | active |
 | [ADR-2180](ADR-02180-a-high-risk-pull-request-in-a-period-with-no-cross-review-is-audited-read-and-checked-by-three-things.md) | A high-risk pull request, in a period with no cross-review, is merged on an independent audit, the maintainer's read and the workflows green on its landing tree | active |
 | [ADR-2183](ADR-02183-a-process-holding-a-replaced-bundle-refuses-it-at-once.md) | A process holding a replaced bundle refuses it at once (supersedes decision 6 of ADR-2157 only) | active |
+| [ADR-2186](ADR-02186-a-held-bundle-is-found-by-workspace-reference-and-payload-pair.md) | A held bundle is found by workspace, reference and payload pair (extends the key of ADR-2178) | active |

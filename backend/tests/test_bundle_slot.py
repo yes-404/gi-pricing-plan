@@ -21,6 +21,7 @@ import ast
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 from pydantic import ValidationError
@@ -90,6 +91,8 @@ def _compiled(content_hash: str) -> CompiledBundle:
 
 #: The payload digest every fixture below is stored under, unless a test gives its own.
 DIGEST = "d" * 64
+#: The workspace every direct slot call in this file reads and writes for.
+WS = UUID(int=1)
 
 
 def _ref(version: int) -> ArtifactRef:
@@ -109,11 +112,11 @@ class _Hydrations:
         self.count = 0
 
     def serve(self, ref: ArtifactRef, content_hash: str) -> CompiledBundle:
-        held = self.slot.get(content_hash, DIGEST)
+        held = self.slot.get(WS, content_hash, DIGEST)
         if held is None:
             self.count += 1
             held = _compiled(content_hash)
-        self.slot.put(ref, held, DIGEST)
+        self.slot.put(WS, ref, held, DIGEST)
         return held
 
 
@@ -143,11 +146,11 @@ def test_at_capacity_one_a_second_hash_evicts_the_first() -> None:
     """Bounded by a count, and at the default capacity of 1 that bound is replacement."""
     slot = BundleSlot(capacity=1)
 
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
-    slot.put(_ref(2), _compiled("hash-b"), DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(2), _compiled("hash-b"), DIGEST)
 
-    assert slot.get("hash-b", DIGEST) is not None
-    assert slot.get("hash-a", DIGEST) is None
+    assert slot.get(WS, "hash-b", DIGEST) is not None
+    assert slot.get(WS, "hash-a", DIGEST) is None
 
 
 @pytest.mark.req("FR-243")
@@ -160,14 +163,14 @@ def test_eviction_is_least_recently_used_not_insertion_order() -> None:
     """
     slot = BundleSlot(capacity=2)
 
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
-    slot.put(_ref(2), _compiled("hash-b"), DIGEST)
-    assert slot.get("hash-a", DIGEST) is not None  # A is now the most recently used
-    slot.put(_ref(3), _compiled("hash-c"), DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(2), _compiled("hash-b"), DIGEST)
+    assert slot.get(WS, "hash-a", DIGEST) is not None  # A is now the most recently used
+    slot.put(WS, _ref(3), _compiled("hash-c"), DIGEST)
 
-    assert slot.get("hash-a", DIGEST) is not None
-    assert slot.get("hash-c", DIGEST) is not None
-    assert slot.get("hash-b", DIGEST) is None
+    assert slot.get(WS, "hash-a", DIGEST) is not None
+    assert slot.get(WS, "hash-c", DIGEST) is not None
+    assert slot.get(WS, "hash-b", DIGEST) is None
 
 
 # --------------------------------------------------------------------------------------
@@ -185,10 +188,10 @@ def test_a_served_ref_resolves_to_its_hash_without_a_metadata_read() -> None:
     degraded path needs no database at all.
     """
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
 
-    assert slot.held_for(_ref(1)) == ("hash-a", DIGEST)
-    assert slot.get("hash-a", DIGEST) is not None
+    assert slot.held_for(WS, _ref(1)) == ("hash-a", DIGEST)
+    assert slot.get(WS, "hash-a", DIGEST) is not None
 
 
 @pytest.mark.req("NFR-497")
@@ -201,9 +204,9 @@ def test_an_unserved_ref_resolves_to_nothing() -> None:
     though it holds a bundle.
     """
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
 
-    assert slot.held_for(_ref(2)) is None
+    assert slot.held_for(WS, _ref(2)) is None
 
 
 @pytest.mark.req("NFR-497")
@@ -222,11 +225,11 @@ def test_evicting_a_bundle_forgets_the_refs_that_pointed_at_it() -> None:
     hold — every entry dies with its bundle — not a symmetry that does not.
     """
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
-    slot.put(_ref(2), _compiled("hash-b"), DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(2), _compiled("hash-b"), DIGEST)
 
-    assert slot.held_for(_ref(1)) is None
-    assert slot.held_for(_ref(2)) == ("hash-b", DIGEST)
+    assert slot.held_for(WS, _ref(1)) is None
+    assert slot.held_for(WS, _ref(2)) == ("hash-b", DIGEST)
 
 
 @pytest.mark.req("NFR-497")
@@ -237,17 +240,17 @@ def test_two_refs_may_memo_the_same_bundle() -> None:
     that held only the last ref would silently drop the first caller's degraded read.
     """
     slot = BundleSlot(capacity=2)
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
-    slot.put(_ref(2), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
+    slot.put(WS, _ref(2), _compiled("hash-a"), DIGEST)
 
-    assert slot.held_for(_ref(1)) == ("hash-a", DIGEST)
-    assert slot.held_for(_ref(2)) == ("hash-a", DIGEST)
+    assert slot.held_for(WS, _ref(1)) == ("hash-a", DIGEST)
+    assert slot.held_for(WS, _ref(2)) == ("hash-a", DIGEST)
 
-    slot.put(_ref(3), _compiled("hash-b"), DIGEST)
-    slot.put(_ref(4), _compiled("hash-c"), DIGEST)
+    slot.put(WS, _ref(3), _compiled("hash-b"), DIGEST)
+    slot.put(WS, _ref(4), _compiled("hash-c"), DIGEST)
 
-    assert slot.held_for(_ref(1)) is None
-    assert slot.held_for(_ref(2)) is None
+    assert slot.held_for(WS, _ref(1)) is None
+    assert slot.held_for(WS, _ref(2)) is None
 
 
 # --------------------------------------------------------------------------------------
@@ -288,17 +291,17 @@ def test_the_slot_tallies_lookups_not_requests() -> None:
     slot = BundleSlot(capacity=1)
     assert (slot.hits, slot.misses) == (0, 0)
 
-    assert slot.get("hash-a", DIGEST) is None
-    assert slot.get("hash-a", DIGEST) is None
+    assert slot.get(WS, "hash-a", DIGEST) is None
+    assert slot.get(WS, "hash-a", DIGEST) is None
     assert (slot.hits, slot.misses) == (0, 2)
 
-    slot.put(_ref(1), _compiled("hash-a"), DIGEST)
-    assert slot.held_for(_ref(1)) == ("hash-a", DIGEST)
+    slot.put(WS, _ref(1), _compiled("hash-a"), DIGEST)
+    assert slot.held_for(WS, _ref(1)) == ("hash-a", DIGEST)
     assert (slot.hits, slot.misses) == (0, 2)
 
-    assert slot.get("hash-a", DIGEST) is not None
+    assert slot.get(WS, "hash-a", DIGEST) is not None
     assert (slot.hits, slot.misses) == (1, 2)
-    slot.discard("hash-a")
+    slot.discard(WS, "hash-a")
     assert (slot.hits, slot.misses) == (1, 2)
 
 
@@ -312,11 +315,11 @@ def test_the_tally_changes_nothing_a_lookup_returns() -> None:
 
     def step(slot: BundleSlot, seen: list[str | None], *, observe: bool) -> None:
         for number in (1, 2, 3):  # the third put evicts the least recently used
-            slot.put(_ref(number), _compiled(f"hash-{number}"), DIGEST)
+            slot.put(WS, _ref(number), _compiled(f"hash-{number}"), DIGEST)
             if number == 2:
-                slot.get("hash-1", DIGEST)  # a use: hash-2 is now the older
+                slot.get(WS, "hash-1", DIGEST)  # a use: hash-2 is now the older
         for name in ("hash-1", "hash-2", "hash-3", "hash-absent"):
-            held = slot.get(name, DIGEST)
+            held = slot.get(WS, name, DIGEST)
             seen.append(held.content_hash if held else None)
             if observe:
                 _ = (slot.hits, slot.misses)
@@ -353,9 +356,10 @@ def _imported_roots(source: str) -> set[str]:
 #: needs something outside it: a poll needs a clock and a task or thread (`asyncio`,
 #: `threading`, `time`), a pub/sub subscription needs a broker client (`redis`), an
 #: environment pointer needs the metadata store (`sqlalchemy`, `app.db`), and a refresh
-#: trigger needs at least one of those. None can be added invisibly.
+#: trigger needs at least one of those. None can be added invisibly. `uuid` is the type of
+#: the workspace in the keys (ADR-2186): a value type, with no clock, task, client or store.
 _PERMITTED_IMPORT_ROOTS = frozenset(
-    {"__future__", "collections", "typing", "model_schema", "pricing_core"}
+    {"__future__", "collections", "typing", "uuid", "model_schema", "pricing_core"}
 )
 
 
@@ -425,25 +429,25 @@ def test_two_payloads_under_one_content_hash_are_two_held_bundles_in_either_orde
     slot = BundleSlot(capacity=1)
     for index, name in enumerate(order):
         other = order[1 - index]
-        slot.put(refs[name], bundles[name], digests[name])
-        assert slot.get("hash-same", digests[other]) is None
-        assert slot.get("hash-same", digests[name]) is bundles[name]
-        assert slot.held_for(refs[name]) == ("hash-same", digests[name])
-        assert slot.held_for(refs[other]) is None  # the first one was evicted with its memo
+        slot.put(WS, refs[name], bundles[name], digests[name])
+        assert slot.get(WS, "hash-same", digests[other]) is None
+        assert slot.get(WS, "hash-same", digests[name]) is bundles[name]
+        assert slot.held_for(WS, refs[name]) == ("hash-same", digests[name])
+        assert slot.held_for(WS, refs[other]) is None  # the first one was evicted with its memo
 
 
 @pytest.mark.req("FR-243")
 def test_a_refused_content_hash_drops_every_payload_held_under_it() -> None:
     slot = BundleSlot(capacity=3)
-    slot.put(_ref(1), _compiled("hash-same"), _DIGEST_X)
-    slot.put(_ref(2), _compiled("hash-same"), _DIGEST_Y)
-    slot.put(_ref(3), _compiled("hash-other"), _DIGEST_X)
-    assert slot.get("hash-same", _DIGEST_Y) is not None
-    slot.discard("hash-same")
-    assert slot.get("hash-same", _DIGEST_X) is None
-    assert slot.get("hash-same", _DIGEST_Y) is None
-    assert slot.held_for(_ref(2)) is None
-    assert slot.get("hash-other", _DIGEST_X) is not None
+    slot.put(WS, _ref(1), _compiled("hash-same"), _DIGEST_X)
+    slot.put(WS, _ref(2), _compiled("hash-same"), _DIGEST_Y)
+    slot.put(WS, _ref(3), _compiled("hash-other"), _DIGEST_X)
+    assert slot.get(WS, "hash-same", _DIGEST_Y) is not None
+    slot.discard(WS, "hash-same")
+    assert slot.get(WS, "hash-same", _DIGEST_X) is None
+    assert slot.get(WS, "hash-same", _DIGEST_Y) is None
+    assert slot.held_for(WS, _ref(2)) is None
+    assert slot.get(WS, "hash-other", _DIGEST_X) is not None
 
 
 @pytest.mark.req("FR-443")
@@ -451,11 +455,11 @@ def test_a_lookup_of_a_held_hash_under_another_digest_is_a_miss() -> None:
     """`07` §5.1 (amended 2026-11-24, #1947): the slot is keyed by the pair, so the bundle asked
     for is not held when its hash is held under another digest. It is a miss in the tally too."""
     slot = BundleSlot(capacity=1)
-    slot.put(_ref(1), _compiled("hash-same"), _DIGEST_X)
+    slot.put(WS, _ref(1), _compiled("hash-same"), _DIGEST_X)
     assert (slot.hits, slot.misses) == (0, 0)
-    assert slot.get("hash-same", _DIGEST_Y) is None
+    assert slot.get(WS, "hash-same", _DIGEST_Y) is None
     assert (slot.hits, slot.misses) == (0, 1)
-    assert slot.get("hash-same", _DIGEST_X) is not None
+    assert slot.get(WS, "hash-same", _DIGEST_X) is not None
     assert (slot.hits, slot.misses) == (1, 1)
 
 
@@ -466,20 +470,18 @@ async def test_evicting_one_of_two_pairs_under_one_hash_keeps_the_others_memo_an
     """Two stored rows with one content hash and two payload digests are two held entries
     (ADR-2178). Evicting one forgets its memo only: the other's `held_for`, `get` and degraded
     read (the store down) are untouched."""
-    from uuid import uuid4
-
     from app.api import score
 
     slot = BundleSlot(capacity=2)
     held_x, held_y = _compiled("hash-same"), _compiled("hash-same")
-    slot.put(_ref(1), held_x, _DIGEST_X)
-    slot.put(_ref(2), held_y, _DIGEST_Y)
-    slot.put(_ref(3), _compiled("hash-other"), DIGEST)  # evicts the oldest: ("hash-same", X)
+    slot.put(WS, _ref(1), held_x, _DIGEST_X)
+    slot.put(WS, _ref(2), held_y, _DIGEST_Y)
+    slot.put(WS, _ref(3), _compiled("hash-other"), DIGEST)  # evicts the oldest: ("hash-same", X)
 
-    assert slot.held_for(_ref(1)) is None
-    assert slot.held_for(_ref(2)) == ("hash-same", _DIGEST_Y)
-    assert slot.get("hash-same", _DIGEST_X) is None
-    assert slot.get("hash-same", _DIGEST_Y) is held_y
+    assert slot.held_for(WS, _ref(1)) is None
+    assert slot.held_for(WS, _ref(2)) == ("hash-same", _DIGEST_Y)
+    assert slot.get(WS, "hash-same", _DIGEST_X) is None
+    assert slot.get(WS, "hash-same", _DIGEST_Y) is held_y
 
     async def store_down(*_a: Any, **_k: Any) -> Any:
         raise ConnectionError("metadata store down")
@@ -490,7 +492,7 @@ async def test_evicting_one_of_two_pairs_under_one_hash_keeps_the_others_memo_an
         None,  # type: ignore[arg-type]
         slot,
         database=None,  # type: ignore[arg-type]
-        workspace_id=uuid4(),
+        workspace_id=WS,
         ref=_ref(2),
     )
     assert served == (held_y, _DIGEST_Y)

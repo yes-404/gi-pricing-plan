@@ -997,7 +997,8 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
     compiled = SimpleNamespace(content_hash=held)
     slot = BundleSlot()
     ref = ArtifactRef(type="rating_version", slug="slot-hit", version=1)
-    slot.put(ref, compiled, "b" * 64)  # type: ignore[arg-type]  # the row's own digest
+    workspace = uuid4()
+    slot.put(workspace, ref, compiled, "b" * 64)  # type: ignore[arg-type]  # the row's own digest
 
     async def fetch(deployment_hash: str | None) -> Any:
         return await _fetch_bundle(
@@ -1005,7 +1006,7 @@ async def test_a_slot_hit_is_compared_with_the_row_and_not_with_the_deployment(
             None,  # type: ignore[arg-type]
             slot,
             database=None,  # type: ignore[arg-type]
-            workspace_id=uuid4(),
+            workspace_id=workspace,
             ref=ref,
             deployment_hash=deployment_hash,
         )

@@ -13,11 +13,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
 
 import asyncpg
 import pytest
-from backend.tests.test_bundle_slot import _compiled
+from backend.tests.test_bundle_slot import WS, _compiled
 from backend.tests.test_bundle_slot import _ref as _slot_ref
 from sqlalchemy.exc import OperationalError
 
@@ -48,7 +47,7 @@ class _Database:
 def _held_slot() -> tuple[BundleSlot, Any]:
     ref, slot = _slot_ref(1), BundleSlot()
     held = _compiled(HELD_HASH)
-    slot.put(ref, held, HELD_DIGEST)
+    slot.put(WS, ref, held, HELD_DIGEST)
     return slot, held
 
 
@@ -76,7 +75,7 @@ async def _held_for(slot: BundleSlot, blobs: _Blobs) -> tuple[Any, str]:
         blobs,  # type: ignore[arg-type]
         slot,
         database=_Database(),  # type: ignore[arg-type]
-        workspace_id=uuid4(),
+        workspace_id=WS,
         ref=_slot_ref(1),
     )
 
@@ -129,7 +128,7 @@ async def test_a_decided_answer_at_the_row_read_is_refused_not_answered_by_the_h
 
     monkeypatch.setattr(score.rating_versions_service, "resolve_rating_version_ref", missing)
     slot, _ = _held_slot()
-    assert slot.held_for(_slot_ref(1)) is not None
+    assert slot.held_for(WS, _slot_ref(1)) is not None
     with pytest.raises(PlatformError) as refused:
         await _held_for(slot, _Blobs(b""))
     assert (refused.value.code, refused.value.status_code) == ("NOT_FOUND", 404)
