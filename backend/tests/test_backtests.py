@@ -815,6 +815,9 @@ async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
     fitted through the real Job, its stored spec read back as a spliced one, is refused `409
     LOSS_TREATMENT_UNIMPLEMENTED` at `request_backtest`, the service the route calls, so no Job is
     queued for a figure that would price every row at the lower part's mean."""
+    from sqlalchemy import func
+
+    from app.db.models import JobRow
     from model_schema import BlobRef, LossTreatment
 
     actor, model_id, dataset_id, _version_id, _split = await _fitted_model(
@@ -834,6 +837,11 @@ async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
             )
             return spec.model_copy(update={"loss_treatment": treatment})
 
+    async def jobs() -> int:
+        async with database.session() as session:
+            return int(await session.scalar(select(func.count()).select_from(JobRow)) or 0)
+
+    jobs_before = await jobs()
     monkeypatch.setattr(service, "MODEL_SPEC_ADAPTER", _SplicedOnRead)
     async with database.unit_of_work() as session:
         with pytest.raises(PlatformError) as refused:
@@ -843,6 +851,7 @@ async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
             )
     assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
     assert refused.value.status_code == 409
+    assert await jobs() == jobs_before
 
 
 # -- The published contract ----------------------------------------------------------------

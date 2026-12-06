@@ -304,11 +304,17 @@ def test_a_null_claim_count_in_a_frame_is_refused_not_read_as_no_claims() -> Non
 
 @pytest.mark.req("FR-127")
 def test_a_row_the_fit_leaves_out_at_weight_zero_is_not_refused_for_its_claim_count() -> None:
-    out = apply_loss_treatment(
-        np.array([1_000.0, 0.0]), _excess(500, None, "n"), GlmFitError,
-        response_kind=ResponseKind.BURNING_COST,
-        claim_count=np.array([1.0, np.nan]), exposure=np.array([1.0, 0.0]),
-    )
+    refusal: GlmFitError | None = None
+    out = np.array([])
+    try:
+        out = apply_loss_treatment(
+            np.array([1_000.0, 0.0]), _excess(500, None, "n"), GlmFitError,
+            response_kind=ResponseKind.BURNING_COST,
+            claim_count=np.array([1.0, np.nan]), exposure=np.array([1.0, 0.0]),
+        )
+    except GlmFitError as error:
+        refusal = error
+    assert refusal is None
     assert out[0] == 500.0
 
 
