@@ -190,7 +190,9 @@ async def test_a_malformed_or_absent_sub_graph_payload_is_refused(stored: Any) -
 
 
 @pytest.mark.req("FR-240", "NFR-499")
-async def test_a_pinned_model_whose_payload_is_absent_at_quote_time_is_refused() -> None:
+async def test_predict_model_called_directly_fails_closed_on_an_absent_payload() -> None:
+    """`_predict_model` direct: at quote time a payload that does not validate fails closed (the
+    owned code answers at the load, where a stored bundle is checked)."""
     refusal = await _refusal(lambda: _predict_model(None, MODEL, {}, {}, {}, {}, {}))  # type: ignore[arg-type]
     _holds(refusal, MODEL)
 
