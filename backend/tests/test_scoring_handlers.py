@@ -651,9 +651,9 @@ async def test_a_batch_run_keys_its_scratch_by_the_digest_it_fetched_not_by_a_me
     from app.platform.bundle_slot import BundleSlot
 
     class _ForgetfulSlot(BundleSlot):
-        def put(self, ref: Any, compiled: Any, payload_sha256: str) -> None:
-            super().put(ref, compiled, payload_sha256)
-            self._forget((compiled.content_hash, payload_sha256))
+        def put(self, workspace_id: Any, ref: Any, compiled: Any, payload_sha256: str) -> None:
+            super().put(workspace_id, ref, compiled, payload_sha256)
+            self._forget((workspace_id, compiled.content_hash, payload_sha256))
 
     await _compiled_version(
         api_client, headers, database, blob_store, workspace_id, principal, grant
