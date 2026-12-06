@@ -27,7 +27,7 @@ from app.observability.trace import current_trace_id
 from model_schema import FieldError, JobErrorLocation, ProblemDetail
 from model_schema.money import DecimalMagnitudeError
 from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
-from pricing_core.safe_error import CodedError, safe_validation_message
+from pricing_core.safe_error import CodedError, safe_field_path, safe_validation_message
 
 __all__ = [
     "DATA_ERROR_CODES",
@@ -649,9 +649,9 @@ async def _handle_validation_error(
     """
     field_errors = tuple(
         FieldError(
-            # Drop the leading location segment ('body', 'query'): the client sent one
-            # document and does not need our parser's internal framing.
-            field=".".join(str(part) for part in err["loc"][1:]) or str(err["loc"][0]),
+            # The leading location segment ('body', 'query') is dropped, and a key the sender
+            # chose inside a body is shown as `<key>` (NFR-499).
+            field=safe_field_path(err["loc"]),
             code=str(err["type"]).upper().replace(".", "_"),
             message=_field_error_message(err),
         )

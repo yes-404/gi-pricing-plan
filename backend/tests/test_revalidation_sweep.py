@@ -13,6 +13,8 @@ import importlib.util
 import pathlib
 from uuid import uuid4
 
+import pytest
+
 from model_schema import ValidationReport
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -56,3 +58,38 @@ def test_the_sweep_passes_a_stored_artifact_that_still_reads() -> None:
     """Positive control: a body that parses today stays silent."""
     checked = sweep._guard(lambda r: ValidationReport.model_validate(r["body"]))
     assert checked({"id": "row-2", "body": _valid_report()}) is None
+
+
+_MARKER = "Jane Smith DOB 1985-03-04"
+
+
+def _failure_line(body: object) -> str:
+    checked = sweep._guard(lambda r: ValidationReport.model_validate(r["body"]))
+    error = checked({"id": "row-3", "body": body})
+    assert error is not None, "the planted body must fail to read"
+    return error
+
+
+@pytest.mark.req("NFR-499")
+def test_the_failure_line_does_not_print_a_wrong_typed_stored_value() -> None:
+    """The report is printed on stdout and kept in logs: a stored value is not for it."""
+    body = {**_valid_report(), "started_at": _MARKER}
+    error = _failure_line(body)
+    assert _MARKER not in error
+    assert "started_at" in error  # what an operator needs: the field and the error type
+    assert "datetime" in error
+
+
+@pytest.mark.req("NFR-499")
+def test_the_failure_line_does_not_print_an_unknown_stored_key() -> None:
+    body = {**_valid_report(), _MARKER: "x"}
+    error = _failure_line(body)
+    assert _MARKER not in error
+    assert "extra_forbidden" in error
+
+
+@pytest.mark.req("NFR-499")
+def test_the_failure_line_does_not_print_a_whole_object_that_is_not_an_object() -> None:
+    error = _failure_line(_MARKER)
+    assert _MARKER not in error
+    assert "ValidationError" in error
