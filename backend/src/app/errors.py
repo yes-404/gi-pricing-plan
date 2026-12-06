@@ -192,6 +192,8 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # FR-127 items 2 and 10 (slice 4): a spliced model whose `excess_model` or `exceed_model`
         # is not fitted, is a splice itself, or is not the excess conditional on exceeding.
         "SPLICE_EXCESS_MODEL_INVALID",
+        "LOSS_TREATMENT_DIRECT_PIN",
+        "LOSS_TREATMENT_MISMATCH",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
         # no-op on purpose: a GLM approximating itself reports perfect fidelity, and an
         # artifact that satisfies R3 while carrying no information is worse than none.

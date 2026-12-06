@@ -639,12 +639,21 @@ def _emit(**fields: Any) -> None:
 
 
 def _attribute(fx: Fixture, members: list[int], book: Any) -> Any:
+    from model_schema import BundleMetadata
     from pricing_core.rating.analysis import attribute, derive_changes
 
     base_v, cand_v, resolver = versions_for(fx, members)
     derived = asyncio.run(derive_changes(base_v, cand_v, resolver))
     spec = _spec(base_v, cand_v, groups_for(fx, members, derived))
-    return asyncio.run(attribute(base_v, cand_v, book, spec, resolver))
+    # `attribute` runs on a baseline that already has a stored Bundle (ADR-2179): the baseline
+    # here is compiled in this harness, so it carries the metadata of one.
+    stored = BundleMetadata(
+        content_hash="sha256:" + "a" * 64,
+        bytes=1,
+        compiled_at=datetime(2026, 11, 22, tzinfo=UTC),
+    )
+    baseline = base_v.model_copy(update={"bundle": stored})
+    return asyncio.run(attribute(baseline, cand_v, book, spec, resolver))
 
 
 def cmd_cost(args: argparse.Namespace) -> None:

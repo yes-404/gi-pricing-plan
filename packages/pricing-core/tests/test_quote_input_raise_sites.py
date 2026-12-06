@@ -156,6 +156,11 @@ _INPUT_FREE = {
     # WK-1178 SL-1541 (FR-240): step id, refs, peril, role, feature slugs: authored identifiers
     # at compile time, never a quote
     ("rating/compile.py", "check_model_call_coverage"): 1,
+    # ADR-2179 (FR-127, FR-189, FR-240): compile time over pinned artifacts, never a quote. The
+    # text names a step or peril, artifact refs, a kind and the name of the differing field;
+    # `test_loadings_that_differ_as_decimals_are_a_mismatch` asserts no loading value is echoed
+    ("modelling/loss_treatment.py", "_refuse"): 1,
+    ("modelling/loss_treatment.py", "loss_treatment_of"): 1,  # the safe validation detail only
     # WK-1178 SL-8071 (FR-222, FR-240; the maintainer 2026-10-17 00:07:43 BST): compile time over
     # the model structure, before any quote exists: step id, pinned model ref, Factor slug and kind
     # only (`test_the_gbm_factor_refusal_message_is_exactly_its_structural_fields` pins the text)

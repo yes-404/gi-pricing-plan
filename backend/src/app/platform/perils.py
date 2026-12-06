@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import ApprovalRequestRow, ModelRow, PerilStructureRow
 from app.errors import PlatformError
 from app.platform import approvals, audit, blobs, rbac
+from app.platform.safe_exception import coded_job_error
 from model_schema import (
     SCOREABLE_MODEL_STATUSES,
     VALID_PERIL_STRUCTURE_TRANSITIONS,
@@ -48,6 +49,8 @@ from model_schema import (
     Reconciliation,
     new_uuid7,
 )
+from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
+from pricing_core.safe_error import CodedError
 
 __all__ = [
     "APPROVED_COMPONENT_STATUSES",
@@ -222,6 +225,7 @@ async def request_reconciliation(
     resolved = await _resolve_models(
         session, workspace_id=workspace_id, perils=list(structure.perils)
     )
+    _refuse_loss_treatment_mismatch(structure, resolved)
     _refuse_unshared_holdout(list(resolved.values()))
     return row
 
@@ -688,6 +692,38 @@ def _refuse_unshared_holdout(rows: list[ModelRow]) -> None:
             "the total to one observed figure; perils scored on different holdouts sum "
             "over different books.",
         )
+
+
+def _refuse_loss_treatment_mismatch(
+    structure: PerilStructure, resolved: dict[str, ModelRow]
+) -> None:
+    """FR-127, FR-189 (ADR-2179): each peril's `large_loss` states its models' own treatment.
+
+    The one guard is `pricing_core.modelling.loss_treatment.check_loss_treatment_route`, the same
+    function bundle compile calls; this maps its refusal to the 409 of a reconciliation request.
+    The message names the peril, the models and the field that differs, never a value.
+    """
+    for peril in structure.perils:
+        try:
+            check_loss_treatment_route(
+                f"{structure.slug}@{structure.version} peril {peril.peril!r}",
+                peril.large_loss,
+                [
+                    (str(ref), loss_treatment_of({"spec": resolved[str(ref)].spec}))
+                    for ref in _model_refs(peril)
+                ],
+            )
+        except CodedError as exc:
+            # By class, through the allow-list: the code and the message `CodedError` carries
+            # (a peril, model refs and a field name, never a value; NFR-499). Any other
+            # exception, or a code the catalogue does not register, is not turned into a 409.
+            coded = coded_job_error(exc)
+            if coded is None:
+                raise
+            code, detail = coded
+            raise PlatformError(
+                code, "The large-loss treatment does not match the model's", 409, detail
+            ) from exc
 
 
 def _model_refs(peril: PerilComponent) -> list[ArtifactRef]:

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import textwrap
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from fractions import Fraction
 from itertools import combinations
@@ -24,6 +24,7 @@ import pytest
 from test_rating_dislocation import _Spy, _with_secret_step
 from test_rating_score import _algorithm_payload, _FakeResolver, _version
 
+from model_schema import BundleMetadata
 from model_schema.dislocation import ChangeGroup, DislocationSpec
 from model_schema.rating import Pins, RatingAlgorithm, diff_algorithms
 from model_schema.refs import ArtifactRef
@@ -265,7 +266,7 @@ def _run(
     resolver = resolver or _resolver(cand, base=base)
     return asyncio.run(
         attribute(
-            _mounted_version(*base_sub_graphs),
+            _stored(_mounted_version(*base_sub_graphs)),
             _candidate_version(table=table, extra_pins=extra_pins, sub_graphs=sub_graphs),
             book if book is not None else _book(),
             _spec(groups),
@@ -274,14 +275,22 @@ def _run(
     )
 
 
+def _stored(version: Any) -> Any:
+    """The same version, with the metadata of a stored Bundle: attribution runs on one."""
+    meta = BundleMetadata(
+        content_hash="sha256:" + "a" * 64, bytes=1, compiled_at=datetime(2026, 11, 22, tzinfo=UTC)
+    )
+    return version.model_copy(update={"bundle": meta})
+
+
 class _CompileSpy:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.slugs: list[str] = []
         real = analysis.compile_bundle
 
-        async def spy(version: Any, resolver: Any) -> Any:
+        async def spy(version: Any, resolver: Any, **kwargs: Any) -> Any:
             self.slugs.append(version.algorithm_ref.slug)
-            return await real(version, resolver)
+            return await real(version, resolver, **kwargs)
 
         monkeypatch.setattr(analysis, "compile_bundle", spy)
 
@@ -431,7 +440,7 @@ def test_delta_with_two_readers_is_its_own_change_and_refused_ungrouped() -> Non
     with pytest.raises(AttributionError) as exc:
         asyncio.run(
             attribute(
-                _version(),
+                _stored(_version()),
                 _candidate_version(),
                 _book(),
                 _spec([("a", ["c1", "c2"]), ("b", ["c3"])]),
@@ -474,10 +483,10 @@ def test_attribute_fails_the_run_naming_a_subset_that_does_not_compile(
     """LG-1400 Task 7 row: a subset that does not compile fails the run, never skipped."""
     real = analysis.compile_bundle
 
-    async def failing(version: Any, resolver: Any) -> Any:
+    async def failing(version: Any, resolver: Any, **kwargs: Any) -> Any:
         if version.algorithm_ref.slug.endswith("-subset-010"):
             raise CodedError("PIN_NOT_APPROVED: the subset's table is not approved")
-        return await real(version, resolver)
+        return await real(version, resolver, **kwargs)
 
     monkeypatch.setattr(analysis, "compile_bundle", failing)
     spy = _Spy(monkeypatch)
@@ -768,7 +777,7 @@ def _seven_run(groups: list[tuple[str, list[str]]] | None = None) -> Any:
     cand["version"] = 2
     return asyncio.run(
         attribute(
-            _version(),
+            _stored(_version()),
             _candidate_version(),
             _book(6),
             _spec(groups),
@@ -852,7 +861,9 @@ def test_attribute_undeclared_column_never_reaches_the_engine(
     resolver = _resolver(cand, base=base)
 
     def go(book: pl.LazyFrame) -> Any:
-        return asyncio.run(attribute(_version(), _candidate_version(), book, _spec(), resolver))
+        return asyncio.run(
+            attribute(_stored(_version()), _candidate_version(), book, _spec(), resolver)
+        )
 
     with_col = go(_book(secret_loading=[500 + 10 * i for i in range(12)]))
     without = go(_book())
@@ -1073,10 +1084,10 @@ class _MountSpy:
         self.failed: list[tuple[str, str]] = []
         real = analysis.compile_bundle
 
-        async def spy(version: Any, resolver: Any) -> Any:
+        async def spy(version: Any, resolver: Any, **kwargs: Any) -> Any:
             slug = version.algorithm_ref.slug
             try:
-                bundle = await real(version, resolver)
+                bundle = await real(version, resolver, **kwargs)
             except ValueError as exc:
                 self.failed.append((slug, safe_error_text(exc)))
                 raise
@@ -1244,8 +1255,8 @@ class _BundleSpy:
         self.pins: list[tuple[list[str], list[str]]] = []
         real = analysis.compile_bundle
 
-        async def spy(version: Any, resolver: Any) -> Any:
-            bundle = await real(version, resolver)
+        async def spy(version: Any, resolver: Any, **kwargs: Any) -> Any:
+            bundle = await real(version, resolver, **kwargs)
             self.nodes.append(set(bundle.graph.nodes))
             assert version.pins is not None
             self.pins.append(
@@ -1635,3 +1646,31 @@ def test_guard_three_edit_change_list_is_unchanged_without_a_mount() -> None:
         ("c2", "step_changed", f"s_instalment: {instalment}"),
         ("c3", "step_changed", f"s_office: {office}"),
     ]
+
+
+@pytest.mark.req("FR-240")
+def test_attribute_refuses_a_baseline_with_no_stored_bundle_before_compiling_any_subset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR-2179: the subsets compile without the loss-treatment check, which is only for a
+    baseline that already has a stored Bundle."""
+    compiled: list[Any] = []
+
+    async def recorder(version: Any, resolver: Any, **kwargs: Any) -> Any:
+        compiled.append(kwargs)
+        raise AssertionError("no subset may compile")
+
+    monkeypatch.setattr(analysis, "compile_bundle", recorder)
+    cand = _candidate_payload()
+    with pytest.raises(AttributionError) as exc:
+        asyncio.run(
+            attribute(
+                _version(),  # no stored Bundle
+                _candidate_version(),
+                _book(),
+                _spec(),
+                _resolver(cand, base=_algorithm_payload()),
+            )
+        )
+    assert exc.value.code == "BUNDLE_COMPILE_FAILED"
+    assert compiled == []
