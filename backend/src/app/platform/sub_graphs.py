@@ -30,6 +30,7 @@ from app.platform.rating_algorithms import (
 from model_schema import ArtifactRef, JobSource, Principal, SubGraph, SubGraphBody, SubGraphCreate
 from pricing_core.rating.compile import fragment_output_type_issues
 from pricing_core.rating.stored_payload import validated
+from pricing_core.safe_error import CodedError
 
 __all__ = [
     "create_sub_graph",
@@ -48,6 +49,13 @@ def _check(body: SubGraphBody) -> None:
 
 
 def _to_model(row: SubGraphVersionRow) -> SubGraph:
+    """A stored row as a `SubGraph`. A row that mounts another sub-graph is the depth refusal
+    (FR-217, `RL-1309` DP-4), not a payload that fails to validate (FR-240)."""
+    if "sub_graphs" in row.content:
+        raise CodedError(
+            f"VALIDATION_FAILED: sub_graph:{row.slug}@{row.version} is not a valid Sub-graph "
+            "Version: its shape holds no sub-graphs of its own, so depth is 1 (FR-217)"
+        )
     return validated(
         SubGraph,
         {"slug": row.slug, "version": row.version, **row.content},

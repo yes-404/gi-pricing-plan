@@ -868,3 +868,32 @@ async def test_a_hash_valid_blob_that_is_not_a_bundle_is_a_409_refusal_with_one_
     assert len(events) == 1
     assert events[0]["action"] == REFUSAL_ACTION
     assert "SENTINEL-3f9a" not in str(events[0])
+
+
+@pytest.mark.req("FR-240", "FR-243")
+@pytest.mark.asyncio
+async def test_two_versions_with_no_recorded_hash_each_write_their_own_refusal_event(
+    events: list[dict[str, Any]],
+) -> None:
+    """An unrecorded content hash is keyed by its Rating Version, never shared across versions."""
+    import hashlib
+
+    from app.platform.bundle_hydration import load_stored_bundle
+
+    blob = b"not a bundle"
+    slot = BundleSlot()
+    for version in (1, 2):
+        ref = REF.model_copy(update={"version": version})
+        with pytest.raises(PlatformError):
+            await load_stored_bundle(
+                blob,
+                payload_sha256=hashlib.sha256(blob).hexdigest(),
+                recorded=None,
+                slot=slot,
+                database=_FakeDatabase(),  # type: ignore[arg-type]
+                workspace_id=uuid4(),
+                ref=ref,
+            )
+    assert [e["entity_ref"] for e in events] == [
+        str(REF.model_copy(update={"version": v})) for v in (1, 2)
+    ]

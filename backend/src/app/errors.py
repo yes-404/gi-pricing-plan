@@ -768,13 +768,13 @@ def unexpected_problem(instance: str | None = None) -> ProblemDetail:
 
 async def _handle_coded_error(request: Request, exc: CodedError) -> JSONResponse:
     """A stored payload that no longer validates is a 409 on every route that reads one (`03`
-    FR-240); any other `CodedError` that reaches the app is an unexpected failure, as before."""
+    FR-240); any other `CodedError` is re-raised to `TraceMiddleware`, which logs it."""
     code, separator, detail = str(exc).partition(": ")
     if separator and code == STORED_PAYLOAD_INVALID:
         return await _handle_platform_error(
             request, PlatformError(code, "Stored Artifact Payload Invalid", 409, detail)
         )
-    return await _handle_unexpected(request, exc)
+    raise exc  # `TraceMiddleware` logs it with its trace id and answers the fixed 500
 
 
 async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:

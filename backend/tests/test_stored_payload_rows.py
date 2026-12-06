@@ -146,3 +146,20 @@ async def test_a_stored_rate_table_definition_that_no_longer_validates_is_refuse
     assert text.startswith(f"{CODE}: ")
     assert "rate_table version 3" in text
     assert SENTINEL not in text
+
+
+@pytest.mark.req("FR-217", "FR-240", "NFR-499")
+def test_a_stored_sub_graph_row_that_mounts_another_stays_the_depth_refusal() -> None:
+    """The depth rule is about what a sub-graph may mount, not a stored payload that fails to
+    validate: the resolver's read answers `VALIDATION_FAILED`, not the owned code."""
+    row = _row(slug="cancel", version=2, content={"sub_graphs": [{"ref": SENTINEL}]})
+    try:
+        sub_graphs._to_model(row)
+    except Exception as exc:
+        assert isinstance(exc, CodedError), f"{type(exc).__name__}: {str(exc)[:120]}"  # noqa: PT017
+        text = str(exc)
+    else:
+        raise AssertionError("the read raised nothing")
+    assert text.startswith("VALIDATION_FAILED: "), text[:120]
+    assert "sub_graph:cancel@2" in text
+    assert SENTINEL not in text
