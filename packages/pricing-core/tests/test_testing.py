@@ -15,10 +15,15 @@ from typing import Any
 import pytest
 from test_rating_score import _compiled, _ctx
 
+from model_schema.rating import InputContractField
 from model_schema.refs import ArtifactRef
 from model_schema.regression import GoldenQuote
 from pricing_core.rating.runtime import CompiledBundle
-from pricing_core.rating.testing import evaluate_golden_quotes
+from pricing_core.rating.testing import (
+    evaluate_golden_quotes,
+    generate_contexts,
+    generator_version,
+)
 
 _REF = ArtifactRef.model_validate("rating_version:motor-gb@27")
 _KNOWN_PREMIUM = 1_507
@@ -285,6 +290,7 @@ def test_run_regression_records_a_pass_and_the_generation(bundle: CompiledBundle
     assert run.golden_results[0].status == "pass"
     assert run.bundle_hash == bundle.content_hash
     assert (run.generation.seed, run.generation.cases) == (5, 30)
+    assert run.generation.hypothesis_version == generator_version()
     assert run.suite_ref.slug == "score-suite"
     assert run.suite_content_hash == suite.content_hash
     assert len(log.cases) == 30
@@ -455,28 +461,39 @@ def test_a_decimal_input_with_no_two_place_value_between_its_bounds_is_refused()
         generate_contexts(contract, 5, 1)
 
 
+def _string_contract(**extra: object) -> list[InputContractField]:
+    return [InputContractField.model_validate({"name": "x", "type": "string", **extra})]
+
+
 @pytest.mark.req("FR-261")
 def test_a_string_input_with_a_declared_domain_is_sampled_from_it() -> None:
     """A `string` input that declares a `domain` is sampled from that list, as an `enum` is.
     Arbitrary text misses every table lookup of such an input, so each generated case fails
-    for a reason that has nothing to do with the algorithm. The list wins over a `pattern`,
-    and an empty list is no domain (the string is then sampled as before)."""
-    from model_schema.rating import InputContractField
-    from pricing_core.rating.testing import generate_contexts
-
+    for a reason that has nothing to do with the algorithm."""
     domain = ["a", "b", "c"]
-    contract = [InputContractField.model_validate(
-        {"name": "x", "type": "string", "domain": domain})]
-    values = {c.inputs["x"] for c in generate_contexts(contract, 40, 1)}
-    assert values <= set(domain)
+    values = {c.inputs["x"] for c in generate_contexts(_string_contract(domain=domain), 40, 1)}
     assert values == set(domain)
 
-    with_pattern = [InputContractField.model_validate(
-        {"name": "x", "type": "string", "domain": domain, "pattern": "^[0-9]+$"})]
-    assert {c.inputs["x"] for c in generate_contexts(with_pattern, 40, 1)} <= set(domain)
 
-    empty = [InputContractField.model_validate({"name": "x", "type": "string", "domain": []})]
-    assert generate_contexts(empty, 5, 1)
+@pytest.mark.req("FR-261")
+def test_a_declared_domain_is_filtered_by_the_pattern_scoring_applies() -> None:
+    """Scoring refuses a string that does not match its pattern in full, so a value of the
+    domain that the pattern rejects is never generated."""
+    contract = _string_contract(domain=["a", "12", "b", "345"], pattern="[0-9]+")
+    values = {c.inputs["x"] for c in generate_contexts(contract, 40, 1)}
+    assert values == {"12", "345"}
+
+
+@pytest.mark.req("FR-261")
+def test_a_domain_no_value_of_which_matches_the_pattern_is_refused_naming_the_input() -> None:
+    contract = _string_contract(domain=["a", "b"], pattern="[0-9]+")
+    with pytest.raises(ValueError, match="'x'"):
+        generate_contexts(contract, 5, 1)
+
+
+@pytest.mark.req("FR-261")
+def test_an_empty_domain_is_no_domain() -> None:
+    assert generate_contexts(_string_contract(domain=[]), 5, 1)
 
 
 # --- DP-S3-5/6/7: the monotone grid is uniform + sampled, and never passes vacuously -----------

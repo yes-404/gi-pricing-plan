@@ -21,7 +21,12 @@ import pytest
 
 from model_schema.rating import InputContractField
 from model_schema.scoring import QuoteContext
-from pricing_core.rating.testing import GeneratorVersionMismatch, generate_contexts
+from pricing_core.rating.testing import (
+    GENERATOR_REVISION,
+    GeneratorVersionMismatch,
+    generate_contexts,
+    generator_version,
+)
 
 _CONTRACT = [
     InputContractField.model_validate(f)
@@ -82,9 +87,18 @@ def test_a_version_mismatch_is_refused_naming_both_versions() -> None:
     with pytest.raises(GeneratorVersionMismatch) as caught:
         generate_contexts(_CONTRACT, 5, 1, expect_version="0.0.1")
     assert "0.0.1" in str(caught.value)
-    assert hypothesis.__version__ in str(caught.value)
+    assert generator_version() in str(caught.value)
     assert isinstance(caught.value, ValueError)
-    assert len(generate_contexts(_CONTRACT, 5, 1, expect_version=hypothesis.__version__)) == 5
+    assert len(generate_contexts(_CONTRACT, 5, 1, expect_version=generator_version())) == 5
+
+
+@pytest.mark.req("FR-261")
+def test_a_baseline_made_by_the_generator_before_its_revision_mismatches() -> None:
+    """A run recorded the bare `hypothesis` version before the generator had a revision; the
+    same seed no longer regenerates the same cases, so that record must not be accepted."""
+    assert generator_version() == f"{hypothesis.__version__}+gen{GENERATOR_REVISION}"
+    with pytest.raises(GeneratorVersionMismatch):
+        generate_contexts(_CONTRACT, 5, 1, expect_version=hypothesis.__version__)
 
 
 _TESTS_DIR = str(pathlib.Path(__file__).parent)
