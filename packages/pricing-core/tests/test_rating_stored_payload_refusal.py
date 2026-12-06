@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import inspect
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from test_rating_compile_bundle import FakeResolver, _resolver, _version, valid_
 from test_rating_peril_scoring import STRUCTURE, _peril_algorithm
 
 from model_schema.rating import RatingAlgorithm, RatingModelCallStep
+from model_schema.refs import REF_PATTERN
 from pricing_core.rating import compile as compile_module
 from pricing_core.rating.compile import (
     Bundle,
@@ -45,6 +47,7 @@ from pricing_core.rating.runtime import (
     step_model_refs,
 )
 from pricing_core.rating.stored_payload import (
+    artifact_name,
     stored_field,
     stored_fit_result,
     stored_payload,
@@ -263,14 +266,8 @@ async def test_a_stored_sub_graph_payload_that_mounts_another_is_the_owned_refus
 
 @pytest.mark.parametrize(
     "payloads",
-    [
-        {MODEL: {"fit_result": {"model_type": "xgboost"}}},
-        {MODEL: SENTINEL},
-    ],
-    ids=[
-        "booster-content-absent",
-        "payload-not-an-object",
-    ],
+    [{MODEL: {"fit_result": {"model_type": "xgboost"}}}, {MODEL: SENTINEL}],
+    ids=["booster-content-absent", "payload-not-an-object"],
 )
 @pytest.mark.req("FR-240", "FR-243", "NFR-499")
 async def test_a_pinned_gbm_whose_stored_payload_lacks_its_booster_is_refused(
@@ -324,3 +321,23 @@ async def test_an_artifact_name_that_is_not_a_reference_is_never_printed(refuse:
     assert text.startswith(f"{CODE}: "), f"{type(refusal).__name__}: {text[:160]}"
     assert SENTINEL not in text
     assert "a stored artifact" in text
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize(
+    "name",
+    ["model:motor-ad-frequency@7", "factor:ab@1", "rating_version:motor-gb@27", "rate_table:t1@1"],
+)
+def test_a_name_that_is_a_reference_under_the_schema_pattern_is_printed(name: str) -> None:
+    assert re.fullmatch(REF_PATTERN, name), "setup: the name is a reference"
+    assert artifact_name(name) == name
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize(
+    "name",
+    ["customer:john-smith@1", "postcode:sw1a1aa@1", "model:john_smith@3", "x:ab@1", "factor:a@1"],
+)
+def test_a_name_that_is_not_a_reference_under_the_schema_pattern_is_not_printed(name: str) -> None:
+    assert not re.fullmatch(REF_PATTERN, name), "setup: the name is not a reference"
+    assert artifact_name(name) == "a stored artifact"

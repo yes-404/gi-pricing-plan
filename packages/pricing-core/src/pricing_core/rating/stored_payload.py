@@ -14,18 +14,18 @@ from typing import Any, cast
 
 from pydantic import TypeAdapter, ValidationError
 
+from model_schema.refs import REF_PATTERN
 from pricing_core.safe_error import CodedError, safe_error_detail
 
 STORED_PAYLOAD_INVALID = "STORED_ARTIFACT_PAYLOAD_INVALID"
 
-#: The shape of an artifact reference (`type:slug@version`), the widest slug alphabet.
-_REFERENCE = re.compile(r"[a-z_]+:[a-z0-9][a-z0-9_-]{1,62}@[1-9][0-9]*")
+_REFERENCE = re.compile(REF_PATTERN)
 
 
 def artifact_name(artifact: object) -> str:
-    """The artifact's name for a refusal: a well-formed reference as it is, anything else (a
-    stored dictionary key or a stored node's reference string can be any text) as a fixed
-    phrase, so no stored value is printed (NFR-499)."""
+    """The artifact's name for a refusal: a reference under the schema's pattern as it is,
+    anything else (a stored dictionary key or a stored node's reference string can be any text)
+    as a fixed phrase, so no stored value is printed (NFR-499)."""
     text = str(artifact)
     return text if _REFERENCE.fullmatch(text) else "a stored artifact"
 
