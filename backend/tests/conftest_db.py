@@ -1321,6 +1321,20 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "owner-subject",
         "plants a role state as the owner and applies the login-role SQL over it (rolled back)",
     ),
+    (
+        "backend/tests/test_application_role_grants_on_roles.py::"
+        "test_the_upgrade_and_downgrade_round_trip_on_a_scratch_database",
+        "DP-22",
+        "creates a scratch database and runs the grant revision's upgrade and "
+        "downgrade as the owner",
+    ),
+    (
+        "backend/tests/test_application_role_grants_on_roles.py::"
+        "test_the_downgrade_keeps_application_written_rows_and_refuses_new_inserts",
+        "DP-22",
+        "creates a scratch database and runs the grant revision's upgrade and "
+        "downgrade as the owner",
+    ),
 )
 
 
