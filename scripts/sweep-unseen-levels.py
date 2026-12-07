@@ -383,6 +383,10 @@ def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
     other_families: set[str] = set()
     reasons: set[str] = set()
     glm_refs = 0
+    # The stored payloads are read as the sweep always read them, the algorithm first and then the
+    # models, before the runtime's own refusal of a payload that does not validate (FR-240) can
+    # hide the exception type an operator reads here.
+    RatingAlgorithm.model_validate(payloads[bundle.algorithm_ref])
     models = _classified_models(payloads)
     algorithm, purposes = inlined_algorithms(bundle)
     calls = _model_calls(bundle, algorithm, purposes)

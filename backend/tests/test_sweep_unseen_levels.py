@@ -1467,15 +1467,35 @@ def test_an_operand_with_a_main_effect_stays_plain_whatever_its_cross_declares(
 
 
 @pytest.mark.req("FR-2143", "FR-240")
-def test_an_invalid_algorithm_payload_is_unreadable_by_the_type_the_refusal_replaced() -> None:
+@pytest.mark.parametrize(
+    ("case", "word"),
+    [
+        ("algorithm-absent", "KeyError"),
+        ("algorithm-a-string", "ValidationError"),
+        ("algorithm-invalid", "ValidationError"),
+        ("model-and-algorithm", "ValidationError"),
+    ],
+)
+def test_an_unreadable_stored_payload_is_named_by_the_word_the_sweep_printed_before_the_refusal(
+    case: str, word: str
+) -> None:
     """The runtime answers a stored payload that does not validate with the owned code (FR-240);
-    the sweep still prints the exception type an operator has always read here."""
+    the sweep prints what it always printed: the first unreadable payload in its own order (the
+    algorithm, then the models), by the exception type it read, never a stored value."""
     bundle = copy.deepcopy(_clean())
-    algorithm = next(k for k in bundle["resolved_payloads"] if k.startswith("rating_algorithm:"))
-    bundle["resolved_payloads"][algorithm] = {"SENTINEL-sweep-9d1e": True}
+    payloads = bundle["resolved_payloads"]
+    algorithm = next(k for k in payloads if k.startswith("rating_algorithm:"))
+    if case == "algorithm-absent":
+        del payloads[algorithm]
+    elif case == "algorithm-a-string":
+        payloads[algorithm] = "SENTINEL-sweep-9d1e"
+    else:
+        payloads[algorithm] = {"SENTINEL-sweep-9d1e": True}
+    if case == "model-and-algorithm":
+        payloads[_MODEL].pop("fit_result")
 
     rc, lines = _run([_row(bundle, "alg", 1)])
 
-    assert "UNREADABLE alg@1 status=approved (ValidationError)" in lines
+    assert f"UNREADABLE alg@1 status=approved ({word})" in lines
     assert rc == 2
     assert "SENTINEL-sweep-9d1e" not in "\n".join(lines)
