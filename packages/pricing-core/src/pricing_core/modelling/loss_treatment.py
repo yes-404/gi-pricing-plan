@@ -144,7 +144,7 @@ def _excess(
         # A count is a non-negative whole number (VR-ACT-8). A row that is not one is not "a row
         # with no claims", whose excess is 0: it is a row the fit cannot read, refused by name with
         # the column and the number of rows and never a value. A row the fit leaves out at weight 0
-        # is not read (FR-111).
+        # is not read (FR-111): its count is not checked and its layer is not divided.
         read = exposure != 0.0
         with np.errstate(invalid="ignore"):
             whole = np.isfinite(claim_count) & (claim_count >= 0.0)
@@ -165,7 +165,9 @@ def _excess(
         layer = np.maximum(amount - safe_count * float(treatment.attachment_minor or 0), 0.0)
         if treatment.limit_minor is not None:
             layer = np.minimum(layer, safe_count * float(treatment.limit_minor))
-        return np.asarray(np.where(has_claims, layer / exposure, 0.0), dtype=np.float64)
+        divided = np.zeros_like(layer, dtype=np.float64)
+        np.divide(layer, exposure, out=divided, where=has_claims & read)
+        return divided
     raise error(
         "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
         "an `excess` loss treatment applies to a severity or a burning-cost response only "

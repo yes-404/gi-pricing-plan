@@ -16,8 +16,10 @@ import pytest
 
 from model_schema import (
     BlobRef,
+    Factor,
     GlmSpec,
     LossTreatment,
+    ModelSpecCommon,
     OffsetSpec,
     ResponseKind,
     WeightSpec,
@@ -644,3 +646,155 @@ def test_the_lower_part_of_a_splice_selects_the_same_rows_with_and_without_a_wei
     unweighted = drop_zero_weight_rows(data, _spec(ResponseKind.CLAIM_SEVERITY, splice))
     assert weighted.keep.tolist() == unweighted.keep.tolist() == [True, False, True]
     assert weighted.excluded_above_splice_point == unweighted.excluded_above_splice_point == 1
+
+
+#: A burning-cost `excess` frame whose last row has exposure 0 and one claim: a row the fit leaves
+#: out at weight 0 (FR-111). Responses are integer amounts over their exposure.
+ZERO_EXPOSURE_ROW = {
+    "response": [3_000.0, 3_200.0, 0.0], "n": [1.0, 2.0, 1.0], "exposure": [1.0, 0.5, 0.0],
+}
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_a_burning_cost_excess_never_divides_a_row_with_exposure_zero() -> None:
+    """The maintainer's question on #1507: the layer of a row with exposure 0 is never divided by
+    it. The row gives 0 without a 0/0, and every row that is read gives exactly what the same
+    inputs give without that row."""
+    treatment = _excess(1_000, None, "n")
+    row = ZERO_EXPOSURE_ROW
+    got = apply_loss_treatment(
+        np.array(row["response"]), treatment, GlmFitError,
+        response_kind=ResponseKind.BURNING_COST,
+        claim_count=np.array(row["n"]), exposure=np.array(row["exposure"]),
+    )
+    read = apply_loss_treatment(
+        np.array(row["response"][:2]), treatment, GlmFitError,
+        response_kind=ResponseKind.BURNING_COST,
+        claim_count=np.array(row["n"][:2]), exposure=np.array(row["exposure"][:2]),
+    )
+    assert got[:2].tolist() == read.tolist() == [2_000.0, 0.0]
+    assert got[2] == 0.0
+
+
+def _frame_with_a_zero_exposure_row(seed: int, n: int = 600) -> pl.DataFrame:
+    """A burning-cost frame whose first row has exposure 0 and one claim (FR-111's weight 0)."""
+    rng = np.random.default_rng(seed)
+    exposure = rng.uniform(0.5, 1.5, size=n)
+    exposure[0] = 0.0
+    claims = rng.integers(0, 3, size=n).astype(np.float64)
+    claims[0] = 1.0
+    amount = np.where(claims > 0, np.rint(rng.gamma(2.0, 1_500.0, size=n)) * claims, 0.0)
+    response = np.where(exposure > 0, amount / np.where(exposure > 0, exposure, 1.0), 0.0)
+    return pl.DataFrame({
+        "area": ["a", "b"] * (n // 2), "bc": response, "exposure": exposure, "n": claims,
+    })
+
+
+def _area_factor() -> Factor:
+    from model_schema import FactorType
+
+    return Factor(
+        id=uuid4(), slug="area", dataset_id=uuid4(), version=1, source_columns=("area",),
+        type=FactorType.IDENTITY,
+    )
+
+
+def _burning_excess_glm(factor: Factor) -> GlmSpec:
+    return _spec(
+        ResponseKind.BURNING_COST, _excess(1_000, None, "n"), response_column="bc",
+        weight=WeightSpec(kind="column", column="exposure"), factors=(factor.id,),
+    )
+
+
+def _the_kept_rows_read_finite(data: pl.DataFrame, spec: ModelSpecCommon) -> None:
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    kept = require_usable_weights(data, spec, GlmFitError).data
+    assert kept.height == data.height - 1
+    assert np.isfinite(treated_response(kept, spec, GlmFitError)).all()
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_a_glm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> None:
+    from pricing_core.modelling import fit_glm
+
+    factor = _area_factor()
+    data = _frame_with_a_zero_exposure_row(1)
+    spec = _burning_excess_glm(factor)
+    fit = fit_glm(data, spec, [factor])
+    assert np.isfinite(fit.result.coefficients[0].estimate)
+    _the_kept_rows_read_finite(data, spec)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_a_gbm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> None:
+    from model_schema import GbmFunctionRef, GbmSpec
+    from pricing_core.modelling import fit_gbm
+
+    factor = _area_factor()
+    data = _frame_with_a_zero_exposure_row(2)
+    spec = GbmSpec(
+        model_type="xgboost", model_family_slug="excess-test", dataset_version_id=uuid4(),
+        response_column="bc", response=ResponseKind.BURNING_COST,
+        offset=OffsetSpec(kind="none"),
+        offset_acknowledgement="a burning cost is already per unit of exposure",
+        objective=GbmFunctionRef(kind="builtin", name="reg:tweedie"),
+        categorical_handling="native", hyperparameters={"num_boost_round": 5},
+        weight=WeightSpec(kind="column", column="exposure"),
+        loss_treatment=_excess(1_000, None, "n"), factors=(factor.id,),
+    )
+    fit_gbm(data, spec, [factor], holdout=_frame_with_a_zero_exposure_row(3))
+    _the_kept_rows_read_finite(data, spec)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_an_ebm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> None:
+    from model_schema import EbmSpec
+    from pricing_core.modelling import fit_ebm
+
+    factor = _area_factor()
+    data = _frame_with_a_zero_exposure_row(4)
+    spec = EbmSpec(
+        model_family_slug="excess-test", dataset_version_id=uuid4(), response_column="bc",
+        response=ResponseKind.BURNING_COST, objective="rmse",
+        weight=WeightSpec(kind="column", column="exposure"),
+        loss_treatment=_excess(1_000, None, "n"), factors=(factor.id,),
+    )
+    fit_ebm(data, spec, [factor])
+    _the_kept_rows_read_finite(data, spec)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_the_diagnostics_of_an_excess_fit_over_a_zero_exposure_row_are_finite() -> None:
+    from pricing_core.modelling import compute_diagnostics, fit_glm
+
+    factor = _area_factor()
+    train, holdout = _frame_with_a_zero_exposure_row(5), _frame_with_a_zero_exposure_row(6)
+    spec = _burning_excess_glm(factor)
+    fit = fit_glm(train, spec, [factor])
+    result = compute_diagnostics(fit.result, spec, [factor], train=train, holdout=holdout)
+    for part in (result.universal.train, result.universal.holdout):
+        assert part.rows_excluded_zero_weight == 1
+        assert np.isfinite(part.ae_overall)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_a_backtest_of_an_excess_fit_over_a_zero_exposure_row_is_finite() -> None:
+    from pricing_core.modelling import backtest_model, fit_glm
+
+    factor = _area_factor()
+    spec = _burning_excess_glm(factor)
+    fit = fit_glm(_frame_with_a_zero_exposure_row(7), spec, [factor])
+    summary = backtest_model(
+        fit.result, spec, [factor], _frame_with_a_zero_exposure_row(8),
+        model_ref="model:excess@1", dataset_version_ref="dataset_version:later@1",
+        fitted_on_ref="dataset_version:earlier@1",
+    )
+    assert summary.partition.rows_excluded_zero_weight == 1
+    assert np.isfinite(summary.partition.ae_overall)
