@@ -1,4 +1,4 @@
-"""a role assignment names a role of its own workspace, and is not granted by its own principal
+"""a role assignment names a role of its own workspace, and is not granted by its own principal unless it is an emergency grant
 
 #1494 (WK-676). FR-345 and FR-348, each with a sentence added 2026-12-07: the database holds both
 rules.
@@ -48,7 +48,7 @@ _PRECOUNTS = (
     ),
     (
         f"SELECT count(*) FROM role_assignments WHERE NOT ({CHECK_CONDITION})",
-        "a role assignment is not granted by its own principal",
+        "a role assignment is not granted by its own principal unless it is an emergency grant",
     ),
 )
 

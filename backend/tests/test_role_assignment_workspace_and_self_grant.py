@@ -1,9 +1,12 @@
-"""A role assignment names a role of its own workspace, and is not granted by its own principal.
+"""A role assignment names a role of its own workspace, and is not granted by its own principal
+unless it is an emergency grant.
 
-The database holds both rules (FR-345 and FR-348, each with a sentence added 2026-12-07):
+The database holds both rules (FR-345 and FR-348, each with a sentence added 2026-12-07; FR-348
+and FR-349 amended the same day):
 
 - a foreign key from `role_assignments (workspace_id, role_id)` to `roles (workspace_id, id)`;
-- a check constraint that refuses a row whose `granted_by` equals its `principal_id`.
+- a check constraint that refuses a row whose `granted_by` equals its `principal_id`, unless the
+  row is an emergency grant (`break_glass`).
 
 Every read that joins an assignment to its role also requires the role's workspace to equal the
 assignment's: `rbac.effective_permissions`, `rbac.holds_anywhere`, the approval path's
@@ -11,13 +14,14 @@ assignment's: `rbac.effective_permissions`, `rbac.holds_anywhere`, the approval 
 
 Three shapes, as `test_application_role_grants_on_roles.py` uses:
 
-- the two refusals and their control run on the test database as the application's own role,
+- the two refusals, their control and the two emergency grants (one written directly, one
+  through `rbac.grant_break_glass`) run on the test database as the application's own role,
   which holds INSERT on both tables, each inside a transaction that is rolled back;
 - the four reads run on a scratch database at the previous revision, where a row whose role's
   workspace differs from its own can still be written (as the owner), so each read's own
   filter is what the test sees;
-- the upgrade's refusal of such a database and the round trip run Alembic against a scratch
-  database.
+- the upgrade's refusal of such a database, its acceptance of a database holding a self
+  emergency grant, and the round trip run Alembic against a scratch database.
 """
 
 from __future__ import annotations
@@ -551,7 +555,10 @@ async def test_the_upgrade_refuses_a_database_holding_a_row_either_rule_refuses(
     else:
         message = "the upgrade ran"
     workspace_rule = "rule 'a role assignment names a role of its own workspace'"
-    grant_rule = "rule 'a role assignment is not granted by its own principal'"
+    grant_rule = (
+        "rule 'a role assignment is not granted by its own principal "
+        "unless it is an emergency grant'"
+    )
     assert f"{workspace_rule}: 1 existing row(s) do not hold" in message, message
     assert f"{grant_rule}: 1 existing row(s) do not hold" in message, message
     for principal in principals:
