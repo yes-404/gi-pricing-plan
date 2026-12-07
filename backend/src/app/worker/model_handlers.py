@@ -38,12 +38,11 @@ from app.platform import perils as peril_service
 from app.platform import transformations as transform_service
 from app.platform import transparency as transparency_service
 from app.platform.blobs import to_ref
+from app.platform.model_rows import fit_result_of, model_spec_of
 from app.platform.modelling import OffsetModelSource, resolve_offset_model
 from app.worker.data_handlers import _actor, _bridge, _workspace
 from app.worker.handlers import register_handler
 from model_schema import (
-    FIT_RESULT_ADAPTER,
-    MODEL_SPEC_ADAPTER,
     Banding,
     CertificateResult,
     CrossValidationDiagnostics,
@@ -359,7 +358,7 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                 raise PlatformError(
                     "NOT_FOUND", "Model not found", 404, f"No model {model_id}."
                 )
-            spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+            spec = model_spec_of(row)
             factors = await model_service.load_factors(
                 session, workspace_id=workspace_id, factor_ids=list(spec.factors)
             )
@@ -841,8 +840,8 @@ async def _quantile_crossing(
         # At most one: FR-200(iv) allows one bound per side, and this model holds the
         # other side. A second would have been refused at `reserve_model`.
         counterpart = siblings[0]
-        other_spec = MODEL_SPEC_ADAPTER.validate_python(counterpart.spec)
-        other_fit = FIT_RESULT_ADAPTER.validate_python(counterpart.fit_result)
+        other_spec = model_spec_of(counterpart)
+        other_fit = fit_result_of(counterpart)
         if not isinstance(other_spec, GbmSpec) or not isinstance(other_fit, GbmFitResult):
             return None
         other_factors = await model_service.load_factors(
@@ -902,7 +901,7 @@ async def _resolve_candidate(
     """
     from pricing_core.modelling.comparison import ComparisonCandidate
 
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+    spec = model_spec_of(row)
     factors = await model_service.load_factors(
         session, workspace_id=workspace_id, factor_ids=list(spec.factors)
     )
@@ -913,7 +912,7 @@ async def _resolve_candidate(
             409,
             f"{row.model_family_slug}@{row.version} has no fit result.",
         )
-    fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+    fit = fit_result_of(row)
     if isinstance(spec, EbmSpec) or isinstance(fit, EbmFitResult):
         raise PlatformError(
             "MODELS_NOT_COMPARABLE",
@@ -1085,8 +1084,8 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
             row = await transparency_service.fitted_gbm_or_refuse(
                 session, workspace_id=workspace_id, model_id=model_id
             )
-            spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-            result = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+            spec = model_spec_of(row)
+            result = fit_result_of(row)
             if isinstance(spec, EbmSpec) and isinstance(result, EbmFitResult):
                 # The EBM arm returns before the GBM machinery: the export needs nothing
                 # but the fit result and the spec (Task 0.7) — no sample, no split
@@ -1489,8 +1488,8 @@ def _backtest(parameters: dict[str, Any], callback: ProgressCallback) -> JobResu
                     409,
                     f"{row.model_family_slug}@{row.version} has no fit result.",
                 )
-            spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-            fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+            spec = model_spec_of(row)
+            fit = fit_result_of(row)
             factors = await model_service.load_factors(
                 session, workspace_id=workspace_id, factor_ids=list(spec.factors)
             )

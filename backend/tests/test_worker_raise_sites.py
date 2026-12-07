@@ -113,6 +113,12 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         }),
         "the 413 title constant, the status, and the configured byte limit; no quote input",
     ),
+    ("backend/src/app/errors.py", "_handle_coded_error", _DYNAMIC): (
+        frozenset({"detail"}),
+        "reached only for a `CodedError` whose code is `STORED_ARTIFACT_PAYLOAD_INVALID`: its "
+        "detail names the stored artifact and the shape it failed, never a stored or quoted value "
+        "(NFR-499)",
+    ),
     ("backend/src/app/api/score.py", "_as_platform_error", _DYNAMIC): (
         frozenset({
             "_PER_QUOTE_STATUS", "code.replace('_', ' ').title()", "detail or None",
@@ -205,8 +211,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         " step and field (the caller's own artifact; a keyed map's key may appear);"
         " no quote is involved",
     ),
-    ("backend/src/app/platform/rating_versions.py", "compile_rating_version", _DYNAMIC): (
-        frozenset({"code.replace('_', ' ').title()", "detail"}),
+    ("backend/src/app/platform/rating_versions.py", "compile_refusal", _DYNAMIC): (
+        frozenset({
+            "code.replace('_', ' ').title()", "detail",
+            "_COMPILE_REFUSAL_STATUS.get(code, 422)",
+        }),
         "compile time: an artifact-level error from `compile_bundle`"
         " (test_error_sinks.py `_SINKS`)",
     ),

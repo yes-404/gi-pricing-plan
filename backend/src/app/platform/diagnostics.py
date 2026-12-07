@@ -20,7 +20,8 @@ from app.db.models import DiagnosticsRow, ModelRow
 from app.errors import PlatformError
 from app.platform import modelling as model_service
 from app.platform import transformations as transform_service
-from model_schema import MODEL_SPEC_ADAPTER, Diagnostics, FactorFinerLevels, FieldError
+from app.platform.model_rows import model_spec_of
+from model_schema import Diagnostics, FactorFinerLevels, FieldError
 from pricing_core.modelling.diagnostics import chained_factors
 
 __all__ = [
@@ -42,7 +43,7 @@ async def chained_factor_slugs(
     data (FR-170). A client uses it to tell a model with no finer level from one fitted before
     the finer level was stored (#1506 slice 5).
     """
-    spec = MODEL_SPEC_ADAPTER.validate_python(model.spec)
+    spec = model_spec_of(model)
     factors = await model_service.load_factors(
         session, workspace_id=workspace_id, factor_ids=list(spec.factors)
     )

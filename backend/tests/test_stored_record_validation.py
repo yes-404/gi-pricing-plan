@@ -105,7 +105,10 @@ async def test_a_row_whose_record_does_not_validate_is_refused_never_answered_by
             workspace_id=workspace,
             ref=ref,
         )
-    assert (refused.value.code, refused.value.status_code) == ("BUNDLE_COMPILE_FAILED", 409)
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
     assert [(e["action"], e["after"].get("payload_sha256")) for e in events] == [
         (REFUSAL_ACTION, digest)
     ]
