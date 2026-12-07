@@ -1024,6 +1024,15 @@ class ModelSpecCommon(BaseModel):
                 "(FR-127): a severity response is already the average claim and its count "
                 "is the weight"
             )
+        if (treatment.kind == "excess"
+                and self.response is ResponseKind.BURNING_COST
+                and self.weight.kind != "column"):
+            raise InputFreeError(
+                "an excess loss treatment on a burning-cost response requires the spec's "
+                "weight to be declared as the exposure column (FR-127): the attachment cuts "
+                "the row's average claim, the amount over its claim count, and the amount is "
+                "the response times the exposure, which is never taken as 1"
+            )
         return self
 
 

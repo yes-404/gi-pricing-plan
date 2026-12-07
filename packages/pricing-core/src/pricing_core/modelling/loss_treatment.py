@@ -182,7 +182,8 @@ def treated_response(
     The one read every fit arm and the diagnostics share, so that what an `excess` fit
     estimated and what its diagnostics measure are one response. For `excess` it also reads
     the claim-count column (burning cost only) and the declared weight as the exposure, `1`
-    where no weight is declared; a frame without its claim-count column is refused by name.
+    on a severity response, which reads none; a burning-cost spec with no declared weight and
+    a frame without its claim-count column are refused by name.
     """
     response = data[spec.response_column].cast(pl.Float64).to_numpy()
     treatment = spec.loss_treatment
@@ -201,6 +202,17 @@ def treated_response(
                 terms=["excess"],
             )
         count = data[column].cast(pl.Float64).to_numpy()
+    if spec.response is ResponseKind.BURNING_COST and spec.weight.kind != "column":
+        # The spec's own validator refuses this shape; the fit never takes the exposure as 1.
+        # Imported here: `weights` imports this module.
+        from pricing_core.modelling.weights import WEIGHT_INVALID_CODE
+
+        raise error(
+            WEIGHT_INVALID_CODE,
+            "a burning-cost `excess` loss treatment reads the declared weight as the exposure, "
+            "and this spec declares none (FR-127): the field at fault is `weight`.",
+            terms=["excess"],
+        )
     exposure = (
         data[str(spec.weight.column)].cast(pl.Float64).to_numpy()
         if spec.weight.kind == "column"

@@ -151,13 +151,10 @@ def _non_integer_amount_rows(
     """FR-127 item 3: kept rows whose amount is not an integer (`excess`, burning cost)."""
     if spec.loss_treatment.kind != "excess" or spec.response is not ResponseKind.BURNING_COST:
         return None
-    if spec.response_column not in data.columns:
+    if spec.response_column not in data.columns or spec.weight.kind != "column":
+        # No declared weight: the spec's validator and the fit refuse it (`weight`), never read 1.
         return None
-    exposure = (
-        _weights(data, spec)
-        if spec.weight.kind == "column"
-        else np.ones(data.height, dtype=np.float64)
-    )
+    exposure = _weights(data, spec)
     assert exposure is not None
     response = data[spec.response_column].cast(pl.Float64).to_numpy()
     _, off = recovered_amounts(response, exposure)

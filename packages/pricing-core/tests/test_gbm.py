@@ -716,14 +716,18 @@ def test_an_excess_response_is_the_layer_as_the_model_is_fitted(
     """The capped test's equivalence for `excess`: raw data under the treatment gives the booster
     that hand-transformed data gives under none. Severity: rows whose average claim (a positive
     one) is at or below the attachment are left out. Burning cost, one claim per row: all rows
-    stay. Before this commit the subject raises `LOSS_TREATMENT_UNIMPLEMENTED`."""
+    stay; its exposure is a declared unit weight `w`, on both sides, so the layer is cut on the
+    amount as recorded (#1507, 7479725932). Before this commit the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`."""
     evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
     severity = response is ResponseKind.CLAIM_SEVERITY
     data = _frequency_data().with_columns(
         pl.when(pl.int_range(pl.len()) % 7 == 0).then(9.0)
         .otherwise(pl.col("claim_count")).alias("claim_count"),
         pl.lit(1.0).alias("n"),
+        pl.lit(1.0).alias("w"),
     )
+    weight = {} if severity else {"weight": WeightSpec(kind="column", column="w")}
     treatment = LossTreatment(
         kind="excess", attachment_minor=1, limit_minor=3, evidence_blob=evidence,
         claim_count_column=None if severity else "n",
@@ -734,11 +738,11 @@ def test_an_excess_response_is_the_layer_as_the_model_is_fitted(
         kept = data.filter(~((pl.col("claim_count") > 0.0) & (pl.col("claim_count") <= 1.0)))
     by_hand = kept.with_columns(layer.alias("claim_count"))
     treated = fit_gbm(
-        data, _spec(backend, response=response, loss_treatment=treatment), FACTORS
+        data, _spec(backend, response=response, loss_treatment=treatment, **weight), FACTORS
     )
-    plain = fit_gbm(by_hand, _spec(backend, response=response), FACTORS)
+    plain = fit_gbm(by_hand, _spec(backend, response=response, **weight), FACTORS)
     assert treated.result.booster_blob.sha256 == plain.result.booster_blob.sha256
-    untreated = fit_gbm(data, _spec(backend, response=response), FACTORS)
+    untreated = fit_gbm(data, _spec(backend, response=response, **weight), FACTORS)
     assert untreated.result.booster_blob.sha256 != treated.result.booster_blob.sha256
     assert (treated.result.rows_excluded_at_or_below_attachment is not None) is severity
     if severity:

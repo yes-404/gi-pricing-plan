@@ -32,6 +32,7 @@ from model_schema import (
     LossTreatment,
     OffsetSpec,
     ResponseKind,
+    WeightSpec,
 )
 from model_schema.refs import BlobRef
 
@@ -397,6 +398,7 @@ def test_the_claim_count_column_is_part_of_a_burning_cost_excess_digest() -> Non
         return _spec(
             dataset_version_id=_DATASET, response=ResponseKind.BURNING_COST,
             response_column="burning_cost", family="tweedie", offset=OffsetSpec(kind="none"),
+            weight=WeightSpec(kind="column", column="exposure"),
             loss_treatment=LossTreatment(
                 kind="excess", attachment_minor=500, evidence_blob=_EVIDENCE,
                 claim_count_column=column,

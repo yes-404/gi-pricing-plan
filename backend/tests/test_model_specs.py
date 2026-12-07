@@ -433,7 +433,7 @@ async def test_a_model_offset_whose_source_has_a_model_offset_is_refused_by_vali
 def _excess_spec(response, **treatment):
     from uuid import uuid4
 
-    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind, WeightSpec
 
     return GlmSpec(
         model_family_slug="excess-validation",
@@ -441,6 +441,10 @@ def _excess_spec(response, **treatment):
         response_column="amount",
         response=response,
         offset=OffsetSpec(kind="none"),
+        weight=(
+            WeightSpec(kind="column", column="exposure")
+            if response is ResponseKind.BURNING_COST else WeightSpec()
+        ),
         family="gamma",
         link="log",
         loss_treatment=LossTreatment(
@@ -533,7 +537,7 @@ def _upper_spec(
 ):
     from uuid import uuid4
 
-    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind, WeightSpec
 
     evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
     treatment = (
@@ -550,6 +554,10 @@ def _upper_spec(
         response_column="amount",
         response=ResponseKind(response),
         offset=offset or OffsetSpec(kind="none"),
+        weight=(
+            WeightSpec(kind="column", column="exposure")
+            if response == "burning_cost" else WeightSpec()
+        ),
         family=family,
         link=link,
         loss_treatment=treatment,

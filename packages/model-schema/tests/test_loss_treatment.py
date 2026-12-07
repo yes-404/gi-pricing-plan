@@ -15,7 +15,15 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
-from model_schema import BlobRef, GbmSpec, GlmSpec, LossTreatment, OffsetSpec, ResponseKind
+from model_schema import (
+    BlobRef,
+    GbmSpec,
+    GlmSpec,
+    LossTreatment,
+    OffsetSpec,
+    ResponseKind,
+    WeightSpec,
+)
 
 #: The bound, spelled out; one test pins `model_schema.money`'s constant to it.
 BOUND = 2**53 - 1
@@ -242,9 +250,44 @@ def test_the_claim_count_column_is_refused_on_a_severity_response() -> None:
 def test_the_claim_count_column_is_accepted_on_a_burning_cost_response() -> None:
     spec = _glm(
         response=ResponseKind.BURNING_COST, family="tweedie",
+        weight=WeightSpec(kind="column", column="exposure"),
         loss_treatment=LossTreatment(**_excess(claim_count_column="claim_count")),
     )
     assert spec.loss_treatment.claim_count_column == "claim_count"
+
+
+@pytest.mark.req("FR-127")
+def test_a_burning_cost_excess_spec_with_no_declared_weight_is_refused_naming_the_weight() -> None:
+    """The decision of 2026-12-07 (#1507, 7479725932): the exposure a burning-cost `excess` cuts by
+    is the declared weight, so a spec without one is refused rather than read with exposure 1."""
+    with pytest.raises(ValidationError) as caught:
+        _glm(
+            response=ResponseKind.BURNING_COST, family="tweedie",
+            loss_treatment=LossTreatment(**_excess(claim_count_column="claim_count")),
+        )
+    message = _messages(caught.value)
+    assert "weight" in message
+    assert "100000" not in message
+
+
+@pytest.mark.req("FR-127")
+def test_the_weight_rule_holds_on_the_gbm_arm() -> None:
+    from model_schema import GbmFunctionRef
+
+    base: dict[str, Any] = {
+        "model_type": "xgboost", "model_family_slug": "motor-burning-cost",
+        "dataset_version_id": uuid4(), "response_column": "burning_cost",
+        "response": ResponseKind.BURNING_COST, "offset": OffsetSpec(kind="none"),
+        "objective": GbmFunctionRef(kind="builtin", name="reg:tweedie"),
+        "categorical_handling": "native", "hyperparameters": {"num_boost_round": 10},
+        "offset_acknowledgement": "a burning cost is already per unit of exposure",
+        "loss_treatment": LossTreatment(**_excess(claim_count_column="claim_count")),
+    }
+    weighted = GbmSpec(**base, weight=WeightSpec(kind="column", column="exposure"))
+    assert weighted.weight.kind == "column"
+    with pytest.raises(ValidationError) as caught:
+        GbmSpec(**base)
+    assert "weight" in _messages(caught.value)
 
 
 @pytest.mark.req("FR-127")

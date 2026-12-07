@@ -577,3 +577,70 @@ def test_the_probability_of_exceeding_is_the_rows_event_weighted_by_its_claim_co
     assert p == pytest.approx(2 / 3, rel=1e-5)
     assert combined == pytest.approx(600.0, rel=1e-5)
     assert combined != pytest.approx(400.0, rel=1e-2)
+
+
+#: The worked case of the decision of 2026-12-07 (#1507, 7479725932): a burning cost of 1 600, the
+#: amount 800 over an exposure of 0.5, one claim, attachment 1 000. The average claim is 800, so the
+#: layer above 1 000 is 0; cut per unit of exposure instead, it would read 600.
+WORKED = {"amount": [1_600.0], "exposure": [0.5], "n": [1.0]}
+
+
+@pytest.mark.req("FR-127")
+def test_the_worked_case_with_its_exposure_as_the_weight_cuts_the_average_claim() -> None:
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    spec = _burning_spec(_excess(1_000, None, "n"))
+    got = treated_response(pl.DataFrame(WORKED), spec, GlmFitError)
+    assert got.tolist() == [0.0]
+
+
+@pytest.mark.req("FR-127")
+def test_a_burning_cost_excess_with_no_declared_weight_is_refused_at_the_fit() -> None:
+    """The guard behind the spec's own refusal: the fit never takes the exposure as 1 (7479725932).
+
+    The spec is built past its validator, which refuses it first, so that this read is reached."""
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    weighted = _burning_spec(_excess(1_000, None, "n"))
+    unweighted = weighted.model_copy(update={"weight": WeightSpec()})
+    with pytest.raises(GlmFitError) as refused:
+        treated_response(pl.DataFrame(WORKED), unweighted, GlmFitError)
+    assert refused.value.code == "DECLARED_WEIGHT_INVALID"
+    message = str(refused.value)
+    assert "weight" in message
+    assert "1600" not in message
+    assert "1000" not in message
+
+
+def _capped(cap: int) -> LossTreatment:
+    return LossTreatment(kind="capped", cap_minor=cap, restoration_loading=1.0)
+
+
+@pytest.mark.req("FR-127")
+def test_a_capped_burning_cost_reads_no_exposure_so_a_weight_changes_nothing() -> None:
+    """Why the worked case cannot arise for `capped`: the cap acts on the response itself
+    (`00` §2, "Average claim"), so the declared weight is never read by the treatment."""
+    from pricing_core.modelling.loss_treatment import treated_response
+
+    data = pl.DataFrame(WORKED)
+    weighted = _burning_spec(_capped(1_000))
+    unweighted = _spec(ResponseKind.BURNING_COST, _capped(1_000))
+    assert unweighted.weight.kind == "none"
+    assert treated_response(data, weighted, GlmFitError).tolist() == [1_000.0]
+    assert treated_response(data, unweighted, GlmFitError).tolist() == [1_000.0]
+
+
+@pytest.mark.req("FR-127")
+def test_the_lower_part_of_a_splice_selects_the_same_rows_with_and_without_a_weight() -> None:
+    """Why the worked case cannot arise for a splice: `spliced` is a severity treatment only, and
+    a severity response is the average claim itself, compared with the splice point unread by
+    any exposure."""
+    data = pl.DataFrame({"amount": [800.0, 1_600.0, 400.0], "n": [1.0, 1.0, 1.0]})
+    splice = LossTreatment(
+        kind="spliced", attachment_minor=1_000, excess_model="model:upper@1",
+        exceed_model="model:exceed@1", evidence_blob=EVIDENCE,
+    )
+    weighted = drop_zero_weight_rows(data, _severity_spec(splice))
+    unweighted = drop_zero_weight_rows(data, _spec(ResponseKind.CLAIM_SEVERITY, splice))
+    assert weighted.keep.tolist() == unweighted.keep.tolist() == [True, False, True]
+    assert weighted.excluded_above_splice_point == unweighted.excluded_above_splice_point == 1
