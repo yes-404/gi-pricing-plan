@@ -37,6 +37,8 @@ from app.db.models import (
     ApprovalPolicyRow,
     ApprovalRequestRow,
     AuditEventRow,
+    DatasetRow,
+    EnvironmentRow,
     RoleAssignmentRow,
     RoleRow,
 )
@@ -54,6 +56,7 @@ from model_schema import (
     JobSource,
     Permission,
     Principal,
+    ScopeType,
 )
 
 __all__ = [
@@ -649,7 +652,8 @@ async def _check_approver_role(
     if entry is None:
         return
 
-    held = await _roles_of(session, workspace_id, approver)
+    resource = await approval_resource(session, workspace_id, row)
+    held = await _roles_of(session, workspace_id, approver, resource)
     if not held & set(entry.approver_roles):
         raise PlatformError(
             "PERMISSION_DENIED",
@@ -660,9 +664,49 @@ async def _check_approver_role(
         )
 
 
+async def approval_resource(
+    session: AsyncSession, workspace_id: UUID, row: ApprovalRequestRow
+) -> rbac.ResourceRef | None:
+    """The resource a request is about, for the scope of a role assignment (FR-345).
+
+    A `deployment` request is about the Environment it names, and a `dataset_version` request
+    about the Dataset the version belongs to. Every other approvable type has no scope kind
+    that identifies it, so it has no resource and only a workspace-wide assignment covers it
+    (`rbac._covers`: a scoped assignment covers nothing when there is no resource). A resource
+    that cannot be found has none either, so the check stays closed.
+    """
+    if row.artifact_type == "deployment" and row.environment is not None:
+        environment_id = (
+            await session.execute(
+                select(EnvironmentRow.id).where(EnvironmentRow.slug == row.environment)
+            )
+        ).scalar_one_or_none()
+        if environment_id is None:
+            return None
+        return rbac.ResourceRef(scope_type=ScopeType.ENVIRONMENT, scope_id=environment_id)
+    if row.artifact_type == "dataset_version":
+        dataset_id = (
+            await session.execute(
+                select(DatasetRow.id).where(
+                    DatasetRow.workspace_id == workspace_id,
+                    DatasetRow.slug == ArtifactRef.parse(row.artifact_ref).slug,
+                )
+            )
+        ).scalar_one_or_none()
+        if dataset_id is None:
+            return None
+        return rbac.ResourceRef(scope_type=ScopeType.DATASET, scope_id=dataset_id)
+    return None
+
+
 async def _roles_of(
-    session: AsyncSession, workspace_id: UUID, principal: Principal
+    session: AsyncSession,
+    workspace_id: UUID,
+    principal: Principal,
+    resource: rbac.ResourceRef | None,
 ) -> set[str]:
+    """The roles the principal holds for `resource`: an assignment counts where its scope
+    covers it (`rbac._covers`), and not when it is revoked or expired."""
     now = datetime.now(UTC)
     rows = (
         await session.execute(
@@ -678,7 +722,8 @@ async def _roles_of(
     return {
         role.slug
         for assignment, role in rows
-        if assignment.expires_at is None or assignment.expires_at > now
+        if (assignment.expires_at is None or assignment.expires_at > now)
+        and rbac._covers(assignment, resource)
     }
 
 

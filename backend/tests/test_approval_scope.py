@@ -1,0 +1,434 @@
+"""The approver-role check of an approval decision reads the scope of a role assignment
+(`06` FR-345, FR-354).
+
+A role assignment counts for a request only where its scope covers the request's resource:
+a workspace-wide assignment covers every request, a scoped one only its own kind and id. A
+`deployment` request is about an Environment, a `dataset_version` request about a Dataset, and
+every other approvable type has no resource a scope kind identifies, so only a workspace-wide
+assignment covers it.
+
+Every principal here holds `approval:decide` through a workspace-wide `approver` assignment, and
+the policy under test names `deployer` as the role that may decide: the role check alone decides
+each outcome, never the permission. The assignments are written through the owner's seam
+(`seed_as_owner`), as `test_approvals.py` does, because the application role holds no INSERT on
+the table.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+import pytest
+from backend.tests.conftest_db import seed_as_owner
+from backend.tests.test_approvals import _no_evidence_authors, _user
+from sqlalchemy import func, select
+
+from app.db.models import (
+    ApprovalDecisionRow,
+    ApprovalPolicyRow,
+    ApprovalRequestRow,
+    AuditEventRow,
+    DatasetRow,
+    EnvironmentRow,
+    RoleAssignmentRow,
+    RoleRow,
+)
+from app.db.session import Database
+from app.errors import PlatformError
+from app.platform import approvals, environments, rbac
+from model_schema import (
+    ApprovalPolicy,
+    ApprovalPolicyEntry,
+    ArtifactRef,
+    DecisionKind,
+    EnvironmentCreate,
+    JobSource,
+    Principal,
+    ScopeType,
+    new_uuid7,
+)
+
+#: The artifact types no scope kind identifies, each with the reference its request carries.
+NO_SCOPE_KIND = {
+    "model": "model:scope-case@1",
+    "custom_objective": "custom_objective:scope-case@1",
+    "custom_metric": "custom_metric:scope-case@1",
+    "peril_structure": "peril_structure:scope-case@1",
+    "rating_version": "rating_version:scope-case@1",
+    "validation_rule": "validation_rule:scope-case@1",
+}
+
+
+async def _grant(
+    database: Database,
+    workspace_id: UUID,
+    principal: Principal,
+    role: str,
+    *,
+    scope_type: ScopeType = ScopeType.WORKSPACE,
+    scope_id: UUID | None = None,
+    revoked: bool = False,
+    expires_in: timedelta | None = None,
+) -> None:
+    async def seed(session) -> None:  # type: ignore[no-untyped-def]
+        await rbac.seed_builtin_roles(session, workspace_id)
+        role_row = (
+            await session.execute(
+                select(RoleRow).where(RoleRow.workspace_id == workspace_id, RoleRow.slug == role)
+            )
+        ).scalar_one()
+        session.add(
+            RoleAssignmentRow(
+                workspace_id=workspace_id,
+                principal_kind="user",
+                principal_id=principal.id,
+                role_id=role_row.id,
+                scope_type=scope_type.value,
+                scope_id=scope_id,
+                revoked_at=datetime.now(UTC) if revoked else None,
+                expires_at=datetime.now(UTC) + expires_in if expires_in is not None else None,
+            )
+        )
+
+    await seed_as_owner(seed)
+
+
+async def _approver(database: Database, workspace_id: UUID, label: str = "p") -> Principal:
+    """A principal that holds `approval:decide` and nothing the policy below names."""
+    principal = _user(label)
+    await _grant(database, workspace_id, principal, "approver")
+    return principal
+
+
+async def _environment(database: Database, workspace_id: UUID, label: str) -> tuple[str, UUID]:
+    slug = f"scope-{label}-{new_uuid7().hex[-8:]}"
+    await environments.create_environment(
+        database,
+        workspace_id,
+        _user("admin"),
+        EnvironmentCreate(slug=slug, name=slug, promotion_order=900 + len(label)),
+    )
+    async with database.session() as session:
+        env_id = (
+            await session.execute(select(EnvironmentRow.id).where(EnvironmentRow.slug == slug))
+        ).scalar_one()
+    return slug, env_id
+
+
+async def _dataset(database: Database, workspace_id: UUID) -> tuple[str, UUID]:
+    slug = f"scope-ds-{new_uuid7().hex[-8:]}"
+    dataset_id = new_uuid7()
+
+    async def seed(session) -> None:  # type: ignore[no-untyped-def]
+        session.add(
+            DatasetRow(
+                id=dataset_id, workspace_id=workspace_id, slug=slug, name=slug, owner_id=new_uuid7()
+            )
+        )
+
+    await seed_as_owner(seed)
+    return slug, dataset_id
+
+
+async def _policy(
+    database: Database, workspace_id: UUID, entries: list[ApprovalPolicyEntry]
+) -> None:
+    """A policy that names `deployer` for each of `entries`, replacing the workspace's."""
+    async with database.unit_of_work() as session:
+        session.add(
+            ApprovalPolicyRow(
+                workspace_id=workspace_id,
+                policy=ApprovalPolicy(policies=tuple(entries)).model_dump(mode="json"),
+            )
+        )
+
+
+def _entry(artifact_type: str, environment: str | None = None) -> ApprovalPolicyEntry:
+    return ApprovalPolicyEntry(
+        artifact_type=artifact_type,
+        environment=environment,
+        approvers_required=1,
+        approver_roles=("deployer",),
+    )
+
+
+async def _request(
+    database: Database,
+    workspace_id: UUID,
+    ref: ArtifactRef,
+    environment: str | None = None,
+) -> UUID:
+    """One request in review, by a principal who is neither the author nor a decider here."""
+    submitter = _user("submitter")
+    async with database.unit_of_work() as session:
+        from app.platform import audit
+
+        await audit.record(
+            session,
+            workspace_id=workspace_id,
+            actor=_user("author"),
+            source=JobSource.API,
+            action=approvals.CREATION_ACTIONS[ref.type],
+            entity_ref=str(ref),
+        )
+        row = await approvals.submit(
+            session,
+            workspace_id=workspace_id,
+            submitter=submitter,
+            artifact_ref=ref,
+            change_summary="FR-345 scope table.",
+            environment=environment,
+        )
+        return row.id
+
+
+async def _decide(
+    database: Database, workspace_id: UUID, request_id: UUID, approver: Principal
+) -> ApprovalRequestRow:
+    async with database.unit_of_work() as session:
+        return await approvals.decide(
+            session,
+            evidence_authors=_no_evidence_authors,
+            workspace_id=workspace_id,
+            request_id=request_id,
+            approver=approver,
+            decision=DecisionKind.APPROVE,
+        )
+
+
+async def _decisions(database: Database, request_id: UUID) -> int:
+    async with database.session() as session:
+        return int(
+            await session.scalar(
+                select(func.count())
+                .select_from(ApprovalDecisionRow)
+                .where(ApprovalDecisionRow.request_id == request_id)
+            )
+            or 0
+        )
+
+
+async def _status(database: Database, request_id: UUID) -> str:
+    async with database.session() as session:
+        row = await session.get(ApprovalRequestRow, request_id)
+        assert row is not None
+        return str(row.status)
+
+
+async def _refused(
+    database: Database, workspace_id: UUID, request_id: UUID, approver: Principal
+) -> PlatformError:
+    """The role check refuses, and nothing was recorded: no decision row, the request open."""
+    with pytest.raises(PlatformError) as refusal:
+        await _decide(database, workspace_id, request_id, approver)
+    assert (refusal.value.status_code, refusal.value.code) == (403, "PERMISSION_DENIED")
+    assert await _decisions(database, request_id) == 0
+    assert await _status(database, request_id) == "review"
+    return refusal.value
+
+
+async def _two_environments(
+    database: Database, workspace_id: UUID
+) -> tuple[tuple[str, UUID], tuple[str, UUID], UUID, UUID]:
+    """Environments A and B, the policy naming `deployer` for both, and one request for each."""
+    env_a, env_b = await _environment(database, workspace_id, "a"), await _environment(
+        database, workspace_id, "b"
+    )
+    await _policy(
+        database, workspace_id, [_entry("deployment", env_a[0]), _entry("deployment", env_b[0])]
+    )
+    request_a = await _request(
+        database, workspace_id, ArtifactRef.parse(f"deployment:{env_a[0]}@1"), env_a[0]
+    )
+    request_b = await _request(
+        database, workspace_id, ArtifactRef.parse(f"deployment:{env_b[0]}@1"), env_b[0]
+    )
+    return env_a, env_b, request_a, request_b
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_role_assigned_at_one_environment_decides_within_that_environment_only(
+    database: Database, workspace_id: UUID
+) -> None:
+    (_, env_a_id), _env_b, request_a, request_b = await _two_environments(database, workspace_id)
+    principal = await _approver(database, workspace_id)
+    await _grant(
+        database,
+        workspace_id,
+        principal,
+        "deployer",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_a_id,
+    )
+
+    await _refused(database, workspace_id, request_b, principal)
+    decided = await _decide(database, workspace_id, request_a, principal)
+
+    assert decided.status == "approved"
+    assert await _decisions(database, request_a) == 1
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_principal_without_the_role_is_refused_in_every_environment(
+    database: Database, workspace_id: UUID
+) -> None:
+    """Control: the approver role alone names nothing the policy accepts."""
+    _a, _b, request_a, request_b = await _two_environments(database, workspace_id)
+    principal = await _approver(database, workspace_id)
+
+    await _refused(database, workspace_id, request_a, principal)
+    await _refused(database, workspace_id, request_b, principal)
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_workspace_wide_assignment_decides_in_every_environment(
+    database: Database, workspace_id: UUID
+) -> None:
+    _a, _b, request_a, request_b = await _two_environments(database, workspace_id)
+    principal = await _approver(database, workspace_id)
+    await _grant(database, workspace_id, principal, "deployer")
+
+    assert (await _decide(database, workspace_id, request_a, principal)).status == "approved"
+    assert (await _decide(database, workspace_id, request_b, principal)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_scoped_and_a_workspace_wide_assignment_each_count_where_they_cover(
+    database: Database, workspace_id: UUID
+) -> None:
+    """One principal, two assignments of the role: the scoped one is not widened and the
+    workspace-wide one is not narrowed."""
+    (_, env_a_id), _b, request_a, request_b = await _two_environments(database, workspace_id)
+    principal = await _approver(database, workspace_id)
+    await _grant(
+        database,
+        workspace_id,
+        principal,
+        "deployer",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_a_id,
+    )
+    await _grant(database, workspace_id, principal, "deployer")
+
+    assert (await _decide(database, workspace_id, request_a, principal)).status == "approved"
+    assert (await _decide(database, workspace_id, request_b, principal)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+@pytest.mark.parametrize("how", ["revoked", "expired"])
+async def test_an_assignment_that_is_revoked_or_expired_counts_nowhere(
+    database: Database, workspace_id: UUID, how: str
+) -> None:
+    """The filters the scope check sits beside are unchanged, in scope and out of it."""
+    (_, env_a_id), _b, request_a, request_b = await _two_environments(database, workspace_id)
+    principal = await _approver(database, workspace_id)
+    await _grant(
+        database,
+        workspace_id,
+        principal,
+        "deployer",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_a_id,
+        revoked=how == "revoked",
+        expires_in=timedelta(seconds=-60) if how == "expired" else None,
+    )
+
+    await _refused(database, workspace_id, request_a, principal)
+    await _refused(database, workspace_id, request_b, principal)
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_role_assigned_at_one_dataset_decides_within_that_dataset_only(
+    database: Database, workspace_id: UUID
+) -> None:
+    (slug_a, dataset_a), (slug_b, _dataset_b) = (
+        await _dataset(database, workspace_id),
+        await _dataset(database, workspace_id),
+    )
+    await _policy(database, workspace_id, [_entry("dataset_version")])
+    request_a = await _request(
+        database, workspace_id, ArtifactRef.parse(f"dataset_version:{slug_a}@1")
+    )
+    request_b = await _request(
+        database, workspace_id, ArtifactRef.parse(f"dataset_version:{slug_b}@1")
+    )
+    principal = await _approver(database, workspace_id)
+    await _grant(
+        database,
+        workspace_id,
+        principal,
+        "deployer",
+        scope_type=ScopeType.DATASET,
+        scope_id=dataset_a,
+    )
+
+    await _refused(database, workspace_id, request_b, principal)
+    assert (await _decide(database, workspace_id, request_a, principal)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+@pytest.mark.parametrize("artifact_type", sorted(NO_SCOPE_KIND))
+@pytest.mark.parametrize("scope_kind", [ScopeType.ENVIRONMENT, ScopeType.DATASET])
+async def test_a_request_no_scope_kind_identifies_accepts_a_workspace_wide_assignment_only(
+    database: Database, workspace_id: UUID, artifact_type: str, scope_kind: ScopeType
+) -> None:
+    await _policy(database, workspace_id, [_entry(artifact_type)])
+    request_id = await _request(
+        database, workspace_id, ArtifactRef.parse(NO_SCOPE_KIND[artifact_type])
+    )
+    scoped = await _approver(database, workspace_id, "scoped")
+    resource = (
+        (await _environment(database, workspace_id, "x"))[1]
+        if scope_kind is ScopeType.ENVIRONMENT
+        else (await _dataset(database, workspace_id))[1]
+    )
+    await _grant(
+        database, workspace_id, scoped, "deployer", scope_type=scope_kind, scope_id=resource
+    )
+    wide = await _approver(database, workspace_id, "wide")
+    await _grant(database, workspace_id, wide, "deployer")
+
+    await _refused(database, workspace_id, request_id, scoped)
+    await _decide(database, workspace_id, request_id, wide)
+
+    assert await _decisions(database, request_id) == 1
+
+
+@pytest.mark.req("FR-345")
+async def test_the_refusal_writes_no_decision_event(
+    database: Database, workspace_id: UUID
+) -> None:
+    """Nothing is audited for a decision that was not recorded."""
+    (_, env_a_id), (slug_b, _), _request_a, request_b = await _two_environments(
+        database, workspace_id
+    )
+    principal = await _approver(database, workspace_id)
+    await _grant(
+        database,
+        workspace_id,
+        principal,
+        "deployer",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_a_id,
+    )
+    await _refused(database, workspace_id, request_b, principal)
+
+    async with database.session() as session:
+        events = await session.scalar(
+            select(func.count())
+            .select_from(AuditEventRow)
+            .where(
+                AuditEventRow.workspace_id == workspace_id,
+                AuditEventRow.action.like("approval_request.%"),
+                AuditEventRow.entity_ref == f"deployment:{slug_b}@1",
+            )
+        )
+    assert events == 0
