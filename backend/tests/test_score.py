@@ -64,9 +64,14 @@ SCORE_URL = "/api/v1/score"
 #: a ref naming a version the fixture does not create would 404, and a 404 in the happy
 #: path reads like a broken resolver rather than a wrong constant.
 SCORED_REF = "rating_version:minimal-rv@1"
-# 13 digits: no hyphenated uuid holds a run of digits that long,
-# so no id in a response can contain it.
-INPUT_SENTINEL = 9_876_543_210_123
+# The float path's fee is `premium_in + 0.5`, so every form of it (the float, its int, its
+# floor or ceiling, a half-even or half-up rounding, a formatted string) holds the input or
+# the input plus one. The input ends in 5, so both hold its first 13 digits, and the guard
+# looks for those. No hyphenated uuid holds a run of 13 digits. The 500 body's `trace_id` is
+# `token_hex(16)`, 32 hex characters with no hyphen: it holds a given 13-digit run with a
+# chance of about 20 x 16^-13 = 4.4e-15 a run.
+INPUT_SENTINEL = 98_765_432_101_235
+INPUT_GUARD = str(INPUT_SENTINEL)[:13]
 
 
 @pytest.fixture
@@ -1495,7 +1500,7 @@ def test_the_float_path_fails_the_route_level_fee_assert(
     assert response.status_code == 500, response.text
     assert response.json()["code"] == "INTERNAL_ERROR"
     assert response.json()["code"] not in score_module._PER_QUOTE_CODES
-    assert str(INPUT_SENTINEL) not in response.text
+    assert INPUT_GUARD not in response.text
 
 
 # --------------------------------------------------------------------------------------
