@@ -78,8 +78,8 @@ async def _insert_a_role_and_an_assignment(connection: AsyncConnection) -> None:
     await connection.execute(
         text(
             "INSERT INTO role_assignments "
-            "(id, workspace_id, principal_kind, principal_id, role_id, scope_type) "
-            "VALUES (:id, :ws, 'user', :principal, :role, 'workspace')"
+            "(id, workspace_id, principal_kind, principal_id, role_id, scope_type, break_glass) "
+            "VALUES (:id, :ws, 'user', :principal, :role, 'workspace', false)"
         ),
         {"id": new_uuid7(), "ws": workspace_id, "principal": new_uuid7(), "role": role_id},
     )
@@ -109,18 +109,20 @@ async def test_the_application_role_can_insert_a_role_and_an_assignment(
 @pytest.mark.parametrize("table", WRITABLE)
 @pytest.mark.parametrize(
     "statement",
-    ["UPDATE {t} SET builtin = builtin WHERE false", "DELETE FROM {t} WHERE false"],
+    ["UPDATE {t} SET {c} = {c} WHERE false", "DELETE FROM {t} WHERE false"],
     ids=["update", "delete"],
 )
 async def test_the_application_role_cannot_update_or_delete_on_the_two_tables(
     database: Database, table: str, statement: str
 ) -> None:
     """T2. The privilege check runs before any row is read, so a statement that matches nothing is
-    refused all the same: `insufficient_privilege` (42501)."""
+    refused all the same: `insufficient_privilege` (42501). The UPDATE names a column its own table
+    has: a missing column is refused at parse (42703), which would not test the privilege."""
+    column = {"roles": "builtin", "role_assignments": "break_glass"}[table]
     async with database.engine.connect() as connection:
         transaction = await connection.begin()
         try:
-            assert await _refused(connection, statement.format(t=table)) == "42501"
+            assert await _refused(connection, statement.format(t=table, c=column)) == "42501"
         finally:
             await transaction.rollback()
 
