@@ -7,6 +7,9 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
 
 ### Changed
 
+- **A Model whose Dataset Version was validated by a run of a Rule Set version with an unapproved or missing member is now refused final approval with `409 RULE_NOT_APPROVED`; it was approved before.**
+  The check reads the report the Dataset Version stores as its `validation_report_id`, the Rule Set version that report names, and each enabled member of it: a member whose rule is missing from the workspace, or whose rule is not `approved` today, refuses. The refusal names each offending rule. It runs inside the approval decision, in its transaction, at final approval only; the Model and its approval request stay in `review`, and no stored Dataset Version or report is rewritten. A Model already approved is not changed. A rule approved after the run is not examined by this check (FR-50).
+- **The checkpoint of a batch scoring run gained parts in its key, and earlier checkpoints are not read.** A chunk is now stored under the bundle, the Rating Version reference, the scored table, the chunk size, the Dataset Version, the chunk index and the worker's version and build. A run that was cancelled before the upgrade is scored again in full, and a run resumed after a deploy scores again the chunks an earlier build wrote. No sweeper exists: chunks stored under the earlier format, and the chunks of a cancelled run left under a build that is no longer deployed, stay in the scratch store and are not read.
 - **The generated cases of a regression run now draw a `string` input that declares a `domain` from that domain, as they do for an `enum`, keeping the values its `pattern` accepts; they drew arbitrary text before. The generator version a run records is now `<hypothesis version>+gen2` (it was the bare `hypothesis` version), so a run recorded earlier no longer matches the installed generator and its cases are not regenerated from its seed.** A recorded run keeps the cases it stored and still replays. A domain none of whose values matches its pattern refuses the generation, naming the input. (#1715)
 - **`POST /api/v1/custom-objectives` and `POST /api/v1/custom-metrics` now refuse a JSON boolean or a numeric string as a template parameter in `params` with `422`; they coerced `true` to `1` and `"5"` to `5` before.** Send a JSON number: an integer for a money-kind parameter (integer minor units, so `{"cap": 1000}` stays an integer), a number for any other (#1904).
 - **`POST /api/v1/models`, `POST /api/v1/model-specs/validate` and `POST /api/v1/peril-structures` now refuse an `evidence_blob` that is absent or that the workspace cannot read, with `422 EVIDENCE_BLOB_UNREADABLE`;** they accepted any digest before. Upload the evidence first. Stored models and structures are not re-checked (FR-127, FR-189).
@@ -86,6 +89,17 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   schema or the published contract only, unless it is declared with a reason** (Part of #1918; no
   contract file changes). It lists the 85 such paths that exist today, each with the side it is on, which a test recomputes. A change that adds a nested
   property to one side only now fails the guard.
+
+- **The expanded size and the entry count of an uploaded workbook (`.xlsx`) are now bounded before a reader opens it** (Closes #2035; FR-2188, NFR-2189).
+  The source preview, the ingestion job and the rate-table import refuse with `422` an archive the
+  standard library cannot read to its end (more than 2,000 entries, duplicate or overlapping
+  entries, an encrypted entry, a compression method other than stored or deflate, a size the data
+  does not match) and with `413 REJECT_RATE_EXCEEDED` one that expands past the limit: the new
+  setting `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` (default 128 MiB), or 32 MiB for a rate-table import.
+  A `.xlsx.gz` or `.xlsx.zst` is held to the same limit. A workbook is read off the request loop on
+  a bounded pool; when it is full the answer is the new `503 UPLOAD_READ_BUSY` with `Retry-After`.
+  The re-written copy is a temporary file in the default temporary directory (deflated, removed when
+  the read ends); on a host whose temporary directory is memory-backed it costs memory up to the limit.
 
 ### Security
 

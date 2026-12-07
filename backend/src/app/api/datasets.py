@@ -53,7 +53,7 @@ from app.api.pagination import (
 )
 from app.api.responses import problems
 from app.data import ingestion
-from app.data.formats import read_tabular
+from app.data.formats import read_tabular_off_loop
 from app.db.models import (
     DatasetRow,
     DatasetVersionRow,
@@ -208,10 +208,11 @@ def _source_view(row: SourceRow) -> SourceView:
 @router.post(
     "/sources/{source_id}/preview",
     summary="Preview a source without creating a version",
-    responses=problems(401, 403, 404, 413, 422),
+    responses=problems(401, 403, 404, 413, 422, 503),
 )
 async def preview_source(
     source_id: UUID,
+    request: Request,
     caller: WriteDatasets,
     database: DatabaseDep,
     file: Annotated[UploadFile, File()],
@@ -240,7 +241,11 @@ async def preview_source(
     if source is None:
         raise PlatformError("NOT_FOUND", "Source not found", 404, f"No source {source_id}.")
 
-    frame = read_tabular(await file.read(), file.filename or "upload.csv")
+    frame = await read_tabular_off_loop(
+        await file.read(),
+        file.filename or "upload.csv",
+        xlsx_limit_mib=request.app.state.settings.upload_xlsx_max_expanded_mib,
+    )
     mapping = normalise_columns(frame.columns)
     frame = frame.rename(mapping.rename_map)
     inferred = infer_schema(frame)

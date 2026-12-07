@@ -288,6 +288,13 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   proxy never answers first: nginx's default of 1 MiB would return its own HTML `413`. A tested
   default is held to both files; **a deployer who raises `GIP_MAX_UPLOAD_BODY_MIB` raises both
   nginx values to the new limit plus 1 MiB**, and nothing in the stack does it for them.
+- **Workbook expansion limit** (FR-2188): a workbook upload is refused with `413` once its
+  contents expand past `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` in total (default 128, at most 2048);
+  a `.xlsx.gz` or `.xlsx.zst` is held to the same limit, and a rate-table import to 32 MiB. The
+  limit is applied to the compressed upload after the body limit above, so it needs no proxy
+  change. Set `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` on the API and on the worker: the worker reads its
+  own environment. A read waits for one of a few reader threads: when they are all busy the API answers
+  `503` `UPLOAD_READ_BUSY` with `Retry-After: 5`.
 - **`worker`** runs Celery with a container `mem_limit`; a Job's own `resource_budget.memory_gb`
   is checked inside the process and fails the Job naming the budget (FR-412, FR-415).
 - **`scheduler`** is the Celery beat process (FR-432, FR-413, FR-406): the outbox relay is a beat
@@ -303,6 +310,12 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
 
 `deploy/docker-compose.isolated.yml` is for the runtime tests: it publishes the backing services
 on ephemeral ports so a test project cannot collide with the dev stack.
+
+## Thread count of a model fit
+
+A GLM fit uses the OpenMP thread pool of the `glum` library. The pool is the number of CPUs the process may use, unless `OMP_NUM_THREADS` is set. Measured on 6 December 2026 with glum 3.5.0 on main da6dde970: a negative-binomial fit of 8,000 rows (the `test_glm.py` family book) is **refused** with `GLM_DID_NOT_CONVERGE` when the pool is one thread, whether `OMP_NUM_THREADS=1` is set or only one CPU is visible to the process; at 2, 4 or 8 threads it converges in 4 iterations. A fit of the same books for Poisson, gamma, inverse-Gaussian, Tweedie, binomial and Gaussian converges at 1, 2, 4 and 8 threads, and where a fit converges its coefficients agree between pool sizes to 5.6e-16. With one visible CPU and `OMP_NUM_THREADS` set to 2 or 4, the negative-binomial fit converges as well. The compose file and the image set no thread variable, and the worker services limit memory only (no CPU limit). The test suite and CI fit at 4 threads because the root `conftest.py` sets 4 when no variable is set. This was not measured in a container, on data larger than the test books, or with more than one factor (issue #2009).
+
+**What to do today:** give a fit two or more threads. Set `OMP_NUM_THREADS` to 2 or more (the tests use 4) in the environment of the worker that runs fits (for example in the shared `x-gip-env` block of `deploy/docker-compose.yml`, which the worker services share), and do not run a fit on a process with one visible CPU without it.
 
 ## The audit anchor signing key (FR-373)
 

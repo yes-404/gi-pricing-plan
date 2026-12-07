@@ -187,6 +187,12 @@ class Settings(BaseSettings):
     # default + 1 MiB; raising it here means raising them (a test holds the default to both).
     max_upload_body_mib: Annotated[int, Field(ge=1, le=1024)] = 64
 
+    # FR-2188 (#2035): what an uploaded workbook may expand to, in total, in MiB. The expanded size
+    # and the entry count of the archive are bounded before a reader opens it. The rate-table
+    # import has its own lower limit, a constant (`app.data.xlsx_bound`).
+    # At most the decompressed-size cap of the compressed formats (`app.data.formats`), 2 GiB.
+    upload_xlsx_max_expanded_mib: Annotated[int, Field(ge=1, le=2048)] = 128
+
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     # FR-391 / NFR-461: the platform refuses to start in prod without TLS termination.

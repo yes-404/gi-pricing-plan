@@ -570,7 +570,8 @@ async def test_a_client_can_no_longer_assert_that_the_artifact_is_not_live(
     client: TestClient, database: Database, workspace_id, submitter_headers, approver_headers
 ) -> None:
     """The field is gone and the body keeps `extra="forbid"` (`PL-1392` C11): a client still
-    sending `artifact_is_live: false` is refused 422 naming the field, and nothing withdraws."""
+    sending `artifact_is_live: false` is refused 422 (the key itself is not echoed: it is named
+    `<key>`), and nothing withdraws."""
     created = await _a_deployed_rating_version_request(
         client, database, workspace_id, submitter_headers
     )
@@ -581,7 +582,12 @@ async def test_a_client_can_no_longer_assert_that_the_artifact_is_not_live(
     )
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "VALIDATION_FAILED"
-    assert "artifact_is_live" in response.text
+    # A key the sender chose is not echoed back: the 422 names it `<key>` (#1713), still an
+    # `extra_forbidden` refusal of that one key.
+    assert [(e["field"], e["code"]) for e in response.json()["errors"]] == [
+        ("<key>", "EXTRA_FORBIDDEN")
+    ]
+    assert "artifact_is_live" not in response.text
     still = client.get(f"/api/v1/approval-requests/{created['id']}", headers=approver_headers)
     assert still.json()["status"] == "review"
 
