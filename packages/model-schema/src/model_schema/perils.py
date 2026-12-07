@@ -43,7 +43,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from model_schema.input_free import InputFreeError, identifier
-from model_schema.money import DecimalStr, MoneyMinor, SchemaDecimal
+from model_schema.money import (
+    MONEY_MINOR_FLOAT_EXACT_MAX,
+    DecimalStr,
+    MoneyMinor,
+    SchemaDecimal,
+)
 from model_schema.refs import ArtifactRef, BlobRef, Slug
 
 __all__ = [
@@ -161,7 +166,12 @@ class LargeLossTreatment(BaseModel):
 
     #: `separate_model`
     excess_model: ArtifactRef | None = None
-    attachment_minor: MoneyMinor | None = None
+    #: Greater than 0 and at most `MONEY_MINOR_FLOAT_EXACT_MAX`, as on `LossTreatment`
+    #: (FR-127 as amended 2026-12-04, item 1).
+    attachment_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
+    #: `separate_model` only: the width of the layer, equal to the excess model's own limit
+    #: (FR-189 as amended 2026-12-04, item 2); absent, the layer has no top.
+    limit_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
 
     #: `flat_loading`
     loading_factor: DecimalStr | None = None
@@ -187,6 +197,7 @@ class LargeLossTreatment(BaseModel):
             "restoration_loading",
             "excess_model",
             "attachment_minor",
+            "limit_minor",
             "loading_factor",
             "evidence_blob",
         )
@@ -199,12 +210,20 @@ class LargeLossTreatment(BaseModel):
                     "loading_factor or evidence_blob is unset"
                 )
         for name in parameters:
-            if name not in needed and getattr(self, name) is not None:
+            optional = name == "limit_minor" and self.kind is LargeLossKind.SEPARATE_MODEL
+            if name not in needed and not optional and getattr(self, name) is not None:
                 raise InputFreeError(
                     "a large-loss treatment sets a parameter its kind does not read (cap_minor, "
-                    "restoration_loading, excess_model, attachment_minor, loading_factor or "
-                    "evidence_blob); a parameter that is read by nothing reads as one that is"
+                    "restoration_loading, excess_model, attachment_minor, limit_minor, "
+                    "loading_factor or evidence_blob); a parameter that is read by nothing "
+                    "reads as one that is"
                 )
+        if (self.attachment_minor is not None and self.limit_minor is not None
+                and self.attachment_minor + self.limit_minor > MONEY_MINOR_FLOAT_EXACT_MAX):
+            raise InputFreeError(
+                "attachment_minor plus limit_minor is above the largest integer a float64 "
+                "holds exactly (FR-127): the top of the layer would compare unequal to itself"
+            )
         if self.restoration_loading is not None and self.restoration_loading < 1:
             raise InputFreeError(
                 "restoration_loading is below 1. Restoration puts the capped mean back (FR-189); "

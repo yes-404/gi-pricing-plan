@@ -204,6 +204,17 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "SCORING_FEATURES_MISMATCH",
         "INTERACTION_FEATURE_UNKNOWN",
         "LOSS_TREATMENT_UNIMPLEMENTED",
+        # FR-127 items 3 and 10 (Work #1507, slice 3, 2026-12-04): an `excess` treatment on a
+        # response it has no meaning on, and a burning-cost `excess` whose frame lacks the
+        # claim-count column its average claim is read from.
+        "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
+        "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        # A burning-cost `excess` whose claim-count column holds a null, non-finite, negative or
+        # fractional value (FR-127 item 4, VR-ACT-8): a count the fit cannot read.
+        "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
+        # FR-127 items 2 and 10 (slice 4): a spliced model whose `excess_model` or `exceed_model`
+        # is not fitted, is a splice itself, or is not the excess conditional on exceeding.
+        "SPLICE_EXCESS_MODEL_INVALID",
         "LOSS_TREATMENT_DIRECT_PIN",
         "LOSS_TREATMENT_MISMATCH",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a

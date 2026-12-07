@@ -378,6 +378,19 @@
           "title": "Model Type",
           "type": "string"
         },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
+        },
         "objective": {
           "enum": [
             "rmse",
@@ -391,6 +404,45 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         },
         "terms": {
           "items": {
@@ -465,9 +517,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -875,11 +932,63 @@
           "title": "Monotone Constraints",
           "type": "array"
         },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
+        },
         "rows": {
           "default": 0,
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         }
       },
       "required": [
@@ -1026,9 +1135,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -1311,6 +1425,19 @@
           "title": "Model Type",
           "type": "string"
         },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
+        },
         "offset_model_ref": {
           "anyOf": [
             {
@@ -1339,6 +1466,45 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         },
         "tweedie": {
           "anyOf": [
@@ -1491,9 +1657,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -1679,6 +1850,21 @@
       "additionalProperties": false,
       "description": "How large losses are treated **as the model is fitted** (FR-127).\n\nA modelling decision, not a property of the data: `01` VR-ACT-10 flags large losses and\nnever removes them, so one validated Dataset Version serves many capping assumptions\nwithout re-ingestion. That is only true while the assumption lives here, inside the\nspec — and therefore inside `spec_hash`, so two models differing only in their cap are\ntwo models rather than a collision (FR-204).\n\n`cap_minor` is **integer minor units** (`CLAUDE.md` §7). A cap is a money threshold\ncompared against a money column, and a float one compares unequal to itself at the\nboundary — which decides whether the largest claim in the book was capped.",
       "properties": {
+        "attachment_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Minor"
+        },
         "cap_minor": {
           "anyOf": [
             {
@@ -1692,10 +1878,45 @@
           "default": null,
           "title": "Cap Minor"
         },
+        "claim_count_column": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Count Column"
+        },
         "evidence_blob": {
           "anyOf": [
             {
               "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "exceed_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excess_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
             },
             {
               "type": "null"
@@ -1713,6 +1934,21 @@
           ],
           "title": "Kind",
           "type": "string"
+        },
+        "limit_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Minor"
         },
         "restoration_loading": {
           "anyOf": [

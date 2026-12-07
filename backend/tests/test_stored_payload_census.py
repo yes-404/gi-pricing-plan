@@ -67,6 +67,7 @@ _TABLE: tuple[tuple[int, str, str, tuple[str, ...]], ...] = (
     (0, 'backend/src/app/platform/model_specs.py', '_profile', ('Profile',)),
     (1, 'backend/src/app/platform/modelling.py', 'apply_approval_decision', ('ArtifactRef',)),
     (1, 'backend/src/app/platform/modelling.py', 'resolve_offset_model', ('ArtifactRef',)),
+    (1, 'backend/src/app/platform/modelling.py', 'resolve_splice_models', ('ArtifactRef',)),
     (2, 'backend/src/app/platform/objectives.py', '_validated', ('CustomObjective',)),
     (2, 'backend/src/app/platform/objectives.py', 'apply_approval_decision', ('ArtifactRef',)),
     (2, 'backend/src/app/platform/objectives.py', 'resolve_ref', ('ArtifactRef',)),

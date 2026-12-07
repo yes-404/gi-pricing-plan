@@ -29,7 +29,7 @@ from app.db.models import DatasetSplitRow, DatasetVersionRow, FactorRow, Profile
 from app.errors import PlatformError
 from app.platform import audit, objectives
 from app.platform import settings as settings_service
-from app.platform.modelling import resolve_offset_model, to_factor
+from app.platform.modelling import resolve_offset_model, resolve_splice_models, to_factor
 from model_schema import (
     FITTABLE_OBJECTIVE_STATUSES,
     ColumnProfile,
@@ -43,6 +43,7 @@ from model_schema import (
     ObjectiveBackend,
     Principal,
     Profile,
+    ResponseKind,
     SpecProblem,
     SpecProblemKind,
     SpecValidation,
@@ -354,6 +355,14 @@ async def validate_spec(
                 )
             )
 
+    problems.extend(_loss_treatment_problems(spec, columns))
+    if spec.loss_treatment.kind == "spliced":
+        # FR-127 item 2: the same resolver the fit calls, so a splice that would be refused at
+        # fit is reported here, before a Job exists, under the same code.
+        try:
+            await resolve_splice_models(session, workspace_id=workspace_id, spec=spec)
+        except PlatformError as exc:
+            problems.extend(_unsupported("loss_treatment", f"{exc.code}: {exc.detail}"))
     problems.extend(await _objective_problems(session, workspace_id, spec))
     problems.extend(await _split_problems(session, workspace_id, spec))
 
@@ -397,6 +406,44 @@ async def validate_spec(
         max_factor_count=max_factors,
         min_exposure_per_parameter=min_exposure,
     )
+
+
+def _loss_treatment_problems(spec: ModelSpec, columns: set[str]) -> list[SpecProblem]:
+    """FR-127 item 10's refusals of an `excess` treatment that `fit_*` would raise, asked before a
+    Job exists. A problem has no field for a code, so each message carries it, as the offset
+    resolver's does (`MODEL_OFFSET_REF_INVALID`). Mirrors `pricing_core.modelling.loss_treatment`
+    and stays in step with it: a check the fit makes and this does not is a spec that validates
+    and then fails."""
+    treatment = spec.loss_treatment
+    if treatment.kind == "spliced" and spec.response is not ResponseKind.CLAIM_SEVERITY:
+        return _unsupported(
+            "loss_treatment",
+            "LOSS_TREATMENT_RESPONSE_UNSUPPORTED: a `spliced` loss treatment applies to a "
+            "severity response only (FR-127 item 2).",
+        )
+    if treatment.kind != "excess":
+        return []
+    if spec.response not in {ResponseKind.CLAIM_SEVERITY, ResponseKind.BURNING_COST}:
+        return _unsupported(
+            "loss_treatment",
+            "LOSS_TREATMENT_RESPONSE_UNSUPPORTED: an `excess` loss treatment applies to a "
+            "severity or a burning-cost response only (FR-127 item 3).",
+        )
+    if spec.response is ResponseKind.BURNING_COST:
+        column = treatment.claim_count_column
+        if column is None:
+            return _unsupported(
+                "loss_treatment.claim_count_column",
+                "LOSS_TREATMENT_CLAIM_COUNT_MISSING: an `excess` loss treatment on a burning-cost "
+                "response needs its `claim_count_column` (FR-127 item 3).",
+            )
+        if columns and column not in columns:
+            return _unsupported(
+                "loss_treatment.claim_count_column",
+                "LOSS_TREATMENT_CLAIM_COUNT_MISSING: this version does not have the declared "
+                "`claim_count_column` (FR-127 item 3).",
+            )
+    return []
 
 
 def _unsupported(subject: str, message: str) -> list[SpecProblem]:

@@ -656,6 +656,66 @@ async def test_a_refusal_scoring_the_period_fails_the_backtest_job_with_its_code
     assert "SENTINEL-6a2f" not in str(job_row.error)
 
 
+@pytest.mark.req("FR-127")
+async def test_a_backtest_frame_without_the_claim_count_column_fails_the_job_with_its_code(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """FR-127 item 3 (Work #1507, slice 3): a burning-cost `excess` model backtested on a frame
+    that lacks its claim-count column is refused by name at the worker's backtest catch site. Red
+    first: the code is not registered on the unfixed tree, so the `PlatformError` the catch site
+    builds from it cannot be made and the Job stores the generic `JOB_HANDLER_FAILED`."""
+    import pricing_core.modelling as modelling
+    from app.db.models import JobRow
+    from pricing_core.modelling.predict import PredictionError
+
+    pair = await _fitted_residual_pair(database, blob_store, workspace_id)
+    async with database.session() as session:
+        v2 = await session.get(DatasetVersionRow, pair.v2_id)
+    assert v2 is not None
+    later = await _later_residual_period(
+        database, blob_store, workspace_id, pair.actor, v2.dataset_id
+    )
+
+    def refuse(*args, **kwargs):
+        raise PredictionError(
+            "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+            "the frame has no column for the declared `claim_count_column` (SENTINEL-71c3)",
+            terms=["excess"],
+        )
+
+    monkeypatch.setattr(modelling, "backtest_model", refuse)
+
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session, workspace_id=workspace_id, actor=pair.actor,
+            model_id=pair.residual_id, dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": pair.actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            pair.actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+        stored = (
+            await session.execute(select(BacktestRow.id).where(BacktestRow.job_id == job_id))
+        ).scalar_one_or_none()
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"
+    assert "SENTINEL-71c3" not in str(job_row.error)
+    assert stored is None
+
+
 @pytest.mark.req("FR-2143")
 async def test_a_value_at_an_ancestor_level_in_the_backtest_data_fails_the_job_with_its_code(
     database: Database, blob_store, workspace_id, monkeypatch
@@ -963,6 +1023,51 @@ async def test_a_second_backtest_of_the_same_pair_is_refused_by_the_database(
                     payload=payload,
                 )
             )
+
+
+@pytest.mark.req("FR-127")
+async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """The request itself refuses a `spliced` model by name (FR-127 item 2, follow-up (d)): a model
+    fitted through the real Job, its stored spec read back as a spliced one, is refused `409
+    LOSS_TREATMENT_UNIMPLEMENTED` at `request_backtest`, the service the route calls, so no Job is
+    queued for a figure that would price every row at the lower part's mean."""
+    from sqlalchemy import func
+
+    from app.db.models import JobRow
+    from model_schema import BlobRef, LossTreatment
+
+    actor, model_id, dataset_id, _version_id, _split = await _fitted_model(
+        database, blob_store, workspace_id
+    )
+    later = await _later_period(database, blob_store, workspace_id, actor, dataset_id)
+    real = service.model_spec_of
+
+    def _spliced_on_read(row):
+        spec = real(row)
+        treatment = LossTreatment.model_construct(
+            kind="spliced", attachment_minor=500, excess_model="model:u@1",
+            exceed_model="model:e@1",
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+        )
+        return spec.model_copy(update={"loss_treatment": treatment})
+
+    async def jobs() -> int:
+        async with database.session() as session:
+            return int(await session.scalar(select(func.count()).select_from(JobRow)) or 0)
+
+    jobs_before = await jobs()
+    monkeypatch.setattr(service, "model_spec_of", _spliced_on_read)
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_backtest(
+                session, workspace_id=workspace_id, actor=actor, model_id=model_id,
+                dataset_version_id=later,
+            )
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    assert refused.value.status_code == 409
+    assert await jobs() == jobs_before
 
 
 # -- The published contract ----------------------------------------------------------------

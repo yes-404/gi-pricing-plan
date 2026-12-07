@@ -125,6 +125,7 @@ async def predict_rows(
         )
 
     spec = model_spec_of(model)
+    model_service.refuse_unbuilt_spliced_scoring(spec, action="scored")
     fit = fit_result_of(model)
     factors = await model_service.load_factors(
         session, workspace_id=workspace_id, factor_ids=list(spec.factors)

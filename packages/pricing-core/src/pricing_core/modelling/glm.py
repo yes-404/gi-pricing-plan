@@ -64,7 +64,7 @@ from pricing_core.modelling.bandings import check_fit_bandings
 from pricing_core.modelling.diagnostics import deviance
 from pricing_core.modelling.factors import CROSS_SEPARATOR, FactorMatrix, resolve_factors
 from pricing_core.modelling.groupings import check_fit_groupings, fit_exposure
-from pricing_core.modelling.loss_treatment import apply_loss_treatment
+from pricing_core.modelling.loss_treatment import treated_response
 from pricing_core.modelling.tweedie_density import tweedie_log_density
 from pricing_core.modelling.weights import require_usable_weights
 from pricing_core.progress import NullProgress, ProgressCallback
@@ -635,9 +635,7 @@ def fit_glm(
             "there is nothing to estimate.",
         )
 
-    response = apply_loss_treatment(
-        data[spec.response_column].cast(pl.Float64).to_numpy(), spec.loss_treatment, GlmFitError
-    )
+    response = treated_response(data, spec, GlmFitError)
     x = design.to_numpy()
 
     offset = None
@@ -795,6 +793,10 @@ def fit_glm(
             fit_seconds=round(elapsed, 3),
             coefficients=coefficients,
             banding_warnings=banding_warnings,
+            rows_excluded_at_or_below_attachment=rows.excluded_at_or_below_attachment,
+            rows_with_multiple_claims=rows.multi_claim_rows,
+            rows_excluded_above_splice_point=rows.excluded_above_splice_point,
+            non_integer_amount_rows=rows.non_integer_amount_rows,
             grouping_unmapped=grouping_unmapped,
             relativities=relativities,
             dispersion=_dispersion(estimator, x, response, weights=weights, offset=offset),

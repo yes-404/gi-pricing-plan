@@ -28,8 +28,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
-from model_schema.input_free import InputFreeError
-from model_schema.money import DecimalStr
+from model_schema.input_free import InputFreeError, identifier
+from model_schema.money import MONEY_MINOR_FLOAT_EXACT_MAX, DecimalStr, MoneyMinor
 from model_schema.prediction import UncertaintyBasis
 from model_schema.profiles import OneWayRow
 from model_schema.refs import ArtifactRef, BlobRef, ModelRef, Slug
@@ -857,6 +857,10 @@ class WeightSpec(BaseModel):
         return self
 
 
+#: The kinds and the parameter names of `LossTreatment`: the identifiers its refusals may name.
+LOSS_TREATMENT_NAME_PATTERN = r"[a-z][a-z_]*"
+
+
 class LossTreatment(BaseModel):
     """How large losses are treated **as the model is fitted** (FR-127).
 
@@ -883,6 +887,20 @@ class LossTreatment(BaseModel):
     #: the reconciliation reports a modelling error where there was an intended adjustment.
     restoration_loading: float | None = Field(default=None, gt=0.0)
     evidence_blob: BlobRef | None = None
+    #: `excess` and `spliced` (FR-127 as amended 2026-12-04, item 1): the attachment, or the
+    #: splice point, in strict integer minor units; greater than 0 and at most
+    #: `MONEY_MINOR_FLOAT_EXACT_MAX`, because the fit compares it with the response as a float.
+    attachment_minor: MoneyMinor | None = Field(
+        default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX
+    )
+    #: `excess` only: the width of the layer; absent, the layer has no top.
+    limit_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
+    #: `excess` on a burning-cost response only: the column holding each row's claim count.
+    claim_count_column: str | None = Field(default=None, min_length=1)
+    #: `spliced` only: the upper model (an `excess` model, same attachment) and the model of
+    #: the probability of exceeding the splice point.
+    excess_model: ArtifactRef | None = None
+    exceed_model: ArtifactRef | None = None
 
     @model_validator(mode="after")
     def _a_treatment_carries_exactly_the_parameters_it_needs(self) -> LossTreatment:
@@ -893,12 +911,46 @@ class LossTreatment(BaseModel):
                 "cannot then tell whether the response was capped, and the answer is "
                 "inside `spec_hash` for ever."
             )
-        if self.kind != "none" and self.cap_minor is None:
-            raise InputFreeError("this loss treatment kind requires cap_minor")
+        if self.kind == "capped" and self.cap_minor is None:
+            raise InputFreeError("loss treatment 'capped' requires cap_minor")
         if self.kind == "capped" and self.restoration_loading is None:
             raise InputFreeError(
                 "a capped response requires restoration_loading (FR-128: the "
                 "reconciliation compares restored burning cost against uncapped observed)."
+            )
+        own: dict[str, tuple[str, ...]] = {
+            "none": (),
+            "capped": ("cap_minor", "restoration_loading"),
+            "excess": ("attachment_minor", "limit_minor", "claim_count_column"),
+            "spliced": ("attachment_minor", "excess_model", "exceed_model"),
+        }
+        required: dict[str, tuple[str, ...]] = {
+            "none": (),
+            "capped": (),
+            "excess": ("attachment_minor", "evidence_blob"),
+            "spliced": ("attachment_minor", "excess_model", "exceed_model", "evidence_blob"),
+        }
+        for name in required[self.kind]:
+            if getattr(self, name) is None:
+                raise InputFreeError(
+                    "loss treatment {kind} requires {field}, which was not given (FR-127)",
+                    kind=identifier(self.kind, LOSS_TREATMENT_NAME_PATTERN),
+                    field=identifier(name, LOSS_TREATMENT_NAME_PATTERN),
+                )
+        for name in ("cap_minor", "restoration_loading", "attachment_minor", "limit_minor",
+                     "claim_count_column", "excess_model", "exceed_model"):
+            if name not in own[self.kind] and getattr(self, name) is not None:
+                raise InputFreeError(
+                    "loss treatment {kind} sets {field}, which belongs to another kind "
+                    "(FR-127): a parameter read by nothing reads as one that is",
+                    kind=identifier(self.kind, LOSS_TREATMENT_NAME_PATTERN),
+                    field=identifier(name, LOSS_TREATMENT_NAME_PATTERN),
+                )
+        if (self.attachment_minor is not None and self.limit_minor is not None
+                and self.attachment_minor + self.limit_minor > MONEY_MINOR_FLOAT_EXACT_MAX):
+            raise InputFreeError(
+                "attachment_minor plus limit_minor is above the largest integer a float64 "
+                "holds exactly (FR-127): the top of the layer would compare unequal to itself"
             )
         return self
 
@@ -955,6 +1007,33 @@ class ModelSpecCommon(BaseModel):
     factors: tuple[UUID, ...] = ()
     loss_treatment: LossTreatment = LossTreatment()
     seed: int = 0
+
+    @model_validator(mode="after")
+    def _a_spliced_or_excess_spec_declares_its_response(self) -> ModelSpecCommon:
+        """FR-127 as amended 2026-12-04: nothing is inferred from the family or the weight."""
+        treatment = self.loss_treatment
+        if treatment.kind in ("spliced", "excess") and self.response is None:
+            raise InputFreeError(
+                "a spliced or excess loss treatment requires the spec's response to be "
+                "declared (FR-127): it is not inferred from the family or the weight"
+            )
+        if (treatment.claim_count_column is not None
+                and self.response is not ResponseKind.BURNING_COST):
+            raise InputFreeError(
+                "loss treatment claim_count_column applies to a burning-cost response only "
+                "(FR-127): a severity response is already the average claim and its count "
+                "is the weight"
+            )
+        if (treatment.kind == "excess"
+                and self.response is ResponseKind.BURNING_COST
+                and self.weight.kind != "column"):
+            raise InputFreeError(
+                "an excess loss treatment on a burning-cost response requires the spec's "
+                "weight to be declared as the exposure column (FR-127): the attachment cuts "
+                "the row's average claim, the amount over its claim count, and the amount is "
+                "the response times the exposure, which is never taken as 1"
+            )
+        return self
 
 
 class GlmCvSpec(BaseModel):
@@ -1792,6 +1871,19 @@ class GlmFitResult(BaseModel):
     fit_seconds: float = Field(ge=0.0)
     coefficients: tuple[Coefficient, ...] = ()
     banding_warnings: tuple[BandingWarning, ...] = ()
+    #: FR-127 items 3 and 4 (Work #1507, slice 3): under an `excess` treatment, the rows left
+    #: out of the fit because their average claim is at or below the attachment (a severity
+    #: fit), and the fitted rows whose claim count exceeds 1, whose layer is the layer of their
+    #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
     relativities: dict[str, tuple[RelativityLevel, ...]] = Field(default_factory=dict)
     #: The scale parameter φ. Estimated for Gamma, Gaussian, inverse-Gaussian and
     #: Tweedie; fixed at 1 for Poisson and binomial, where it is not a free parameter.
@@ -1929,6 +2021,19 @@ class GbmFitResult(BaseModel):
     #: FR-100. One record per breached floor per band under `warn`; empty on every fit with
     #: no violation and on every artifact written before 2026-10-17.
     banding_warnings: tuple[BandingWarning, ...] = ()
+    #: FR-127 items 3 and 4 (Work #1507, slice 3): under an `excess` treatment, the rows left
+    #: out of the fit because their average claim is at or below the attachment (a severity
+    #: fit), and the fitted rows whose claim count exceeds 1, whose layer is the layer of their
+    #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
     #: FR-109. Each Grouping Factor whose column held values the Grouping does not map, with the
     #: rows and exposure. **Optional, and the absence is meaningful:** `None` is "not recorded" (a
     #: Model fitted before the field existed), `()` is "every row mapped".
@@ -2060,6 +2165,19 @@ class EbmFitResult(BaseModel):
     library_versions: dict[str, str] = Field(default_factory=dict)
     #: FR-100; see `GbmFitResult.banding_warnings`.
     banding_warnings: tuple[BandingWarning, ...] = ()
+    #: FR-127 items 3 and 4 (Work #1507, slice 3): under an `excess` treatment, the rows left
+    #: out of the fit because their average claim is at or below the attachment (a severity
+    #: fit), and the fitted rows whose claim count exceeds 1, whose layer is the layer of their
+    #: average claim. `None` on every other fit and on every artifact written before 2026-12-04.
+    rows_excluded_at_or_below_attachment: int | None = Field(default=None, ge=0)
+    rows_with_multiple_claims: int | None = Field(default=None, ge=0)
+    #: FR-127 items 2 and 3 (Work #1507, follow-up, 2026-12-04): under a `spliced` treatment, the
+    #: rows left out of the lower part's fit because their average claim is above the splice
+    #: point (the probability model's and the upper model's rows); under an `excess` treatment on
+    #: a burning-cost response, the fitted rows whose response times exposure is further than 1e-6
+    #: from an integer of minor units, rounded to one and counted here. `None` otherwise.
+    rows_excluded_above_splice_point: int | None = Field(default=None, ge=0)
+    non_integer_amount_rows: int | None = Field(default=None, ge=0)
     #: FR-109. Each Grouping Factor whose column held values the Grouping does not map, with the
     #: rows and exposure. **Optional, and the absence is meaningful:** `None` is "not recorded" (a
     #: Model fitted before the field existed), `()` is "every row mapped".
