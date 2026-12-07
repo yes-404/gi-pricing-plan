@@ -1042,25 +1042,23 @@ async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
         database, blob_store, workspace_id
     )
     later = await _later_period(database, blob_store, workspace_id, actor, dataset_id)
-    real = service.MODEL_SPEC_ADAPTER
+    real = service.model_spec_of
 
-    class _SplicedOnRead:
-        @staticmethod
-        def validate_python(value):
-            spec = real.validate_python(value)
-            treatment = LossTreatment.model_construct(
-                kind="spliced", attachment_minor=500, excess_model="model:u@1",
-                exceed_model="model:e@1",
-                evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
-            )
-            return spec.model_copy(update={"loss_treatment": treatment})
+    def _spliced_on_read(row):
+        spec = real(row)
+        treatment = LossTreatment.model_construct(
+            kind="spliced", attachment_minor=500, excess_model="model:u@1",
+            exceed_model="model:e@1",
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+        )
+        return spec.model_copy(update={"loss_treatment": treatment})
 
     async def jobs() -> int:
         async with database.session() as session:
             return int(await session.scalar(select(func.count()).select_from(JobRow)) or 0)
 
     jobs_before = await jobs()
-    monkeypatch.setattr(service, "MODEL_SPEC_ADAPTER", _SplicedOnRead)
+    monkeypatch.setattr(service, "model_spec_of", _spliced_on_read)
     async with database.unit_of_work() as session:
         with pytest.raises(PlatformError) as refused:
             await service.request_backtest(

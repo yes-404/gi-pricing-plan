@@ -699,3 +699,110 @@ def test_a_backtest_of_a_model_that_is_not_spliced_is_not_refused_by_that_rule(k
     from app.platform.backtests import refuse_unbuilt_backtest
 
     refuse_unbuilt_backtest(_upper_spec(kind=kind))
+
+
+@pytest.mark.req("FR-127", "FR-240", "NFR-499")
+async def test_a_splice_whose_referenced_model_stored_spec_no_longer_validates_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The splice's referenced model is read through the stored-payload helper (FR-240): a stored
+    spec that no longer validates answers the owned code naming the model, never a stored value."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from pricing_core.safe_error import CodedError
+
+    sentinel = "SENTINEL-1507"
+
+    async def _stored_row(_session, *, workspace_id, slug, version):
+        return SimpleNamespace(
+            model_family_slug=slug, version=version, spec={"family": sentinel}, fit_result={}
+        )
+
+    monkeypatch.setattr(model_service, "load_model", _stored_row)
+    with pytest.raises(CodedError) as refused:
+        await model_service.resolve_splice_models(
+            None,  # type: ignore[arg-type]
+            workspace_id=uuid4(), spec=_splice_spec(),
+        )
+    text = str(refused.value)
+    assert text.startswith("STORED_ARTIFACT_PAYLOAD_INVALID: ")
+    assert "model:upper@1" in text
+    assert sentinel not in text
+
+
+@pytest.mark.req("FR-127", "FR-240", "NFR-499")
+def test_a_stored_burning_cost_excess_spec_without_a_weight_is_a_stored_payload_refusal() -> None:
+    """The composition of #1507's weight rule and FR-240: a stored row that rule now refuses is read
+    through the stored-payload helper, so the fit, the backtest and scoring answer the owned code
+    naming the model, never the stored value. The same spec with its weight reads back."""
+    from types import SimpleNamespace
+
+    from app.platform.model_rows import model_spec_of
+    from model_schema import ResponseKind
+    from pricing_core.safe_error import CodedError
+
+    sound = _excess_spec(ResponseKind.BURNING_COST, claim_count_column="claims").model_dump(
+        mode="json"
+    )
+    sentinel = "SENTINEL-1507-W"
+    sound["response_column"] = sentinel
+    read = model_spec_of(SimpleNamespace(model_family_slug="xs", version=2, spec=sound))
+    assert read.weight.kind == "column"
+    stored = {**sound, "weight": {"kind": "none"}}
+    with pytest.raises(CodedError) as refused:
+        model_spec_of(SimpleNamespace(model_family_slug="xs", version=2, spec=stored))
+    text = str(refused.value)
+    assert text.startswith("STORED_ARTIFACT_PAYLOAD_INVALID: ")
+    assert "model:xs@2" in text
+    assert sentinel not in text
+
+
+@pytest.mark.req("FR-127", "FR-240", "NFR-499")
+async def test_a_fit_job_over_a_stored_burning_cost_excess_spec_without_a_weight_records_the_code(
+    database, blob_store, workspace_id
+) -> None:
+    """Through the real fit Job: a stored spec the weight rule now refuses, written past the API by
+    a raw UPDATE, fails the Job with the owned stored-payload code naming the model (FR-240), never
+    `JOB_HANDLER_FAILED` and never the stored value (NFR-499)."""
+    from sqlalchemy import update
+
+    from app.db.models import JobRow, ModelRow
+    from app.platform import jobs as job_service
+    from app.worker.tasks import execute_job
+    from model_schema import MODEL_SPEC_ADAPTER, JobKind, JobStatus, ResponseKind
+
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(database, blob_store, workspace_id, actor, dataset_id)
+    async with database.unit_of_work() as session:
+        row, _ = await model_service.reserve_model(
+            session, workspace_id=workspace_id, actor=actor, spec=_spec(version_id, ())
+        )
+        model_id, slug, version = row.id, row.model_family_slug, row.version
+    sentinel = "SENTINEL-1507-JOB"
+    sound = _excess_spec(ResponseKind.BURNING_COST, claim_count_column="claims").model_dump(
+        mode="json"
+    )
+    sound.update(
+        model_family_slug=slug, dataset_version_id=str(version_id), response_column=sentinel
+    )
+    MODEL_SPEC_ADAPTER.validate_python(sound)  # the control: with its weight, the spec validates
+    stored = {**sound, "weight": {"kind": "none"}}
+    async with database.unit_of_work() as session:
+        await session.execute(update(ModelRow).where(ModelRow.id == model_id).values(spec=stored))
+        job = await job_service.submit(
+            session, JobKind.MODEL_FIT,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(model_id)},
+            actor, workspace_id=workspace_id,
+        )
+
+    assert await execute_job(database, job.id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job.id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "STORED_ARTIFACT_PAYLOAD_INVALID"
+    assert f"model:{slug}@{version}" in job_row.error["message"]
+    assert sentinel not in job_row.error["message"]

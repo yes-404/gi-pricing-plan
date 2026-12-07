@@ -1296,7 +1296,7 @@ async def resolve_splice_models(
         if parsed.type != "model":
             why: str | None = f"`{field}` names something that is not a model."
         else:
-            ref_spec = MODEL_SPEC_ADAPTER.validate_python(row.spec) if row is not None else None
+            ref_spec = model_spec_of(row) if row is not None else None
             why = splice_refusals(
                 spec, field=field, ref_spec=ref_spec,
                 fitted=row is not None and row.fit_result is not None,
