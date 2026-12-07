@@ -1335,6 +1335,55 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "creates a scratch database and runs the grant revision's upgrade and "
         "downgrade as the owner",
     ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_effective_permissions_leaves_out_a_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_holds_anywhere_leaves_out_a_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_approval_roles_leave_out_a_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_me_lists_no_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_refuses_a_database_holding_a_row_either_rule_refuses",
+        "migration",
+        "creates a scratch database, writes as the owner a row each rule refuses, and "
+        "runs the revision's upgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_accepts_a_database_holding_a_self_emergency_grant",
+        "migration",
+        "creates a scratch database, writes as the owner an emergency grant by its own "
+        "principal, and runs the revision's upgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_and_downgrade_round_trip_names_the_three_constraints",
+        "migration",
+        "creates a scratch database and runs the revision's upgrade and downgrade as the "
+        "owner",
+    ),
 )
 
 

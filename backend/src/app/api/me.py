@@ -126,7 +126,12 @@ async def get_me(caller: CallerDep, database: DatabaseDep) -> Me:
         rows = (
             await session.execute(
                 select(RoleAssignmentRow, RoleRow)
-                .join(RoleRow, RoleRow.id == RoleAssignmentRow.role_id)
+                .join(
+                    RoleRow,
+                    (RoleRow.id == RoleAssignmentRow.role_id)
+                    # FR-345 (added 2026-12-07): the role is of the assignment's own workspace.
+                    & (RoleRow.workspace_id == RoleAssignmentRow.workspace_id),
+                )
                 .where(
                     RoleAssignmentRow.workspace_id == caller.workspace_id,
                     RoleAssignmentRow.principal_id == caller.principal.id,

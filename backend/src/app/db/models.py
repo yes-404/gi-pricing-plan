@@ -26,6 +26,7 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -746,6 +747,8 @@ class RoleRow(Base):
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "slug", name="uq_roles_workspace_slug"),
+        # The target of `role_assignments`' composite foreign key (FR-345, added 2026-12-07).
+        UniqueConstraint("workspace_id", "id", name="uq_roles_workspace_id_id"),
         {
             "info": {
                 "immutability": "mutable",
@@ -807,6 +810,18 @@ class RoleAssignmentRow(Base):
         CheckConstraint(
             "NOT break_glass OR (expires_at IS NOT NULL AND reason IS NOT NULL)",
             name="break_glass_is_time_boxed_and_justified",
+        ),
+        # FR-345 (added 2026-12-07): an assignment names a role of its own workspace.
+        ForeignKeyConstraint(
+            ["workspace_id", "role_id"],
+            ["roles.workspace_id", "roles.id"],
+            name="fk_role_assignments_role_in_workspace",
+        ),
+        # FR-348 (added and amended 2026-12-07): a principal cannot grant a role to itself,
+        # except an emergency grant (FR-349).
+        CheckConstraint(
+            "break_glass OR granted_by IS NULL OR granted_by <> principal_id",
+            name="not_granted_by_principal",
         ),
         {
             "info": {
