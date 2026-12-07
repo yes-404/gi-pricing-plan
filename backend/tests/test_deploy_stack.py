@@ -2,8 +2,9 @@
 
 These tests read `deploy/docker-compose.yml` and need no Docker. They hold the *shape* the
 runtime tests rely on: `api` does not need `worker`, migrations are their own one-shot step,
-and the worker has a memory backstop. The runtime proofs (NFR-534 serving with no worker,
-NFR-531 rolling N-1 to N) are in `test_deploy_stack_runtime.py`.
+the worker has a memory backstop, and `api` has one too and restarts unless stopped on
+purpose. The runtime proofs (NFR-534 serving with no worker, NFR-531 rolling N-1 to N) are in
+`test_deploy_stack_runtime.py`.
 
 `yaml` is imported directly: PyYAML is a runtime dependency of `uvicorn[standard]`, which
 `backend/pyproject.toml` declares, so it is present wherever this suite runs.
@@ -106,6 +107,23 @@ def worker_has_a_memory_backstop(compose: dict[str, Any]) -> list[str]:
         for name in sorted(workers)
         if not compose["services"][name].get("mem_limit")
     ]
+    return problems
+
+
+def api_restarts_and_has_a_memory_limit(compose: dict[str, Any]) -> list[str]:
+    """#2067 (decided 2026-12-07): `api` restarts after an abnormal end, but not after a stop
+    made on purpose (`roll-api.sh` stops the old replicas, then removes them), so the policy is
+    `unless-stopped`. It runs under a memory limit that an environment variable overrides, as
+    the workers' limits are."""
+    api = compose["services"]["api"]
+    problems: list[str] = []
+    if api.get("restart") != "unless-stopped":
+        problems.append(f"api restart is {api.get('restart')!r}, not 'unless-stopped'")
+    limit = api.get("mem_limit")
+    if not limit:
+        problems.append("api has no mem_limit")
+    elif not re.fullmatch(r"\$\{GIP_API_MEM_LIMIT:-\d+[kmg]\}", str(limit)):
+        problems.append(f"api mem_limit is {limit!r}, not ${{GIP_API_MEM_LIMIT:-<n>[kmg]}}")
     return problems
 
 
@@ -294,6 +312,7 @@ CHECKS = [
     each_worker_consumes_one_pool,
     one_image_three_roles,
     api_declares_its_worker_count,
+    api_restarts_and_has_a_memory_limit,
     scheduler_is_under_the_app_profile,
     scheduler_runs_beat_from_the_one_image,
     scheduler_keeps_its_schedule_file_under_tmp,
@@ -321,6 +340,10 @@ def test_migrations_are_a_separate_one_shot_step_that_api_waits_for() -> None:
 @pytest.mark.req("FR-412")
 def test_the_worker_service_carries_a_memory_limit() -> None:
     assert worker_has_a_memory_backstop(_load()) == []
+
+
+def test_the_api_restarts_unless_stopped_and_carries_a_memory_limit() -> None:
+    assert api_restarts_and_has_a_memory_limit(_load()) == []
 
 
 @pytest.mark.req("FR-415")
@@ -462,6 +485,22 @@ def _break_no_memory_limit(c: dict[str, Any]) -> None:
         break
 
 
+def _break_api_without_restart(c: dict[str, Any]) -> None:
+    del c["services"]["api"]["restart"]
+
+
+def _break_api_restarts_always(c: dict[str, Any]) -> None:
+    c["services"]["api"]["restart"] = "always"
+
+
+def _break_api_without_memory_limit(c: dict[str, Any]) -> None:
+    del c["services"]["api"]["mem_limit"]
+
+
+def _break_api_memory_limit_not_overridable(c: dict[str, Any]) -> None:
+    c["services"]["api"]["mem_limit"] = "3g"
+
+
 def _break_api_without_web_concurrency(c: dict[str, Any]) -> None:
     del c["services"]["api"]["environment"]["WEB_CONCURRENCY"]
 
@@ -521,6 +560,10 @@ def _break_frontend_on_every_interface(c: dict[str, Any]) -> None:
         (_break_worker_consumes_two_pools, each_worker_consumes_one_pool),
         (_break_api_without_web_concurrency, api_declares_its_worker_count),
         (_break_api_passes_workers_flag, api_declares_its_worker_count),
+        (_break_api_without_restart, api_restarts_and_has_a_memory_limit),
+        (_break_api_restarts_always, api_restarts_and_has_a_memory_limit),
+        (_break_api_without_memory_limit, api_restarts_and_has_a_memory_limit),
+        (_break_api_memory_limit_not_overridable, api_restarts_and_has_a_memory_limit),
         (_break_frontend_missing, frontend_is_built_from_its_dockerfile),
         (_break_frontend_other_dockerfile, frontend_is_built_from_its_dockerfile),
         (_break_frontend_on_every_interface, frontend_is_built_from_its_dockerfile),
