@@ -8,8 +8,9 @@ rules.
 - `fk_role_assignments_role_in_workspace`: `role_assignments (workspace_id, role_id)` names a row
   of `roles (workspace_id, id)`. An assignment can name only a role of its own workspace, and only
   a role that exists.
-- `ck_role_assignments_not_granted_by_principal`: `granted_by IS NULL OR granted_by <>
-  principal_id`. A principal cannot grant a role to itself.
+- `ck_role_assignments_not_granted_by_principal`: `break_glass OR granted_by IS NULL OR
+  granted_by <> principal_id`. A principal cannot grant a role to itself, except an emergency
+  grant (FR-349), as the maintainer decided on #1494 on 2026-12-07.
 
 `upgrade()` first counts the existing rows each rule refuses. If either count is above zero it
 raises, naming each rule and its count and nothing of any row, and changes nothing: the rows are
@@ -36,7 +37,7 @@ depends_on: str | Sequence[str] | None = None
 UNIQUE = "uq_roles_workspace_id_id"
 FOREIGN_KEY = "fk_role_assignments_role_in_workspace"
 CHECK = "ck_role_assignments_not_granted_by_principal"
-CHECK_CONDITION = "granted_by IS NULL OR granted_by <> principal_id"
+CHECK_CONDITION = "break_glass OR granted_by IS NULL OR granted_by <> principal_id"
 
 #: Each rule's count of the rows it refuses, and how the refusal names it.
 _PRECOUNTS = (

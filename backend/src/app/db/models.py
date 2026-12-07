@@ -817,9 +817,10 @@ class RoleAssignmentRow(Base):
             ["roles.workspace_id", "roles.id"],
             name="fk_role_assignments_role_in_workspace",
         ),
-        # FR-348 (added 2026-12-07): a principal cannot grant a role to itself.
+        # FR-348 (added and amended 2026-12-07): a principal cannot grant a role to itself,
+        # except an emergency grant (FR-349).
         CheckConstraint(
-            "granted_by IS NULL OR granted_by <> principal_id",
+            "break_glass OR granted_by IS NULL OR granted_by <> principal_id",
             name="not_granted_by_principal",
         ),
         {
