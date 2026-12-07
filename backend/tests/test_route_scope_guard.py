@@ -510,6 +510,16 @@ def test_predicate_2_flags_a_route_declared_dataset_that_checks_no_resource() ->
 # ---- the guard cannot go blind -------------------------------------------------------------
 
 
+#: Functions that build a `ResourceRef` and are not a permission check a route reaches. Each entry
+#: carries its reason, and `test_the_resolver_finds_exactly_the_functions_that_build_a_resource`
+#: fails when an entry is no longer found by the grep (an entry cannot outlive its function).
+NOT_A_PERMISSION_CHECK: dict[tuple[str, str], str] = {
+    ("app.platform.approvals", "approval_resource"): (
+        "a resource for the approver-role check, not a permission check"
+    ),
+}
+
+
 @pytest.mark.req("FR-345")
 def test_the_resolver_finds_exactly_the_functions_that_build_a_resource(
     routes: dict[Route, APIRoute],
@@ -536,6 +546,10 @@ def test_the_resolver_finds_exactly_the_functions_that_build_a_resource(
             if n.lineno <= int(lineno) <= (n.end_lineno or n.lineno)
         ]
         expected.add((modname, enclosing[0] if enclosing else f"<module:{lineno}>"))
+    assert set(NOT_A_PERMISSION_CHECK) <= expected, (
+        f"stale entries in NOT_A_PERMISSION_CHECK: {sorted(set(NOT_A_PERMISSION_CHECK) - expected)}"
+    )
+    expected -= set(NOT_A_PERMISSION_CHECK)
     found = {
         c.function for route in routes.values() for c in _reached(route) if c.scope is not None
     }
