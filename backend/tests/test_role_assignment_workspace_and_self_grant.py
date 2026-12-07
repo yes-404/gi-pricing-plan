@@ -246,24 +246,23 @@ async def test_a_self_emergency_grant_through_grant_break_glass_is_accepted_and_
             role_slug=target_slug,
             reason="check",
         )
-        events = (
-            (
+        written = (assignment.break_glass, assignment.granted_by, assignment.principal_id)
+        afters = [
+            event.after or {}
+            for event in (
                 await session.execute(
                     select(AuditEventRow).where(
                         AuditEventRow.workspace_id == workspace_id,
                         AuditEventRow.action == "break_glass.granted",
                     )
                 )
-            )
-            .scalars()
-            .all()
-        )
+            ).scalars()
+        ]
+        # Read before the rollback: it expires every row the session loaded.
         await session.rollback()
-    assert assignment.break_glass is True
-    assert assignment.granted_by == principal_id == assignment.principal_id
-    flagged = [e.after or {} for e in events]
-    flagged = [after for after in flagged if after.get("principal_id") == str(principal_id)]
-    assert len(flagged) == 1, events
+    assert written == (True, principal_id, principal_id), written
+    flagged = [after for after in afters if after.get("principal_id") == str(principal_id)]
+    assert len(flagged) == 1, afters
     assert flagged[0]["break_glass"] is True
 
 
