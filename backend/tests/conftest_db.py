@@ -1610,12 +1610,14 @@ async def edit_held_row_as_owner(table: str, trigger: str, sql: str, **params: A
 
 async def seed_as_owner[T](seed: Callable[[AsyncSession], Awaitable[T]]) -> T:
     """Run `seed` against the **owner's** engine: the one seam through which a test writes
-    the rows the application's login role may not (`workspaces`, `roles`, `role_assignments`).
+    the rows the application's login role may not (`workspaces`, `workspace_members`), and the
+    roles and role assignments a test sets up as preconditions.
 
-    The application connects as the login role (FD-1729), which holds no INSERT on the
-    tables that define who may do what -- by design, so that a test cannot grant itself a
-    permission through the very connection the permission checks run on. Seeding therefore
-    runs on its own owner engine, opened and disposed here.
+    The application connects as the login role (FD-1729). It holds no INSERT on `workspaces`
+    or `workspace_members`, and INSERT but no UPDATE or DELETE on `roles` and `role_assignments`
+    (ADR-2169), so a role or an assignment written through the application's connection is one
+    the application's own paths could write. Seeding runs on its own owner engine, opened and
+    disposed here.
 
     **Commit semantics (S1a seam ruling, condition (ii)).** `unit_of_work` commits when `seed`
     returns, and the commit happens *before* this function does. The rows are therefore
@@ -1784,9 +1786,11 @@ def _seed_through_the_owner_seam(
     become this module's owner-routed wrappers.
 
     Why: the application connects as the login role (FD-1729, S1a), which holds no INSERT on
-    `workspaces`, `roles`, `workspace_members` or `role_assignments`. Tests call these two
-    module-qualified (`workspaces.ensure_workspace(session, ...)`) to seed rows, so without this
-    the 59 call sites would each fail "permission denied". The wrappers run the same function on
+    `workspaces` or `workspace_members`, and INSERT only on `roles` and `role_assignments`
+    (ADR-2169). Tests call these two module-qualified (`workspaces.ensure_workspace(session,
+    ...)`) to seed rows, so without this the call sites of `ensure_workspace` would each fail
+    "permission denied", and those of `seed_builtin_roles` would write their roles as the
+    application instead of as setup. The wrappers run the same function on
     the owner's engine (`seed_as_owner`); call sites and imports stay as written. Production
     code has no caller of either in `backend/src`, so no app path is hidden by the patch.
     `set_workspace_setting` and `set_environment_setting` are deliberately NOT patched: the app
