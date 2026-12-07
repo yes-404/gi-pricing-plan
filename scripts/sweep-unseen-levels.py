@@ -43,9 +43,11 @@ Each `model:` payload of a Bundle is classified by its `fit_result.model_type`:
     anything else   an unknown `model_type`, a payload with no `fit_result` or with no
                     `model_type`: UNREADABLE.
 
-Every UNREADABLE line carries the version reference and either the exception TYPE (for example
-`ValidationError`) or a fixed reason word (`bundle-unparseable`, `no-fit-result`, `no-model-type`,
-`unknown-model-type`): never the exception's text, a level or a value.
+Every UNREADABLE line carries the version reference and one word: a fixed reason word
+(`bundle-unparseable`, `no-fit-result`, `no-model-type`, `unknown-model-type`); for a refusal that
+carries a registered code, the code (for example `STORED_ARTIFACT_PAYLOAD_INVALID`); for any other
+exception, its type name (for example `ValidationError`). Never the exception's text, a level or a
+value.
 
 Classes (each counts versions; a version can carry several):
 
@@ -144,6 +146,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO, get_args
 
+from app.platform.safe_exception import coded_job_error
 from model_schema import (
     FIT_RESULT_ADAPTER,
     Banding,
@@ -166,7 +169,6 @@ from pricing_core.rating.runtime import (
     scorer_chain,
     step_model_refs,
 )
-from pricing_core.safe_error import CodedError
 
 _DUMMY = re.compile(r"^(?P<slug>.+)\[(?P<level>.*)\]$")
 #: The classes that make a version reachable (exit code 1), in the order they are counted.
@@ -383,13 +385,11 @@ def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
     other_families: set[str] = set()
     reasons: set[str] = set()
     glm_refs = 0
-    # The stored payloads are read as the sweep always read them, the algorithm first and then the
-    # models, before the runtime's own refusal of a payload that does not validate (FR-240) can
-    # hide the exception type an operator reads here.
-    RatingAlgorithm.model_validate(payloads[bundle.algorithm_ref])
-    models = _classified_models(payloads)
     algorithm, purposes = inlined_algorithms(bundle)
     calls = _model_calls(bundle, algorithm, purposes)
+    # The models are classified before the scorers load, so a model payload the runtime refuses
+    # still prints its reason word (`no-fit-result`, ...), as before the runtime's own refusal.
+    models = _classified_models(payloads)
     scorers = load_glm_scorers([algorithm, *purposes.values()], payloads)
     chains = {ref: [r for r, _ in scorer_chain(ref, scorer)] for ref, scorer in scorers.items()}
     open_factor = False
@@ -529,11 +529,11 @@ def sweep(versions: list[dict[str, Any]], out: TextIO) -> int:
             lines.append(f"UNREADABLE {ref} ({exc.reason})")
             continue
         except Exception as exc:
-            # The exception's TYPE only: its text may carry a level or a value. The owned refusal
-            # of a stored payload (FR-240) names the type it replaced: what main printed.
-            shown = exc.__context__ if isinstance(exc, CodedError) and exc.__context__ else exc
+            # A refusal that carries a registered code is named by the code, any other exception
+            # by its type name (#2001): never its text, which may carry a level or a value.
+            coded = coded_job_error(exc)
             unreadable += 1
-            lines.append(f"UNREADABLE {ref} ({type(shown).__name__})")
+            lines.append(f"UNREADABLE {ref} ({coded[0] if coded else type(exc).__name__})")
             continue
         glm_refs += refs
         if _is_not_reachable(kinds, reasons, others):
