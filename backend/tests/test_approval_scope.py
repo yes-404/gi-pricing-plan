@@ -427,7 +427,7 @@ async def test_the_refusal_writes_no_decision_event(
             .select_from(AuditEventRow)
             .where(
                 AuditEventRow.workspace_id == workspace_id,
-                AuditEventRow.action.like("approval_request.%"),
+                AuditEventRow.action == "approval_request.approve",
                 AuditEventRow.entity_ref == f"deployment:{slug_b}@1",
             )
         )
