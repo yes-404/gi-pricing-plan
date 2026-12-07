@@ -166,6 +166,7 @@ from pricing_core.rating.runtime import (
     scorer_chain,
     step_model_refs,
 )
+from pricing_core.safe_error import CodedError
 
 _DUMMY = re.compile(r"^(?P<slug>.+)\[(?P<level>.*)\]$")
 #: The classes that make a version reachable (exit code 1), in the order they are counted.
@@ -524,9 +525,11 @@ def sweep(versions: list[dict[str, Any]], out: TextIO) -> int:
             lines.append(f"UNREADABLE {ref} ({exc.reason})")
             continue
         except Exception as exc:
-            # The exception's TYPE only: its text may carry a level or a value.
+            # The exception's TYPE only: its text may carry a level or a value. The owned refusal
+            # of a stored payload (FR-240) names the type it replaced: what main printed.
+            shown = exc.__context__ if isinstance(exc, CodedError) and exc.__context__ else exc
             unreadable += 1
-            lines.append(f"UNREADABLE {ref} ({type(exc).__name__})")
+            lines.append(f"UNREADABLE {ref} ({type(shown).__name__})")
             continue
         glm_refs += refs
         if _is_not_reachable(kinds, reasons, others):

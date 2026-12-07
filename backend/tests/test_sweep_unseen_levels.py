@@ -1464,3 +1464,18 @@ def test_an_operand_with_a_main_effect_stays_plain_whatever_its_cross_declares(
     assert len(refusals) == refused, refusals
     assert "PLAIN main-effect-operand@1 status=approved" in lines, lines
     assert rc == 1
+
+
+@pytest.mark.req("FR-2143", "FR-240")
+def test_an_invalid_algorithm_payload_is_unreadable_by_the_type_the_refusal_replaced() -> None:
+    """The runtime answers a stored payload that does not validate with the owned code (FR-240);
+    the sweep still prints the exception type an operator has always read here."""
+    bundle = copy.deepcopy(_clean())
+    algorithm = next(k for k in bundle["resolved_payloads"] if k.startswith("rating_algorithm:"))
+    bundle["resolved_payloads"][algorithm] = {"SENTINEL-sweep-9d1e": True}
+
+    rc, lines = _run([_row(bundle, "alg", 1)])
+
+    assert "UNREADABLE alg@1 status=approved (ValidationError)" in lines
+    assert rc == 2
+    assert "SENTINEL-sweep-9d1e" not in "\n".join(lines)
