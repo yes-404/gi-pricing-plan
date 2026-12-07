@@ -148,6 +148,13 @@ services:
     # process that has loaded FD-1199's extensions does so cleanly, N times); the container is
     # then replaced, never reused. The workers below do the same through Celery's warm shutdown.
     stop_grace_period: 20s
+    # #2067 (decided 2026-12-07): a replica whose process ends abnormally is started again, and
+    # so is every replica after a Docker daemon restart or a host reboot; one stopped on purpose
+    # (`docker compose stop`, or `roll-api.sh` stopping an old replica before it removes it) is
+    # not. `mem_limit` is an UNMEASURED starting value, env-overridable as the workers' are: the
+    # 2 GiB expansion bound of a compressed upload plus 1 GiB of headroom (`deploy/README.md`).
+    restart: unless-stopped
+    mem_limit: ${GIP_API_MEM_LIMIT:-3g}
 
   # FR-415 / FR-405: one worker service per pool, all from the one image, so each pool is sized
   # independently (PL-1714 DP-Q1 (b), the maintainer's (by delegation) entry 2026-10-14 10:43:43).
