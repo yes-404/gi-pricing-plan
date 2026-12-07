@@ -64,6 +64,9 @@ SCORE_URL = "/api/v1/score"
 #: a ref naming a version the fixture does not create would 404, and a 404 in the happy
 #: path reads like a broken resolver rather than a wrong constant.
 SCORED_REF = "rating_version:minimal-rv@1"
+# 13 digits: no hyphenated uuid holds a run of digits that long,
+# so no id in a response can contain it.
+INPUT_SENTINEL = 9_876_543_210_123
 
 
 @pytest.fixture
@@ -1487,12 +1490,12 @@ def test_the_float_path_fails_the_route_level_fee_assert(
     from pricing_core.rating import score as core_score
 
     monkeypatch.setattr(core_score, "_exact", lambda result, name: None)
-    body = {**_quote({"rating_version_ref": SCORED_REF}), "inputs": {"premium_in": 1234}}
+    body = {**_quote({"rating_version_ref": SCORED_REF}), "inputs": {"premium_in": INPUT_SENTINEL}}
     response = client.post(SCORE_URL, json=body, headers=scoring_headers)
     assert response.status_code == 500, response.text
     assert response.json()["code"] == "INTERNAL_ERROR"
     assert response.json()["code"] not in score_module._PER_QUOTE_CODES
-    assert "1234" not in response.text
+    assert str(INPUT_SENTINEL) not in response.text
 
 
 # --------------------------------------------------------------------------------------
