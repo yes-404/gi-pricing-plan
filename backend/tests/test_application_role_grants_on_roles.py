@@ -25,7 +25,6 @@ import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from backend.tests.conftest_db import test_database_url as _test_database_url
-from backend.tests.conftest_db import test_owner_database_url as _test_owner_database_url
 from backend.tests.test_application_role import _APP_ROLE
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
@@ -176,7 +175,8 @@ async def test_the_other_three_seed_only_tables_stay_read_only(
 
 @pytest_asyncio.fixture
 async def scratch_database(owner_database: Database) -> AsyncIterator[str]:
-    """A throwaway database with no migrations applied, dropped on the way out. Yields its name."""
+    """A throwaway database with no migrations applied, dropped on the way out. Yields its URL
+    with the owner's credentials, which come from the owner fixture's own engine."""
     admin_url = owner_database.engine.url  # the owner: CREATE DATABASE is DDL
     name = f"gip_scratch_{secrets.token_hex(6)}"
     engine = create_async_engine(admin_url, isolation_level="AUTOCOMMIT")
@@ -188,7 +188,7 @@ async def scratch_database(owner_database: Database) -> AsyncIterator[str]:
         pytest.skip(f"PostgreSQL not reachable at {admin_url.database}: {type(exc).__name__}")
 
     try:
-        yield name
+        yield admin_url.set(database=name).render_as_string(hide_password=False)
     finally:
         async with engine.connect() as conn:
             await conn.execute(
@@ -215,10 +215,13 @@ async def _alembic(function: Any, cfg: Config, revision: str) -> None:
 
 
 def _url(scratch: str, *, application: bool) -> str:
-    """The scratch database's URL: the owner's (the test database's owner credentials), or the
-    application's own role's."""
-    base = make_url(_test_database_url() if application else _test_owner_database_url())
-    return base.set(database=scratch).render_as_string(hide_password=False)
+    """The scratch database's URL: the owner's (`scratch` itself, as the fixture yields it), or
+    the application's own role's on the same database."""
+    if not application:
+        return scratch
+    database = make_url(scratch).database
+    application = make_url(_test_database_url()).set(database=database)
+    return application.render_as_string(hide_password=False)
 
 
 async def _privilege(scratch: str, table: str, privilege: str) -> bool:
