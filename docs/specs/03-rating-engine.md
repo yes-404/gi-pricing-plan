@@ -1209,6 +1209,7 @@ between submit and run; the detail names the diff)*,
 > **`RATING_EVALUATION_FAILED` (added 2026-09-30, on FD-1317, FR-255, `RL-1313` DP-G4).** The
 > engine failed evaluating an authored expression, condition or clamp bound at scoring, and
 > the failure is not a table or lookup miss.
+> *(Meaning added 2026-12-07, #1716, FR-240):* at quote time, a model call that meets a stored payload that does not validate is also this failure: the quote is not priced and the answer names no stored value. The owned code `STORED_ARTIFACT_PAYLOAD_INVALID` (409) answers at the load, where a stored bundle is checked.
 
 > **RATE_TABLE_PARQUET_UNBUILT (2026-08-28, W10-2).** A diff touching a `parquet`-stored
 > version is refused with **501** until W10-3 delivers the 202-with-Job form. No version
