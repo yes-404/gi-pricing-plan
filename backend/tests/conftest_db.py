@@ -1372,6 +1372,13 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_accepts_a_database_holding_a_self_emergency_grant",
+        "migration",
+        "creates a scratch database, writes as the owner an emergency grant by its own "
+        "principal, and runs the revision's upgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
         "test_the_upgrade_and_downgrade_round_trip_names_the_three_constraints",
         "migration",
         "creates a scratch database and runs the revision's upgrade and downgrade as the "
