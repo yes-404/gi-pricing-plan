@@ -878,15 +878,15 @@ def test_the_two_bundles_a_review_found_are_refused_by_the_real_scorer_and_read_
 
 
 @pytest.mark.req("FR-2143")
-def test_a_version_the_runtime_cannot_load_is_unreadable_by_the_exception_type() -> None:
+def test_a_version_the_runtime_cannot_load_is_unreadable_by_the_refusal_code() -> None:
     """The sweep takes what is scored from the runtime's own loader, so a Bundle the runtime cannot
-    load (here a GLM whose Factor the Bundle does not carry) is UNREADABLE with the exception's
-    type, never a class: such a version cannot quote at all."""
+    load (here a GLM whose Factor the Bundle does not carry) is UNREADABLE with the refusal's
+    registered code (#2001), never a class: such a version cannot quote at all."""
     bundle = _closed()
     del bundle["resolved_payloads"]["factor:region@1"]
     rc, lines = _run([_row(bundle, "unloadable", 1)])
 
-    assert "UNREADABLE unloadable@1 status=approved (CodedError)" in lines, lines
+    assert "UNREADABLE unloadable@1 status=approved (RATING_VERSION_UNPINNED)" in lines, lines
     assert rc == 2
 
 
@@ -1464,3 +1464,183 @@ def test_an_operand_with_a_main_effect_stays_plain_whatever_its_cross_declares(
     assert len(refusals) == refused, refusals
     assert "PLAIN main-effect-operand@1 status=approved" in lines, lines
     assert rc == 1
+
+
+# The word an UNREADABLE line carries, for each class of unreadable stored payload (FR-2143,
+# #2001): a refusal that carries a registered code is named by the code, any other exception by
+# its type name, and a payload the sweep classifies itself by its fixed reason word.
+_SUB_GRAPH = "sub_graph:ncd-ladder@4"
+_PERIL_STRUCTURE = "peril_structure:motor-perils@1"
+_SENTINEL = "SENTINEL-sweep-4b7c"
+#: The runtime's own refusal of a stored payload that is absent or does not validate (FR-240).
+_STORED = "STORED_ARTIFACT_PAYLOAD_INVALID"
+
+
+def _fragment() -> dict[str, Any]:
+    return {
+        "slug": "ncd-ladder", "version": 4,
+        "inputs": [{"name": "ncd_years", "type": "int"}],
+        "outputs": [{"name": "ncd_factor", "type": "decimal", "required": True}],
+        "steps": [
+            {"step_id": "s_ladder", "type": "expression", "label": "Ladder",
+             "expr": "ncd_years * 10", "result_type": "decimal",
+             "consumes": ["ncd_years"], "produces": "ncd_raw"},
+            {"step_id": "s_cap", "type": "expression", "label": "Cap",
+             "expr": "min([ncd_raw, 50])", "result_type": "decimal",
+             "consumes": ["ncd_raw"], "produces": "ncd_factor"},
+        ],
+        "change_note": "first cut",
+    }
+
+
+def _mounted(
+    bundle: dict[str, Any], payload: object, *, inputs: dict[str, str] | None = None,
+    purposes: list[str] | None = None,
+) -> dict[str, Any]:
+    """`bundle` whose algorithm mounts the pinned sub-graph `_SUB_GRAPH`, stored as `payload`
+    (`None`: the bundle does not carry it)."""
+    mount: dict[str, Any] = {
+        "ref": _SUB_GRAPH, "mount_point": "m_ncd",
+        "inputs": {"ncd_years": "exposure_years"} if inputs is None else inputs,
+        "outputs": {"ncd_factor": "ncd_factor"},
+    }
+    if purposes is not None:
+        mount["purposes"] = purposes
+    _algorithm(bundle)["sub_graphs"] = [mount]
+    bundle["pins"]["sub_graphs"] = [_SUB_GRAPH]
+    if payload is not None:
+        bundle["resolved_payloads"][_SUB_GRAPH] = payload
+    return bundle
+
+
+def _graph_call(bundle: dict[str, Any]) -> dict[str, Any]:
+    node: dict[str, Any] = next(
+        n for n in bundle["graph"]["nodes"].values() if n.get("type") == "model_call"
+    )
+    return node
+
+
+def _through_an_absent_peril_structure(bundle: dict[str, Any]) -> dict[str, Any]:
+    for step in _algorithm(bundle)["steps"]:
+        if step.get("type") == "model_call":
+            step.pop("model_ref")
+            step["peril_structure_ref"] = _PERIL_STRUCTURE
+    node = _graph_call(bundle)
+    node.pop("model_ref", None)
+    node["peril_structure_ref"] = _PERIL_STRUCTURE
+    bundle["pins"]["models"].append(_PERIL_STRUCTURE)
+    return bundle
+
+
+def _unproducible_term() -> dict[str, Any]:
+    text = (FIXTURES / "chained-parent-carried.bundle.json").read_text()
+    bundle: dict[str, Any] = json.loads(text)
+    for key, payload in bundle["resolved_payloads"].items():
+        if key.startswith("model:"):
+            for coefficient in payload["fit_result"]["coefficients"]:
+                if coefficient["term"].startswith("region_group["):
+                    coefficient["term"] = "region_group[ZZunproducible]"
+    return bundle
+
+
+def _without_fit(bundle: dict[str, Any]) -> dict[str, Any]:
+    bundle["resolved_payloads"][_MODEL].pop("fit_result")
+    return bundle
+
+
+def _model_as_text(bundle: dict[str, Any]) -> dict[str, Any]:
+    bundle["resolved_payloads"][_MODEL] = _SENTINEL
+    return bundle
+
+
+def _invalid_algorithm(bundle: dict[str, Any]) -> dict[str, Any]:
+    bundle["resolved_payloads"][bundle["algorithm_ref"]] = {_SENTINEL: True}
+    return bundle
+
+
+def _invalid_purpose_sub_graph(bundle: dict[str, Any]) -> dict[str, Any]:
+    bundle = _mounted(bundle, {_SENTINEL: True}, purposes=["cancellation"])
+    bundle["purpose_graphs"] = {"cancellation": copy.deepcopy(bundle["graph"])}
+    return bundle
+
+
+def _set(bundle: dict[str, Any], key: str, value: object) -> dict[str, Any]:
+    bundle["resolved_payloads"][key] = value
+    return bundle
+
+
+def _pop(bundle: dict[str, Any], *path: str) -> dict[str, Any]:
+    target: Any = bundle["resolved_payloads"]
+    for step in path[:-1]:
+        target = target[step]
+    target.pop(path[-1])
+    return bundle
+
+
+_UNREADABLE_CLASSES: dict[str, tuple[Any, str | None]] = {
+    # class: (the mutation of a committed fixture, the word printed; None: no UNREADABLE line)
+    "a-sub-graph-invalid": (lambda: _mounted(_clean(), {_SENTINEL: True}), _STORED),
+    "a-sub-graph-absent": (lambda: _mounted(_clean(), None), _STORED),
+    "a-sub-graph-a-string": (lambda: _mounted(_clean(), _SENTINEL), _STORED),
+    "b-inline-mounts-refusal": (
+        lambda: _mounted(_clean(), _fragment(), inputs={}), "RATING_GRAPH_UNRESOLVED_REF"
+    ),
+    "c-model-term-unresolved": (_unproducible_term, "MODEL_TERM_UNRESOLVED"),
+    "d-glm-without-spec": (lambda: _pop(_clean(), _MODEL, "spec"), _STORED),
+    "e-peril-structure-absent": (
+        lambda: _through_an_absent_peril_structure(_clean()), _STORED
+    ),
+    "f-fit-result-a-string": (
+        lambda: (lambda b: (b["resolved_payloads"][_MODEL].update(fit_result=_SENTINEL), b)[1])(
+            _clean()
+        ),
+        "no-fit-result",
+    ),
+    "g-model-not-an-object": (lambda: _model_as_text(_clean()), "no-fit-result"),
+    "h-no-fit-and-an-invalid-model-call-node": (
+        lambda: (lambda b: (_graph_call(b).update(mode=_SENTINEL), b)[1])(_without_fit(_clean())),
+        "ValidationError",
+    ),
+    "h-no-fit-and-an-invalid-sub-graph": (
+        lambda: _mounted(_without_fit(_clean()), {_SENTINEL: True}), _STORED
+    ),
+    "i-model-not-an-object-and-an-invalid-sub-graph": (
+        lambda: _mounted(_model_as_text(_clean()), {_SENTINEL: True}), _STORED
+    ),
+    "i-no-fit-and-an-invalid-purpose-sub-graph": (
+        lambda: _invalid_purpose_sub_graph(_without_fit(_clean())), _STORED
+    ),
+    "j-algorithm-absent": (
+        lambda: (lambda b: _pop(b, b["algorithm_ref"]))(_clean()), _STORED
+    ),
+    "j-algorithm-a-string": (
+        lambda: (lambda b: _set(b, b["algorithm_ref"], _SENTINEL))(_clean()), _STORED
+    ),
+    "j-algorithm-invalid": (lambda: _invalid_algorithm(_clean()), _STORED),
+    "j-algorithm-invalid-and-no-fit": (
+        lambda: _invalid_algorithm(_without_fit(_clean())), _STORED
+    ),
+    "j-model-only-no-fit": (lambda: _without_fit(_clean()), "no-fit-result"),
+    "j-neither": (_clean, None),
+}
+
+
+@pytest.mark.req("FR-2143", "FR-240")
+@pytest.mark.parametrize("case", sorted(_UNREADABLE_CLASSES))
+def test_each_class_of_unreadable_payload_is_named_by_its_code_or_its_type(case: str) -> None:
+    """FR-2143 (#2001): an unreadable version's line names a refusal that carries a registered code
+    by the code (here mostly the runtime's own refusal of a stored payload, FR-240) and any other
+    exception by its type name; the line's shape and the exit code are unchanged, and no stored
+    value is printed (NFR-499)."""
+    make, word = _UNREADABLE_CLASSES[case]
+
+    rc, lines = _run([_row(make(), "alg", 1)])
+
+    unreadable = [line for line in lines if line.startswith("UNREADABLE ")]
+    if word is None:
+        assert unreadable == [], lines
+        assert rc == 0
+        return
+    assert unreadable == [f"UNREADABLE alg@1 status=approved ({word})"], lines
+    assert rc == 2
+    assert _SENTINEL not in "\n".join(lines)

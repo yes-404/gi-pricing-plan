@@ -97,8 +97,9 @@ def test_a_library_value_error_in_a_bulk_operation_carries_no_value() -> None:
 def test_a_stored_algorithm_that_no_longer_validates_leaks_no_value_at_version_create(
     api_client, workspace_id, principal, grant, database
 ) -> None:
-    """Row 7: the second `except ValueError` clause of `create_rating_version`. The code is
-    kept (Q2 (a)); the text is the allow-listed one."""
+    """Row 7: a saved algorithm the current validator refuses. It is the owned stored-payload
+    refusal, 409 (FR-240), with no stored value in it; the code `MODEL_REFERENCE_MODE_INCONSISTENT`
+    (Q2 (a)) stays for an algorithm that validates and whose reference mode is inconsistent."""
     loop = asyncio.get_event_loop()
     loop.run_until_complete(grant("analyst"))
     headers = _headers(principal, workspace_id)
@@ -130,8 +131,9 @@ def test_a_stored_algorithm_that_no_longer_validates_leaks_no_value_at_version_c
         },
         headers=headers,
     )
-    assert refused.status_code == 422, refused.text
-    assert refused.json()["code"] == "MODEL_REFERENCE_MODE_INCONSISTENT"
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "STORED_ARTIFACT_PAYLOAD_INVALID"
+    assert "rating_algorithm:minimal@1" in refused.json()["detail"]
     assert _SENTINEL not in refused.text
 
 

@@ -29,7 +29,6 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
-    ValidationError,
     field_serializer,
     model_serializer,
 )
@@ -71,8 +70,9 @@ from pricing_core.rating.authored import authored_expression_fields
 from pricing_core.rating.inline import inline_mounts, mounted_fragments, selected_purposes
 from pricing_core.rating.ladder import RUNG_ORDER, output_steps_by_name, rung_output_name
 from pricing_core.rating.references import STAMPED_DATE, string_reads
+from pricing_core.rating.stored_payload import stored_field, stored_payload, validated
 from pricing_core.rating.vocabulary import check_allow_list
-from pricing_core.safe_error import CodedError, safe_error_detail
+from pricing_core.safe_error import CodedError
 
 _NON_DETERMINISTIC: tuple[str, ...] = ("now(", "random(", "rand(", "today(", "clock(")
 #: FR-246: a quote timestamp is an input; `now()` does not exist.
@@ -823,7 +823,7 @@ async def _refuse_unapproved_objectives(
         objective = spec.get("objective") if isinstance(spec, dict) else None
         if not isinstance(objective, dict) or objective.get("kind") != "custom":
             continue
-        objective_ref = ArtifactRef.model_validate(objective["ref"])
+        objective_ref = validated(ArtifactRef, objective.get("ref"), artifact=model_ref)
         status = (await resolver.resolve(objective_ref)).status
         if status not in _APPROVED_OR_BETTER:
             _raise_named(
@@ -847,8 +847,9 @@ async def _refuse_control_factor_keys(
             factor_ref = key.get("factor_ref") if isinstance(key, dict) else None
             if factor_ref is None:
                 continue
-            resolved = await resolver.resolve(ArtifactRef.model_validate(factor_ref))
-            bound = Factor.model_validate(resolved.payload)
+            factor = validated(ArtifactRef, factor_ref, artifact=table_ref)
+            resolved = await resolver.resolve(factor)
+            bound = validated(Factor, resolved.payload, artifact=factor)
             try:
                 control = control_factor_in(bound, resolved.factors)
             except OperandNotSuppliedError as error:
@@ -929,8 +930,10 @@ def _refuse_control_factor_model_calls(
             models = [step.model_ref]
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             models = peril_component_refs(structure)
         for model_ref in models:
@@ -1045,8 +1048,11 @@ def _carry_glm_inputs(
             )
     source = resolved.offset_source
     if source is not None:
-        offset = resolved.payload["spec"]["offset"]
-        payloads[str(offset["offset_model_ref"])] = source.payload
+        pinned = "the pinned model"
+        spec = stored_field(resolved.payload, "spec", artifact=pinned)
+        offset = stored_field(spec, "offset", artifact=pinned)
+        offset_ref = stored_field(offset, "offset_model_ref", artifact=pinned)
+        payloads[str(offset_ref)] = source.payload
         _carry_glm_inputs(payloads, source, ancestry)
 
 
@@ -1093,15 +1099,7 @@ async def _resolve_peril_components(
     component that is also pinned directly reuses the pin loop's result. A `separate_model`
     peril is refused first (`RL-1459` DP-A3-2 (a)): `assemble_risk_premium` cannot restore it.
     """
-    try:
-        structure = PerilStructure.model_validate(payload)
-    except ValidationError as exc:
-        # A raw pydantic error carries the offending input (NFR-499): name the ref and the
-        # fields at fault only.
-        _raise_named(
-            "BUNDLE_COMPILE_FAILED",
-            f"{structure_ref} is not a valid Peril Structure: {safe_error_detail(exc)} (FR-188)",
-        )
+    structure = validated(PerilStructure, payload, artifact=structure_ref)
     for peril in structure.perils:
         if peril.large_loss.kind is LargeLossKind.SEPARATE_MODEL:
             _raise_named(
@@ -1147,8 +1145,10 @@ def check_model_call_coverage(
             targets.append((step.model_ref, ""))
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             for peril in structure.perils:
                 for role in ("frequency_model", "severity_model", "burning_cost_model"):
@@ -1194,8 +1194,10 @@ def check_model_call_gbm_factors(
             models = [step.model_ref]
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             models = peril_component_refs(structure)
         for model_ref in models:
@@ -1265,8 +1267,10 @@ def check_model_call_columns(
             scored = [(step.model_ref, resolved_pins[str(step.model_ref)], False)]
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             scored = [
                 (ref, resolved_pins[str(ref)], True) for ref in peril_component_refs(structure)
@@ -1362,7 +1366,9 @@ def _refuse_loss_treatment_routes(
             continue
         assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
         structure_ref = str(step.peril_structure_ref)
-        structure = PerilStructure.model_validate(payloads[structure_ref])
+        structure = validated(
+            PerilStructure, stored_payload(payloads, structure_ref), artifact=structure_ref
+        )
         for peril in structure.perils:
             components = [
                 str(ref)
@@ -1394,10 +1400,16 @@ def check_bundle_loss_treatments(bundle: Bundle) -> None:
 
     Re-inlines exactly as `load_bundle` does, then calls the same walkers `compile_bundle`
     calls, over the payloads the Bundle carries, so compile and sweep share one comparison.
-    Raises the `CodedError` of the first route that is refused. It is not a load guard: a
-    stored version keeps loading and pricing (ADR-2179).
+    Raises the `CodedError` of the first route that is refused, among them the owned
+    `STORED_ARTIFACT_PAYLOAD_INVALID` when the carried algorithm payload is absent or does not
+    validate. It is not itself a load guard: it is called by the read-only sweep, and a stored
+    version keeps loading and pricing (ADR-2179).
     """
-    stored = RatingAlgorithm.model_validate(bundle.resolved_payloads[bundle.algorithm_ref])
+    stored = validated(
+        RatingAlgorithm,
+        stored_payload(bundle.resolved_payloads, bundle.algorithm_ref),
+        artifact=bundle.algorithm_ref,
+    )
     fragments = mounted_fragments(stored, bundle.pins, bundle.resolved_payloads)
     every = [
         inline_mounts(stored, fragments),
@@ -1443,7 +1455,9 @@ async def compile_bundle(
         )
 
     resolved_algorithm = await resolver.resolve(version.algorithm_ref)
-    algorithm = RatingAlgorithm.model_validate(resolved_algorithm.payload)
+    algorithm = validated(
+        RatingAlgorithm, resolved_algorithm.payload, artifact=version.algorithm_ref
+    )
 
     # RL-859: FR-240 clause (2) ("all references resolvable and at a sufficient
     # maturity") named four of five pin kinds — the loop below — and left the algorithm
@@ -1507,7 +1521,7 @@ async def compile_bundle(
             payloads[component_ref] = component.payload
             _carry_glm_inputs(payloads, component, ancestry)
             resolved_pins.setdefault(component_ref, component)
-            component_refs.append(ArtifactRef.model_validate(component_ref))
+            component_refs.append(validated(ArtifactRef, component_ref, artifact=ref))
     await _refuse_unapproved_objectives(version, payloads, resolver, component_refs)
     await _refuse_control_factor_keys(version, payloads, resolver)
     _refuse_unparseable_cells(version, payloads)
@@ -1579,8 +1593,10 @@ async def check_rateable_intent(version: RatingVersion, resolver: ArtifactResolv
     if version.algorithm_ref is None or version.pins is None:
         _raise_named("RATING_VERSION_UNPINNED", "the rating version has no pins (FR-237)")
     pins = version.pins
-    algorithm = RatingAlgorithm.model_validate(
-        (await resolver.resolve(version.algorithm_ref)).payload
+    algorithm = validated(
+        RatingAlgorithm,
+        (await resolver.resolve(version.algorithm_ref)).payload,
+        artifact=version.algorithm_ref,
     )
     _, _, inlined, purpose_inlined = await _inline_pinned(algorithm, pins, resolver)
     payloads: dict[str, Any] = {}

@@ -56,7 +56,8 @@ from pricing_core.rating.compile import ArtifactResolver, ResolvedArtifact, comp
 from pricing_core.rating.ladder import RUNG_ORDER
 from pricing_core.rating.runtime import CompiledBundle, load_bundle
 from pricing_core.rating.score import score_batch
-from pricing_core.safe_error import CodedError, safe_error_text
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.safe_error import CodedError, safe_error_detail, safe_error_text
 
 __all__ = [
     "AttributionError",
@@ -1142,6 +1143,8 @@ async def attribute(
                 _subset_version(baseline, ref, pins), subset_resolver, check_loss_treatment=False
             )
         except ValueError as exc:  # `CodedError` and a model validation error are both ValueErrors
+            if safe_error_detail(exc).startswith(f"{STORED_PAYLOAD_INVALID}: "):
+                raise  # the owned refusal (FR-240) is not a subset's compile failure
             ids = ", ".join(c.id for c in members) or "no changes"
             raise AttributionError(
                 "BUNDLE_COMPILE_FAILED",

@@ -38,6 +38,7 @@ from pricing_core.rating.analysis import (
 )
 from pricing_core.rating.compile import ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import load_bundle
+from pricing_core.rating.stored_payload import stored_payload
 from pricing_core.safe_error import CodedError, safe_error_text
 
 _TESTS_DIR = str(Path(__file__).parent)
@@ -495,6 +496,26 @@ def test_attribute_fails_the_run_naming_a_subset_that_does_not_compile(
     assert exc.value.code == "BUNDLE_COMPILE_FAILED"
     assert "c2" in str(exc.value)
     assert spy.frames == []  # every subset compiles before the first rating: nothing was rated
+
+
+@pytest.mark.req("FR-240", "FR-1398")
+def test_attribute_lets_the_stored_payload_refusal_of_a_subset_compile_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored payload that does not validate is the owned refusal, not a subset's compile
+    failure (the control above: any other coded refusal of the compile is still one)."""
+    real = analysis.compile_bundle
+
+    async def failing(version: Any, resolver: Any, **kwargs: Any) -> Any:
+        if version.algorithm_ref.slug.endswith("-subset-010"):
+            stored_payload({}, "model:motor-freq@1")
+        return await real(version, resolver, **kwargs)
+
+    monkeypatch.setattr(analysis, "compile_bundle", failing)
+    with pytest.raises(CodedError) as exc:
+        _run(_candidate_payload(*_THREE), table=True)
+    assert not isinstance(exc.value, AttributionError)
+    assert str(exc.value).startswith("STORED_ARTIFACT_PAYLOAD_INVALID: ")
 
 
 def _ncd_candidate() -> dict[str, Any]:

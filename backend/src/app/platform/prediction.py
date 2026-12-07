@@ -34,9 +34,8 @@ from app.platform import modelling as model_service
 from app.platform import rbac
 from app.platform import transformations as transform_service
 from app.platform.blobs import BlobStore
+from app.platform.model_rows import fit_result_of, model_spec_of
 from model_schema import (
-    FIT_RESULT_ADAPTER,
-    MODEL_SPEC_ADAPTER,
     SCOREABLE_MODEL_STATUSES,
     Banding,
     EbmFitResult,
@@ -125,9 +124,9 @@ async def predict_rows(
             "`fitted` or beyond carries a fit result).",
         )
 
-    spec = MODEL_SPEC_ADAPTER.validate_python(model.spec)
+    spec = model_spec_of(model)
     model_service.refuse_unbuilt_spliced_scoring(spec, action="scored")
-    fit = FIT_RESULT_ADAPTER.validate_python(model.fit_result)
+    fit = fit_result_of(model)
     factors = await model_service.load_factors(
         session, workspace_id=workspace_id, factor_ids=list(spec.factors)
     )
@@ -358,7 +357,7 @@ async def _score_gbm(
     ]
     sides = {"lower": [], "upper": []}  # type: dict[str, list[ModelRow]]
     for row in bounds:
-        bound_spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+        bound_spec = model_spec_of(row)
         assert isinstance(bound_spec, GbmSpec)
         assert bound_spec.interval_for is not None
         sides["lower" if bound_spec.interval_for.alpha < 0.5 else "upper"].append(row)
@@ -503,8 +502,8 @@ async def _score_bound(
     from pricing_core.modelling import ModellingError
     from pricing_core.modelling.predict import PredictionError, score_fitted
 
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-    fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+    spec = model_spec_of(row)
+    fit = fit_result_of(row)
     assert isinstance(spec, GbmSpec)
     assert spec.interval_for is not None
     assert isinstance(fit, GbmFitResult)

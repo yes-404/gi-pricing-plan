@@ -43,9 +43,11 @@ Each `model:` payload of a Bundle is classified by its `fit_result.model_type`:
     anything else   an unknown `model_type`, a payload with no `fit_result` or with no
                     `model_type`: UNREADABLE.
 
-Every UNREADABLE line carries the version reference and either the exception TYPE (for example
-`ValidationError`) or a fixed reason word (`bundle-unparseable`, `no-fit-result`, `no-model-type`,
-`unknown-model-type`): never the exception's text, a level or a value.
+Every UNREADABLE line carries the version reference and one word: a fixed reason word
+(`bundle-unparseable`, `no-fit-result`, `no-model-type`, `unknown-model-type`); for a refusal that
+carries a registered code, the code (for example `STORED_ARTIFACT_PAYLOAD_INVALID`); for any other
+exception, its type name (for example `ValidationError`). Never the exception's text, a level or a
+value.
 
 Classes (each counts versions; a version can carry several):
 
@@ -144,6 +146,7 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO, get_args
 
+from app.platform.safe_exception import coded_job_error
 from model_schema import (
     FIT_RESULT_ADAPTER,
     Banding,
@@ -327,6 +330,35 @@ def _levels_a_cross_shows(
     return shown
 
 
+def _classified_models(
+    payloads: dict[str, Any],
+) -> list[tuple[str, Any, str, GlmFitResult | None]]:
+    """Each `model:` payload with its `fit_result.model_type` and, for a GLM, its validated fit
+    (`None` for another family). Read before the scorers are loaded: the runtime's own refusal of
+    a stored payload that does not validate (FR-240) would otherwise hide the reason word the
+    operator reads here, which names the cause and never a stored value."""
+    models: list[tuple[str, Any, str, GlmFitResult | None]] = []
+    for key, payload in payloads.items():
+        if not key.startswith("model:"):
+            continue
+        fit_result = payload.get("fit_result") if isinstance(payload, dict) else None
+        if not isinstance(fit_result, dict):
+            raise _UnreadableError("no-fit-result")
+        model_type = fit_result.get("model_type")
+        if not isinstance(model_type, str):
+            raise _UnreadableError("no-model-type")
+        if model_type != "glm":
+            if model_type not in _FAMILIES:
+                raise _UnreadableError("unknown-model-type")
+            models.append((key, payload, model_type, None))
+            continue
+        fit = FIT_RESULT_ADAPTER.validate_python(fit_result)
+        if not isinstance(fit, GlmFitResult):
+            raise _UnreadableError("unknown-model-type")
+        models.append((key, payload, model_type, fit))
+    return models
+
+
 def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
     """The GLM models in `bundle`, the classes its fits and Factors fall into, the reason words of a
     NOTREACHABLE version, and the other model families it pins. Each `model:` payload is classified
@@ -355,26 +387,16 @@ def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
     glm_refs = 0
     algorithm, purposes = inlined_algorithms(bundle)
     calls = _model_calls(bundle, algorithm, purposes)
+    # The models are classified before the scorers load, so a model payload the runtime refuses
+    # still prints its reason word (`no-fit-result`, ...), as before the runtime's own refusal.
+    models = _classified_models(payloads)
     scorers = load_glm_scorers([algorithm, *purposes.values()], payloads)
     chains = {ref: [r for r, _ in scorer_chain(ref, scorer)] for ref, scorer in scorers.items()}
     open_factor = False
-    for key, payload in payloads.items():
-        if not key.startswith("model:"):
-            continue
-        fit_result = payload.get("fit_result") if isinstance(payload, dict) else None
-        if not isinstance(fit_result, dict):
-            raise _UnreadableError("no-fit-result")
-        model_type = fit_result.get("model_type")
-        if not isinstance(model_type, str):
-            raise _UnreadableError("no-model-type")
-        if model_type != "glm":
-            if model_type not in _FAMILIES:
-                raise _UnreadableError("unknown-model-type")
+    for key, payload, model_type, fit in models:
+        if fit is None:
             other_families.add(model_type)
             continue
-        fit = FIT_RESULT_ADAPTER.validate_python(fit_result)
-        if not isinstance(fit, GlmFitResult):
-            raise _UnreadableError("unknown-model-type")
         glm_refs += 1
         wanted = {str(i) for i in payload.get("spec", {}).get("factors", ())}
         factors = [f for f in all_factors if not wanted or str(f.id) in wanted]
@@ -507,9 +529,11 @@ def sweep(versions: list[dict[str, Any]], out: TextIO) -> int:
             lines.append(f"UNREADABLE {ref} ({exc.reason})")
             continue
         except Exception as exc:
-            # The exception's TYPE only: its text may carry a level or a value.
+            # A refusal that carries a registered code is named by the code, any other exception
+            # by its type name (#2001): never its text, which may carry a level or a value.
+            coded = coded_job_error(exc)
             unreadable += 1
-            lines.append(f"UNREADABLE {ref} ({type(exc).__name__})")
+            lines.append(f"UNREADABLE {ref} ({coded[0] if coded else type(exc).__name__})")
             continue
         glm_refs += refs
         if _is_not_reachable(kinds, reasons, others):
