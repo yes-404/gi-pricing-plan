@@ -228,8 +228,8 @@ def test_a_stored_structure_that_no_longer_validates_fails_the_compile_job_input
     database: Any, blob_store: Any, principal: Any, workspace_id: UUID,
 ) -> None:
     """Row 3 (b'), backend level: a pinned structure whose stored row a direct `UPDATE` broke
-    fails the compile Job as `BUNDLE_COMPILE_FAILED` (FD 9952 row 1), and the stored error
-    carries no value from the row.
+    fails the compile Job as `STORED_ARTIFACT_PAYLOAD_INVALID` (#1716: it was
+    `BUNDLE_COMPILE_FAILED`), and the stored error carries no value from the row.
 
     `to_structure` re-validates the row on the way out (the resolver's boundary, before
     `compile_bundle` sees a payload), so `compile.py`'s own wrap is reached by a `pricing-core`
@@ -284,11 +284,12 @@ def test_a_stored_structure_that_no_longer_validates_fails_the_compile_job_input
     )
     job = _run_compile_job(client, admin_headers, database, blob_store, row.id)
     assert job.status is JobStatus.FAILED
-    assert job.error["code"] == "BUNDLE_COMPILE_FAILED"
+    assert job.error["code"] == "STORED_ARTIFACT_PAYLOAD_INVALID"
     # The CAUSE, not just the code: the draft reached `to_structure`'s re-validation (an
     # unapproved or missing structure would be `PIN_NOT_APPROVED` or `NOT_FOUND`), and the
-    # detail names the fields at fault.
-    assert "validation error(s) for PerilStructure" in job.error["message"]
+    # detail names the structure and the fields at fault.
+    assert "peril_structure:" in job.error["message"]
+    assert "does not validate as PerilStructure" in job.error["message"]
     assert "perils[0].method" in job.error["message"]
     assert sentinel not in str(job.error)
 

@@ -279,3 +279,34 @@ def test_the_offender_count_is_of_versions_one_line_per_half() -> None:
     halves = sorted(ln.split("half=")[1].split(" ")[0] for ln in lines if ln.startswith("OFFENDER"))
     assert halves == ["keys", "loss"]
     assert "offenders: 1" in lines
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize("case", ["a-string", "a-list", "null", "an-unknown-model-type"])
+def test_a_carried_fit_result_that_cannot_be_read_is_an_offender_and_carries_no_value(
+    case: str,
+) -> None:
+    """The sweep lists the stored bundle as an offender of the load half, does not crash, and its
+    output holds no part of the stored value."""
+    raw = json.loads((FIXTURES / "clean.bundle.json").read_text())
+    key = next(k for k in raw["resolved_payloads"] if k.startswith("model:"))
+    payload = raw["resolved_payloads"][key]
+    marker = "SENTINEL-8c41"
+    fit = {
+        "a-string": marker,
+        "a-list": [marker],
+        "null": None,
+        "an-unknown-model-type": {**payload["fit_result"], "model_type": marker},
+    }[case]
+    raw["resolved_payloads"][key] = {**payload, "fit_result": fit}
+    row = {"slug": "motor-freq", "version": 4, "status": "approved",
+           "bundle_hash": raw["content_hash"], "bundle": raw}
+
+    rc, lines = _run([row])
+
+    hits = [line for line in lines if line.startswith("OFFENDER")]
+    assert rc != 0
+    assert len(hits) == 1
+    assert "half=load" in hits[0]
+    assert "the stored payload of model:" in hits[0]
+    assert all(marker not in line for line in lines)
