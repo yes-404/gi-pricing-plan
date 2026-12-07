@@ -76,6 +76,7 @@ from model_schema import (
 from model_schema.objectives import unknown_parameter_names
 from pricing_core.data.expressions import ExpressionError, GrammarProfile, parse_expression
 from pricing_core.modelling.expression_objective import derive
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import safe_error_detail
 
 __all__ = [
@@ -123,7 +124,8 @@ def to_objective(row: CustomObjectiveRow, *, usage_count: int | None = None) -> 
     FR-167 names as part of its requirement. Defaulted to `None`, so every route
     that does not count says *not asked* rather than *nothing uses this*.
     """
-    return CustomObjective.model_validate(
+    return validated(
+        CustomObjective,
         {
             "usage_count": usage_count,
             "id": str(row.id),
@@ -145,7 +147,8 @@ def to_objective(row: CustomObjectiveRow, *, usage_count: int | None = None) -> 
             "approval_request_id": (
                 str(row.approval_request_id) if row.approval_request_id else None
             ),
-        }
+        },
+        artifact=f"custom_objective:{row.slug}@{row.version}",
     )
 
 

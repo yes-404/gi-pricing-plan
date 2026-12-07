@@ -244,12 +244,12 @@ async def test_a_peril_model_call_inside_a_mounted_sub_graph_is_checked_at_compi
 async def test_an_invalid_structure_payload_is_refused_at_compile_coded_and_input_free(
 ) -> None:
     """Row 3 (b'): `PerilStructure.model_validate` at compile is wrapped, so a structure whose
-    payload does not validate raises the existing `BUNDLE_COMPILE_FAILED` naming only the
+    payload does not validate raises `STORED_ARTIFACT_PAYLOAD_INVALID` naming only the
     structure ref and the fields at fault, never a payload value (a raw pydantic error would
     carry the input). Replaces A-1's stub-refusal test in `test_rating_runtime.py`."""
     sentinel = "SENTINEL-7c1e"
     payload = {"slug": sentinel, "version": 1, "perils": [], "excluded_perils": []}
-    with pytest.raises(ValueError, match="BUNDLE_COMPILE_FAILED") as caught:
+    with pytest.raises(ValueError, match="STORED_ARTIFACT_PAYLOAD_INVALID") as caught:
         await compile_bundle(_peril_version(), _resolver(structure=payload))
     message = str(caught.value)
     assert STRUCTURE in message

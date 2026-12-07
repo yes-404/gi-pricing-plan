@@ -162,15 +162,16 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   no `model_call` names it, directly or through a Peril Structure, and no scored GLM reads it as
   its offset model). An `expression` Factor with no Banding and with relativities is `PLAIN`, and so is a cross whose operand is an `expression` with no Banding, a spline, a polynomial or an offset (the sweep reads the scorer's own rule for which operand levels it can compute, and does not examine these). Every `NOTREACHABLE` line says that an offset chain of three models is not checked (#1943, to be fixed by #1949). A version with no reachable class and a model of another family is `not-examined-other-family`, never `NOTREACHABLE`: its GLMs were examined and its other models were not. A version the runtime
   cannot load (a GLM whose Factor the bundle does not carry, or whose fit names a level its Factor
-  cannot produce) is `UNREADABLE` with the exception's type, and exit 2 now also means that the
+  cannot produce) is `UNREADABLE` with the refusal's registered code, or the exception's type
+  when the refusal carries no registered code, and exit 2 now also means that the
   runtime could not load a version's bundle: the sweep takes what is scored from the runtime's
   own loader. `PLAIN` is what the sweep
   cannot classify, an upper bound. The sweep classifies each model in a bundle by its model type: a GLM is examined; a
   model of another family (a GBM or an EBM) keeps the `02` FR-131 refusal whatever a Factor
   declares, is not examined, and is counted on the `not-examined-other-family` line; a model with
   no fit result, no model type or an unknown one makes its version unreadable (exit 2). The GLMs of every version are examined, whatever else the version pins: a reachable class in a GLM is listed and counts in the exit code even when the version also pins a model of another family. A version with no reachable class and a model of another family is listed as `not-examined-other-family`, never as `NOTREACHABLE`, and its line says that its GLMs were examined and its other models were not. Every
-  unreadable line names the version and either a fixed reason word or the exception's type, never
-  its text. A version it
+  unreadable line names the version and one word: a fixed reason word, the refusal's registered
+  code, or the exception's type when the refusal carries no registered code; never its text. A version it
   lists will refuse the quotes it names until a new model is approved: a declaration changes only
   by a new Factor version, a refit and a new Rating Version. A batch carrying many such rows can
   abort above `rating.batch_abort_failure_rate`.
@@ -282,6 +283,13 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
 - **`api`** has no dependency on `worker` (FR-434): `up api lb` starts the scoring API with no
   compute worker present (NFR-534). `lb` is the stated topology: one nginx, round-robin over the
   `api` replicas through Docker DNS (`deploy/lb.conf`).
+- **`api` restart policy and memory limit** (#2067): `api` has `restart: unless-stopped`. A
+  replica whose process ends abnormally is started again, and so is every replica after the
+  Docker daemon restarts or the host reboots. A replica stopped on purpose (by `docker compose
+  stop`, or by `roll-api.sh`, which stops each old replica and then removes it) is not. Each
+  replica runs under `mem_limit: ${GIP_API_MEM_LIMIT:-3g}`. **3 GiB is an unmeasured starting
+  value**: the 2 GiB expansion bound of a compressed upload plus 1 GiB of headroom. Set
+  `GIP_API_MEM_LIMIT` (a compose size such as `4g`) to override it.
 - **Upload body limit** (FR-450): the API refuses a request body past `GIP_MAX_UPLOAD_BODY_MIB`
   (default 64) on the two upload routes with an RFC 9457 `413`. `client_max_body_size` in
   `deploy/lb.conf` and in `deploy/frontend.nginx.conf` is that limit plus 1 MiB (`65m`), so the

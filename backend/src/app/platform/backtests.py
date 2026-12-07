@@ -30,8 +30,8 @@ from app.db.models import BacktestRow, DatasetSplitRow, DatasetVersionRow, Model
 from app.errors import PlatformError
 from app.platform import audit, rbac
 from app.platform import datasets as dataset_service
+from app.platform.model_rows import model_spec_of
 from model_schema import (
-    MODEL_SPEC_ADAPTER,
     SCOREABLE_MODEL_STATUSES,
     Backtest,
     BacktestSummary,
@@ -114,7 +114,7 @@ async def request_backtest(
     version = await dataset_service.load_version(
         session, workspace_id=workspace_id, version_id=dataset_version_id
     )
-    spec = MODEL_SPEC_ADAPTER.validate_python(model.spec)
+    spec = model_spec_of(model)
     await _refuse_the_data_it_learned_on(
         session, workspace_id=workspace_id, model=model, spec=spec, version=version
     )
