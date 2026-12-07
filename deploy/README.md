@@ -283,6 +283,13 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
 - **`api`** has no dependency on `worker` (FR-434): `up api lb` starts the scoring API with no
   compute worker present (NFR-534). `lb` is the stated topology: one nginx, round-robin over the
   `api` replicas through Docker DNS (`deploy/lb.conf`).
+- **`api` restart policy and memory limit** (#2067): `api` has `restart: unless-stopped`. A
+  replica whose process ends abnormally is started again, and so is every replica after the
+  Docker daemon restarts or the host reboots. A replica stopped on purpose (by `docker compose
+  stop`, or by `roll-api.sh`, which stops each old replica and then removes it) is not. Each
+  replica runs under `mem_limit: ${GIP_API_MEM_LIMIT:-3g}`. **3 GiB is an unmeasured starting
+  value**: the 2 GiB expansion bound of a compressed upload plus 1 GiB of headroom. Set
+  `GIP_API_MEM_LIMIT` (a compose size such as `4g`) to override it.
 - **Upload body limit** (FR-450): the API refuses a request body past `GIP_MAX_UPLOAD_BODY_MIB`
   (default 64) on the two upload routes with an RFC 9457 `413`. `client_max_body_size` in
   `deploy/lb.conf` and in `deploy/frontend.nginx.conf` is that limit plus 1 MiB (`65m`), so the
