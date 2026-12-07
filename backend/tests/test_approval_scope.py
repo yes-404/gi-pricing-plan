@@ -219,10 +219,17 @@ async def _status(database: Database, request_id: UUID) -> str:
 async def _refused(
     database: Database, workspace_id: UUID, request_id: UUID, approver: Principal
 ) -> PlatformError:
-    """The role check refuses, and nothing was recorded: no decision row, the request open."""
+    """The role check refuses, and nothing was recorded: no decision row, the request open.
+
+    The permission check refuses with the same (403, `PERMISSION_DENIED`), so the refusal is
+    also bound to the role check: it is not an `rbac.PermissionDeniedError`, and it carries
+    the role check's title.
+    """
     with pytest.raises(PlatformError) as refusal:
         await _decide(database, workspace_id, request_id, approver)
     assert (refusal.value.status_code, refusal.value.code) == (403, "PERMISSION_DENIED")
+    assert not isinstance(refusal.value, rbac.PermissionDeniedError)
+    assert refusal.value.title == "Your role may not approve this artifact type"
     assert await _decisions(database, request_id) == 0
     assert await _status(database, request_id) == "review"
     return refusal.value
@@ -406,8 +413,9 @@ async def test_a_request_no_scope_kind_identifies_accepts_a_workspace_wide_assig
 async def test_the_refusal_writes_no_decision_event(
     database: Database, workspace_id: UUID
 ) -> None:
-    """Nothing is audited for a decision that was not recorded."""
-    (_, env_a_id), (slug_b, _), _request_a, request_b = await _two_environments(
+    """Nothing is audited for a decision that was not recorded. The same count reads one
+    after the decision in scope, so its zero is not the count of a query that matches nothing."""
+    (slug_a, env_a_id), (slug_b, _), request_a, request_b = await _two_environments(
         database, workspace_id
     )
     principal = await _approver(database, workspace_id)
@@ -421,14 +429,82 @@ async def test_the_refusal_writes_no_decision_event(
     )
     await _refused(database, workspace_id, request_b, principal)
 
-    async with database.session() as session:
-        events = await session.scalar(
-            select(func.count())
-            .select_from(AuditEventRow)
-            .where(
-                AuditEventRow.workspace_id == workspace_id,
-                AuditEventRow.action == "approval_request.approve",
-                AuditEventRow.entity_ref == f"deployment:{slug_b}@1",
+    async def approve_events(slug: str) -> int:
+        async with database.session() as session:
+            return int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(AuditEventRow)
+                    .where(
+                        AuditEventRow.workspace_id == workspace_id,
+                        AuditEventRow.action == "approval_request.approve",
+                        AuditEventRow.entity_ref == f"deployment:{slug}@1",
+                    )
+                )
+                or 0
             )
-        )
-    assert events == 0
+
+    assert await approve_events(slug_b) == 0
+    await _decide(database, workspace_id, request_a, principal)
+    assert await approve_events(slug_a) == 1
+
+
+async def _closed_case(
+    database: Database,
+    workspace_id: UUID,
+    request_id: UUID,
+    scope_type: ScopeType,
+    scope_id: UUID,
+) -> None:
+    """A request whose resource is not found: an assignment scoped elsewhere counts nowhere,
+    and a workspace-wide one still decides."""
+    scoped = await _approver(database, workspace_id, "scoped")
+    await _grant(
+        database, workspace_id, scoped, "deployer", scope_type=scope_type, scope_id=scope_id
+    )
+    await _refused(database, workspace_id, request_id, scoped)
+
+    wide = await _approver(database, workspace_id, "wide")
+    await _grant(database, workspace_id, wide, "deployer")
+    assert (await _decide(database, workspace_id, request_id, wide)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+async def test_a_deployment_request_naming_an_unknown_environment_has_no_resource(
+    database: Database, workspace_id: UUID
+) -> None:
+    _slug, env_id = await _environment(database, workspace_id, "real")
+    ghost = f"scope-ghost-{new_uuid7().hex[-8:]}"
+    await _policy(database, workspace_id, [_entry("deployment", ghost)])
+    request_id = await _request(
+        database, workspace_id, ArtifactRef.parse(f"deployment:{ghost}@1"), ghost
+    )
+
+    await _closed_case(database, workspace_id, request_id, ScopeType.ENVIRONMENT, env_id)
+
+
+@pytest.mark.req("FR-345")
+async def test_a_dataset_version_request_naming_an_unknown_dataset_has_no_resource(
+    database: Database, workspace_id: UUID
+) -> None:
+    _slug, dataset_id = await _dataset(database, workspace_id)
+    ghost = f"scope-ghost-{new_uuid7().hex[-8:]}"
+    await _policy(database, workspace_id, [_entry("dataset_version")])
+    request_id = await _request(
+        database, workspace_id, ArtifactRef.parse(f"dataset_version:{ghost}@1")
+    )
+
+    await _closed_case(database, workspace_id, request_id, ScopeType.DATASET, dataset_id)
+
+
+@pytest.mark.req("FR-345")
+async def test_a_deployment_request_with_no_environment_has_no_resource(
+    database: Database, workspace_id: UUID
+) -> None:
+    _slug, env_id = await _environment(database, workspace_id, "real")
+    await _policy(database, workspace_id, [_entry("deployment")])
+    request_id = await _request(
+        database, workspace_id, ArtifactRef.parse("deployment:scope-null-env@1")
+    )
+
+    await _closed_case(database, workspace_id, request_id, ScopeType.ENVIRONMENT, env_id)
