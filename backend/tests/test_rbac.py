@@ -1229,9 +1229,9 @@ async def test_a_role_is_created_on_the_applications_own_connection(
     database: Database, workspace_id
 ) -> None:
     """The creation runs where production runs it: as the login role with the application's role
-    in force, never as the owner. What the database lets the application write is decided on this
-    connection, so a column the writer names and the application may not insert is refused here
-    and nowhere else."""
+    in force, never as the owner. What this test adds is the identity row: in the unit of work that
+    creates the role, `current_user` and `session_user` are the login role and the application's
+    role is in force. The other creation tests use the same connection; this one states it."""
     admin = _user()
     await _assign(database, workspace_id, admin, "admin")
     slug = f"as_the_app_{new_uuid7().hex[-6:]}"
