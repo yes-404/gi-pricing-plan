@@ -277,7 +277,9 @@ def test_the_role_list_stops_at_the_workspace_boundary(
     client: TestClient, admin: dict[str, str], workspace_id: UUID
 ) -> None:
     """**Negative.** A role of another workspace is not listed, and the built-in roles of this one
-    are."""
+    are. The page and its count hold exactly this workspace's roles: on a database holding many
+    workspaces, a list without its workspace condition would still leave the newest role of
+    another workspace past the first page, so its absence alone proves nothing."""
     elsewhere = _slug()
 
     async def seed(session: Any) -> None:
@@ -294,9 +296,11 @@ def test_the_role_list_stops_at_the_workspace_boundary(
     _run(lambda _database: seed_as_owner(seed))
     response = client.get("/api/v1/roles", headers=admin)
     assert response.status_code == 200, response.text
-    slugs = {item["slug"] for item in response.json()["items"]}
+    page = response.json()
+    slugs = {item["slug"] for item in page["items"]}
     assert elsewhere not in slugs
-    assert "admin" in slugs
+    assert slugs == set(BUILTIN_ROLES), slugs
+    assert page["total_estimate"] == len(BUILTIN_ROLES), page["total_estimate"]
 
 
 @pytest.mark.req("FR-344")
