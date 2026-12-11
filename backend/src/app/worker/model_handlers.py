@@ -1644,26 +1644,12 @@ def _claim_count_column(structure: PerilStructure, candidates: Mapping[str, Any]
     claim-count column. Exactly one distinct column across the structure's severity models is
     used; none, or several that disagree, give `None` -- reconciliation then refuses an
     unknown amount by name rather than imputing from a column it had to guess (FR-190).
-
-    A `separate_model` peril's excess model declares its own claim-count column, the one its
-    average claim is read from (FR-127 item 3), and it joins the same set: it is the column the
-    observed split at the attachment is cut by (FR-128), and a disagreement still gives `None`.
     """
     columns = {
         weight.column
         for peril in structure.perils
         if peril.severity_model is not None
         and (weight := candidates[str(peril.severity_model)].spec.weight).kind == "column"
-    }
-    columns |= {
-        column
-        for peril in structure.perils
-        if peril.large_loss.excess_model is not None
-        and (
-            column := candidates[str(peril.large_loss.excess_model)]
-            .spec.loss_treatment.claim_count_column
-        )
-        is not None
     }
     return columns.pop() if len(columns) == 1 else None
 

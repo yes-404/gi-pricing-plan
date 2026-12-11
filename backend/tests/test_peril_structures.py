@@ -205,27 +205,58 @@ async def test_a_structure_citing_a_model_that_does_not_resolve_is_refused(
     assert "no-such-family@3" in (refused.value.detail or "")
 
 
-#: The seeded book's average claim is 100 000 on every row (one claim of 100 000, or two of
-#: 200 000 in total), so an attachment of 60 000 cuts every claim the same way: 60 000 below and
-#: 40 000 above per claim, which makes the observed split exactly 3 to 2.
-_ATTACHMENT = 60_000
+#: A `separate_model` peril is `frequency_severity` (FR-189, decided 2026-12-11), so its book
+#: carries a severity column, the row's average claim. Urban rows: two claims averaging 150 000;
+#: rural rows: one claim of 80 000 or of 100 000. At an attachment of 90 000 the capped severity
+#: still varies in both levels, and every level has some excess, so each model has a mean to fit.
+SEVERITY_BOOK = (
+    b"policy_id,exposure_years,area,claim_count,claim_amount_minor,claim_severity_minor\n"
+    + b"".join(
+        (
+            f"P{i},1.0,urban,2,300000,150000\n" if i % 4 == 0
+            else f"P{i},1.0,rural,1,80000,80000\n" if i % 4 == 1
+            else f"P{i},1.0,rural,1,100000,100000\n"
+        ).encode()
+        for i in range(1, 401)
+    )
+)
+_ATTACHMENT = 90_000
+
+
+async def _severity_book(database, blob_store, workspace_id):
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id, SEVERITY_BOOK
+    )
+    area = await _factor(database, workspace_id, actor, dataset_id, "area", "area")
+    split = await _split(database, blob_store, workspace_id, actor, version_id)
+    return actor, version_id, area, split
 
 
 async def _separate_model_peril(
     database, blob_store, workspace_id, actor, version_id, area, split,
     *, structure_attachment: int = _ATTACHMENT,
 ) -> PerilComponent:
-    """A `burning_cost` peril whose base model is capped at the attachment, and its excess
-    model: a burning-cost `excess` model at the same attachment, weighted by exposure, which
-    declares the claim-count column its average claim is read from (FR-127 items 3 and 4)."""
+    """A `frequency_severity` peril: a Poisson frequency, a Gamma severity weighted by the claim
+    count and capped at the attachment (FR-189 item 1), and its excess model, a burning-cost
+    `excess` model at the same attachment that declares its claim-count column (item 3)."""
     evidence = await evidence_in(database, workspace_id)
-    base = await _burning_cost_peril(
+    _, f_slug, f_version = await _fitted_model(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    _, s_slug, s_version = await _fitted_model(
         database, blob_store, workspace_id, actor, version_id, area, split,
+        response_column="claim_severity_minor",
+        response=ResponseKind.CLAIM_SEVERITY,
+        family="gamma",
+        offset=OffsetSpec(kind="none"),
+        weight=WeightSpec(kind="column", column="claim_count"),
         loss_treatment=LossTreatment(
             kind="capped", cap_minor=_ATTACHMENT, restoration_loading=1.0
         ),
     )
-    _, slug, version = await _fitted_model(
+    _, x_slug, x_version = await _fitted_model(
         database, blob_store, workspace_id, actor, version_id, area, split,
         response_column="claim_amount_minor",
         response=ResponseKind.BURNING_COST,
@@ -238,15 +269,17 @@ async def _separate_model_peril(
             evidence_blob=evidence,
         ),
     )
-    return base.model_copy(
-        update={
-            "large_loss": LargeLossTreatment(
-                kind=LargeLossKind.SEPARATE_MODEL,
-                excess_model=f"model:{slug}@{version}",
-                attachment_minor=structure_attachment,
-                evidence_blob=evidence,
-            )
-        }
+    return PerilComponent(
+        peril="WINDSCREEN",
+        method=PerilMethod.FREQUENCY_SEVERITY,
+        frequency_model=f"model:{f_slug}@{f_version}",
+        severity_model=f"model:{s_slug}@{s_version}",
+        large_loss=LargeLossTreatment(
+            kind=LargeLossKind.SEPARATE_MODEL,
+            excess_model=f"model:{x_slug}@{x_version}",
+            attachment_minor=structure_attachment,
+            evidence_blob=evidence,
+        ),
     )
 
 
@@ -261,7 +294,7 @@ async def test_a_separate_model_structure_reconciles_through_the_job_with_its_pa
     base and excess parts, its attachment and the observed split. The figures to the digit are
     `pricing-core`'s (`test_perils.py`, the frozen four-row example); this proves the platform
     carries them, on fitted models."""
-    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
     peril = await _separate_model_peril(
         database, blob_store, workspace_id, actor, version_id, area, split
     )
@@ -305,11 +338,13 @@ async def test_a_separate_model_structure_reconciles_through_the_job_with_its_pa
         reconciled.base_modelled_burning_cost + reconciled.excess_modelled_burning_cost
         - reconciled.modelled_burning_cost
     ) <= 1
-    # Every claim is 100 000: 60 000 below the attachment and 40 000 above, 3 to 2.
+    # The structure's only peril, so the observed split is computed (FR-128, option (a)): both
+    # parts are positive on this book (urban claims run past the attachment, rural ones do not).
     below, above = reconciled.observed_below_attachment, reconciled.observed_above_attachment
     assert below is not None
     assert above is not None
-    assert abs(2 * below - 3 * above) <= 5
+    assert below > 0
+    assert above > 0
     assert abs(below + above - structure.reconciliation.observed_burning_cost) <= 1
 
 
@@ -320,7 +355,7 @@ async def test_a_separate_model_layer_that_differs_from_its_excess_model_is_refu
     """The one guard at reconcile (FR-189: at reconcile and at compile, not at create): the
     structure's attachment is not the excess model's. Refused before a Job exists, naming the
     peril and the field and never the value."""
-    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
     peril = await _separate_model_peril(
         database, blob_store, workspace_id, actor, version_id, area, split,
         structure_attachment=_ATTACHMENT + 1,
