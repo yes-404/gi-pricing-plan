@@ -113,6 +113,12 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         }),
         "the 413 title constant, the status, and the configured byte limit; no quote input",
     ),
+    ("backend/src/app/errors.py", "_handle_coded_error", _DYNAMIC): (
+        frozenset({"detail"}),
+        "reached only for a `CodedError` whose code is `STORED_ARTIFACT_PAYLOAD_INVALID`: its "
+        "detail names the stored artifact and the shape it failed, never a stored or quoted value "
+        "(NFR-499)",
+    ),
     ("backend/src/app/api/score.py", "_as_platform_error", _DYNAMIC): (
         frozenset({
             "_PER_QUOTE_STATUS", "code.replace('_', ' ').title()", "detail or None",
@@ -205,8 +211,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         " step and field (the caller's own artifact; a keyed map's key may appear);"
         " no quote is involved",
     ),
-    ("backend/src/app/platform/rating_versions.py", "compile_rating_version", _DYNAMIC): (
-        frozenset({"code.replace('_', ' ').title()", "detail"}),
+    ("backend/src/app/platform/rating_versions.py", "compile_refusal", _DYNAMIC): (
+        frozenset({
+            "code.replace('_', ' ').title()", "detail",
+            "_COMPILE_REFUSAL_STATUS.get(code, 422)",
+        }),
         "compile time: an artifact-level error from `compile_bundle`"
         " (test_error_sinks.py `_SINKS`)",
     ),
@@ -214,6 +223,15 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         frozenset({"str(exc)", "title"}),
         "a dataset transformation's named refusal (test_error_sinks.py `_SINKS`);"
         " Dataset Version path",
+    ),
+    ("backend/src/app/platform/transformations.py", "_require_chain", _DYNAMIC): (
+        frozenset({"str(refused)"}),
+        "a Grouping's chain refusal at creation (FR-109): `str(refused)` is one of the three texts"
+        " of `check_grouping_chain`, which name the Grouping's slug, its parent's slug and version"
+        " and a count, never a level (test_error_sinks.py `_SINKS`; sentinel test"
+        " packages/pricing-core/tests/test_groupings.py::"
+        "test_every_text_of_the_chain_refusal_names_the_groupings_and_a_count_never_a_level);"
+        " the 422 of POST /groupings, an author path, no Quote Context",
     ),
     ("backend/src/app/worker/model_handlers.py", "_compare", _DYNAMIC): (
         frozenset({"str(exc)"}),
@@ -224,6 +242,19 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         # pricing_core/safe_error.py:180-186; the maintainer's 2026-10-17 ~18:57 ruling (SL-1734).
         frozenset({"safe_error_detail(exc)", "spec.model_type", "str(exc)"}),
         "a named fit refusal on the model path (test_error_sinks.py `_SINKS`); no Quote Context",
+    ),
+    ("backend/src/app/worker/model_handlers.py", "_grouping_refusal", _DYNAMIC): (
+        frozenset({"model_type", "safe_error_detail(exc)"}),
+        "a fit whose Grouping Factor maps none of its column, or meets a value at an ancestor's"
+        " level (FR-109), as a 409: `model_type` is in the title, not the detail, and is one of"
+        " four fixed strings, `Literal[\"glm\", \"xgboost\", \"lightgbm\", \"ebm\"]` on the"
+        " discriminated `ModelSpec` arms (model_schema/modelling.py:1150, 1493, 1595), never an"
+        " author's text; `safe_error_detail` keeps only a `CodedError`'s own input-free text,"
+        " which names the Factor, the Grouping refs and a count or the column, never a level"
+        " (sentinel test"
+        " packages/pricing-core/tests/test_grouping_chain_resolution.py::"
+        "test_the_refusal_resolve_factor_columns_raises_names_no_level); the worker's fit path"
+        ", no Quote Context",
     ),
     ("backend/src/app/worker/model_handlers.py", "_offset_refusal", _DYNAMIC): (
         frozenset({"detail"}),
@@ -270,6 +301,18 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         "code, one of three fixed names, and the detail is `safe_error_text(exc)`. "
         "`AttributionError` is a `CodedError` (FD-1578), so the detail keeps its message, which "
         "names the derived change ids and no quote id or policy figure (NFR-499)",
+    ),
+    ("backend/src/app/platform/perils.py", "_refuse_loss_treatment_mismatch", _DYNAMIC): (
+        frozenset({"detail"}),
+        "a `CodedError` from `check_loss_treatment_route` (by class), read through "
+        "`coded_job_error`: its code (a registered one) and its own message, which names a peril, "
+        "model refs and a field (`kind`, `cap_minor`, `restoration_loading`), never a cap, a "
+        "loading or a quote value (NFR-499; ADR-2179). It can also be `loss_treatment_of`'s "
+        "`BUNDLE_COMPILE_FAILED: a model's loss_treatment is not valid: ...` for a stored "
+        "treatment that does not validate; its tail is `safe_error_detail` of the "
+        "`ValidationError` (field paths and the validator's fixed text, never the input; "
+        "the sentinel test in test_peril_loss_treatment_mismatch.py). Any other exception, and "
+        "a code the catalogue does not register, is not turned into this 409",
     ),
     ("backend/src/app/worker/dislocation_handlers.py", "_dislocation_run", _DYNAMIC): (
         frozenset({"exc.code.replace('_', ' ').title()", "safe_error_text(exc)"}),

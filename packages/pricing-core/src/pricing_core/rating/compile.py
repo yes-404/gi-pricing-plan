@@ -29,7 +29,6 @@ from pydantic import (
     Field,
     SerializationInfo,
     SerializerFunctionWrapHandler,
-    ValidationError,
     field_serializer,
     model_serializer,
 )
@@ -38,6 +37,7 @@ from model_schema.modelling import Banding, Factor, Grouping
 from model_schema.perils import LargeLossKind, PerilStructure
 from model_schema.rating import (
     AlgorithmOutput,
+    GroupingAncestry,
     ModelReferenceModeError,
     Pins,
     RatingAlgorithm,
@@ -64,12 +64,15 @@ from pricing_core.modelling.factors import (
     gbm_transformed_factors,
     required_model_inputs,
 )
+from pricing_core.modelling.groupings import grouping_ancestors
+from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
 from pricing_core.rating.authored import authored_expression_fields
 from pricing_core.rating.inline import inline_mounts, mounted_fragments, selected_purposes
 from pricing_core.rating.ladder import RUNG_ORDER, output_steps_by_name, rung_output_name
 from pricing_core.rating.references import STAMPED_DATE, string_reads
+from pricing_core.rating.stored_payload import stored_field, stored_payload, validated
 from pricing_core.rating.vocabulary import check_allow_list
-from pricing_core.safe_error import CodedError, safe_error_detail
+from pricing_core.safe_error import CodedError
 
 _NON_DETERMINISTIC: tuple[str, ...] = ("now(", "random(", "rand(", "today(", "clock(")
 #: FR-246: a quote timestamp is an input; `now()` does not exist.
@@ -659,17 +662,24 @@ class Bundle(BaseModel):
     resolved_payloads: dict[str, Any]
     pins: Pins
     purpose_graphs: dict[str, JdmGraph] = Field(default_factory=dict)
+    #: Each chained Grouping a GLM pin carries, with its ancestors as the compile resolved them
+    #: (`03` FR-239). Scoring reads whether a value is at an ancestor's level from this record
+    #: and nothing else. Hashed when not empty (FR-239).
+    grouping_ancestry: tuple[GroupingAncestry, ...] = ()
     content_hash: str
     compiled_at: datetime
 
     @model_serializer(mode="wrap")
-    def _without_an_empty_purpose_graphs(self, handler: SerializerFunctionWrapHandler) -> Any:
+    def _without_what_is_empty(self, handler: SerializerFunctionWrapHandler) -> Any:
         """`graph` is the base graph; one more graph per purpose a mount selects (`RL-1628`
         DP-S3-2 (a)). A version with no purpose mount serialises as it did before the field, so
-        recompiling it gives byte-identical bundle bytes (FR-239, as for `pins`)."""
+        recompiling it gives byte-identical bundle bytes (FR-239, as for `pins`). The same holds
+        for `grouping_ancestry`: a Bundle that carries no chained Grouping serialises without
+        it."""
         data = handler(self)
-        if not data.get("purpose_graphs"):
-            data.pop("purpose_graphs", None)
+        for key in ("purpose_graphs", "grouping_ancestry"):
+            if not data.get(key):
+                data.pop(key, None)
         return data
 
     @field_serializer("pins")
@@ -695,7 +705,10 @@ def _canonical_default(value: object) -> str:
 
 
 def bundle_hash(
-    graph: JdmGraph, pins: Pins, purpose_graphs: Mapping[str, JdmGraph] | None = None
+    graph: JdmGraph,
+    pins: Pins,
+    purpose_graphs: Mapping[str, JdmGraph] | None = None,
+    grouping_ancestry: Sequence[GroupingAncestry] = (),
 ) -> str:
     """A reproducible content hash from the graph and the pins (FR-239).
 
@@ -704,6 +717,9 @@ def bundle_hash(
     DP1 and FR-239, the hash is reproducible from the pins and the graph (03 §5.2,
     corrected 2026-08-27, F-W9-3-2). The purpose graphs (FR-218; `RL-1628` DP-S3-2 (a)) are
     covered only when there are any, so a version with no purpose mount hashes as it always did.
+    The ancestry record (`grouping_ancestry`, FR-239 as amended 2026-11-24) is covered the same
+    way: a Bundle with no record hashes as it always did, and one that carries a record has a
+    hash that covers it.
 
     A `Decimal` in the graph hashes as its string (`_canonical_default`). No stored hash
     changes: a `Decimal` there made `json.dumps` raise before, so no bundle containing one was
@@ -717,6 +733,8 @@ def bundle_hash(
     hashed: dict[str, Any] = {"graph": graph.model_dump(), "pins": pins_dump}
     if purpose_graphs:
         hashed["purpose_graphs"] = {p: g.model_dump() for p, g in purpose_graphs.items()}
+    if grouping_ancestry:
+        hashed["grouping_ancestry"] = [a.model_dump() for a in grouping_ancestry]
     canonical = json.dumps(
         hashed,
         sort_keys=True,
@@ -805,7 +823,7 @@ async def _refuse_unapproved_objectives(
         objective = spec.get("objective") if isinstance(spec, dict) else None
         if not isinstance(objective, dict) or objective.get("kind") != "custom":
             continue
-        objective_ref = ArtifactRef.model_validate(objective["ref"])
+        objective_ref = validated(ArtifactRef, objective.get("ref"), artifact=model_ref)
         status = (await resolver.resolve(objective_ref)).status
         if status not in _APPROVED_OR_BETTER:
             _raise_named(
@@ -829,8 +847,9 @@ async def _refuse_control_factor_keys(
             factor_ref = key.get("factor_ref") if isinstance(key, dict) else None
             if factor_ref is None:
                 continue
-            resolved = await resolver.resolve(ArtifactRef.model_validate(factor_ref))
-            bound = Factor.model_validate(resolved.payload)
+            factor = validated(ArtifactRef, factor_ref, artifact=table_ref)
+            resolved = await resolver.resolve(factor)
+            bound = validated(Factor, resolved.payload, artifact=factor)
             try:
                 control = control_factor_in(bound, resolved.factors)
             except OperandNotSuppliedError as error:
@@ -911,8 +930,10 @@ def _refuse_control_factor_model_calls(
             models = [step.model_ref]
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             models = peril_component_refs(structure)
         for model_ref in models:
@@ -981,16 +1002,41 @@ def _refuse_control_factor_features(model_ref: str, resolved: ResolvedArtifact) 
         _refuse_control_factor_features(str(offset.get("offset_model_ref")), source)
 
 
-def _carry_glm_inputs(payloads: dict[str, Any], resolved: ResolvedArtifact) -> None:
+def _carry_glm_inputs(
+    payloads: dict[str, Any],
+    resolved: ResolvedArtifact,
+    ancestry: dict[str, tuple[str, ...]],
+) -> None:
     """Write a GLM pin's Factors, Bandings and Groupings into the Bundle (`PL-1464` DP-1 (a)).
 
     Each travels under its own `ArtifactRef` string as its `model-schema` class's dump, so the
     Bundle's shape and `bundle_hash` are unchanged: the inputs are fixed by the pinned model
     version. A GBM pin adds nothing (`predict_gbm` reads its features off the frame). A model
     offset's source model is carried the same way, under its own ref (DP-3 (a)).
+
+    `ancestry` gains, for each carried Grouping that has a parent, that Grouping's ancestors as
+    `grouping_ancestors` walks them over **this pin's own resolved Groupings**: the chain the
+    workspace stores, never the Groupings the Bundle pools from other pins (FR-239). A ref two
+    pins both record carries the same ancestors, because a Grouping is immutable; a resolution
+    that gives it two is refused.
     """
     if (resolved.payload.get("fit_result") or {}).get("model_type") != "glm":
         return
+    by_id = {grouping.id: grouping for grouping in resolved.groupings}
+    for grouping in resolved.groupings:
+        ancestors = grouping_ancestors(grouping, by_id)
+        if not ancestors:
+            continue
+        key = str(ArtifactRef(type="grouping", slug=grouping.slug, version=grouping.version))
+        refs = tuple(
+            str(ArtifactRef(type="grouping", slug=each.slug, version=each.version))
+            for each in ancestors
+        )
+        if ancestry.setdefault(key, refs) != refs:
+            _raise_named(
+                "RATING_VERSION_UNPINNED",
+                f"{key} resolves to two different ancestor chains: a malformed resolution (FR-239)",
+            )
     for kind, items in (
         ("factor", resolved.factors),
         ("banding", resolved.bandings),
@@ -1002,9 +1048,12 @@ def _carry_glm_inputs(payloads: dict[str, Any], resolved: ResolvedArtifact) -> N
             )
     source = resolved.offset_source
     if source is not None:
-        offset = resolved.payload["spec"]["offset"]
-        payloads[str(offset["offset_model_ref"])] = source.payload
-        _carry_glm_inputs(payloads, source)
+        pinned = "the pinned model"
+        spec = stored_field(resolved.payload, "spec", artifact=pinned)
+        offset = stored_field(spec, "offset", artifact=pinned)
+        offset_ref = stored_field(offset, "offset_model_ref", artifact=pinned)
+        payloads[str(offset_ref)] = source.payload
+        _carry_glm_inputs(payloads, source, ancestry)
 
 
 def peril_component_refs(structure: PerilStructure) -> list[ArtifactRef]:
@@ -1050,15 +1099,7 @@ async def _resolve_peril_components(
     component that is also pinned directly reuses the pin loop's result. A `separate_model`
     peril is refused first (`RL-1459` DP-A3-2 (a)): `assemble_risk_premium` cannot restore it.
     """
-    try:
-        structure = PerilStructure.model_validate(payload)
-    except ValidationError as exc:
-        # A raw pydantic error carries the offending input (NFR-499): name the ref and the
-        # fields at fault only.
-        _raise_named(
-            "BUNDLE_COMPILE_FAILED",
-            f"{structure_ref} is not a valid Peril Structure: {safe_error_detail(exc)} (FR-188)",
-        )
+    structure = validated(PerilStructure, payload, artifact=structure_ref)
     for peril in structure.perils:
         if peril.large_loss.kind is LargeLossKind.SEPARATE_MODEL:
             _raise_named(
@@ -1104,8 +1145,10 @@ def check_model_call_coverage(
             targets.append((step.model_ref, ""))
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             for peril in structure.perils:
                 for role in ("frequency_model", "severity_model", "burning_cost_model"):
@@ -1151,8 +1194,10 @@ def check_model_call_gbm_factors(
             models = [step.model_ref]
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             models = peril_component_refs(structure)
         for model_ref in models:
@@ -1222,8 +1267,10 @@ def check_model_call_columns(
             scored = [(step.model_ref, resolved_pins[str(step.model_ref)], False)]
         else:
             assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-            structure = PerilStructure.model_validate(
-                resolved_pins[str(step.peril_structure_ref)].payload
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
             )
             scored = [
                 (ref, resolved_pins[str(ref)], True) for ref in peril_component_refs(structure)
@@ -1296,7 +1343,86 @@ async def _inline_pinned(
     return mounted, fragments, inlined, purpose_inlined
 
 
-async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> Bundle:
+def _refuse_loss_treatment_routes(
+    algorithm: RatingAlgorithm, payloads: Mapping[str, Any]
+) -> None:
+    """FR-127, FR-189, FR-240: a model with a loss treatment is reached only through a
+    Peril Structure that states the same treatment (ADR-2179).
+
+    A `model_ref` step is a route with no structure. A `peril_structure_ref` step is checked
+    once per peril, on that peril's own component models, which `payloads` holds beside the
+    pins once compile has resolved them. The one guard and its one comparison are
+    `check_loss_treatment_route`; this only finds the routes. The message names authored
+    identifiers, never a value (NFR-499).
+    """
+    for step in algorithm.steps:
+        if not isinstance(step, RatingModelCallStep):
+            continue
+        if step.model_ref is not None:
+            ref = str(step.model_ref)
+            check_loss_treatment_route(
+                f"step {step.step_id!r}", None, [(ref, loss_treatment_of(payloads[ref]))]
+            )
+            continue
+        assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
+        structure_ref = str(step.peril_structure_ref)
+        structure = validated(
+            PerilStructure, stored_payload(payloads, structure_ref), artifact=structure_ref
+        )
+        for peril in structure.perils:
+            components = [
+                str(ref)
+                for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model)
+                if ref is not None
+            ]
+            check_loss_treatment_route(
+                f"{structure_ref} peril {peril.peril!r}",
+                peril.large_loss,
+                [(ref, loss_treatment_of(payloads[ref])) for ref in components],
+            )
+
+
+def _refuse_offset_loss_treatment(payloads: Mapping[str, Any]) -> None:
+    """A model a GLM names as its offset is a route with no structure (ADR-2179)."""
+    for consumer, payload in payloads.items():
+        spec = payload.get("spec") if isinstance(payload, Mapping) else None
+        offset = spec.get("offset") if isinstance(spec, Mapping) else None
+        source = offset.get("offset_model_ref") if isinstance(offset, Mapping) else None
+        if source is None:
+            continue
+        check_loss_treatment_route(
+            f"{consumer} (offset)", None, [(str(source), loss_treatment_of(payloads[str(source)]))]
+        )
+
+
+def check_bundle_loss_treatments(bundle: Bundle) -> None:
+    """The compile-time loss-treatment check, run on a stored Bundle (the sweep).
+
+    Re-inlines exactly as `load_bundle` does, then calls the same walkers `compile_bundle`
+    calls, over the payloads the Bundle carries, so compile and sweep share one comparison.
+    Raises the `CodedError` of the first route that is refused, among them the owned
+    `STORED_ARTIFACT_PAYLOAD_INVALID` when the carried algorithm payload is absent or does not
+    validate. It is not itself a load guard: it is called by the read-only sweep, and a stored
+    version keeps loading and pricing (ADR-2179).
+    """
+    stored = validated(
+        RatingAlgorithm,
+        stored_payload(bundle.resolved_payloads, bundle.algorithm_ref),
+        artifact=bundle.algorithm_ref,
+    )
+    fragments = mounted_fragments(stored, bundle.pins, bundle.resolved_payloads)
+    every = [
+        inline_mounts(stored, fragments),
+        *(inline_mounts(stored, fragments, purpose) for purpose in bundle.purpose_graphs),
+    ]
+    for each in every:
+        _refuse_loss_treatment_routes(each, bundle.resolved_payloads)
+    _refuse_offset_loss_treatment(bundle.resolved_payloads)
+
+
+async def compile_bundle(
+    version: RatingVersion, resolver: ArtifactResolver, *, check_loss_treatment: bool = True
+) -> Bundle:
     """Compile a pinned `RatingVersion` to a self-contained Bundle (FR-239/240).
 
     Validates the whole structure: the algorithm's DAG, references, types, constraints
@@ -1308,7 +1434,10 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
     (FR-237, `check_step_refs_pinned`). Every `model_call` `feature_map` maps each input its
     pinned model requires, per component for a Peril Structure (FR-240,
     `check_model_call_coverage`), and no pinned GBM has a non-IDENTITY Factor (FR-222,
-    `check_model_call_gbm_factors`).
+    `check_model_call_gbm_factors`), and no model with a loss treatment is reached except
+    through a Peril Structure that states the same treatment (FR-127, FR-189, FR-240,
+    ADR-2179). `check_loss_treatment=False` skips that one check, for a recompile for analysis
+    of a version that already has a stored Bundle; a compile that stores a Bundle keeps it on.
     Each sub-graph mount is resolved from the version's pins (`RL-1309` G1) and inlined at its
     mount point (FR-217, `inline_mounts`), and every check above runs over the **inlined**
     algorithm, so a fragment's steps, references and expressions are checked as the parent's.
@@ -1326,7 +1455,9 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
         )
 
     resolved_algorithm = await resolver.resolve(version.algorithm_ref)
-    algorithm = RatingAlgorithm.model_validate(resolved_algorithm.payload)
+    algorithm = validated(
+        RatingAlgorithm, resolved_algorithm.payload, artifact=version.algorithm_ref
+    )
 
     # RL-859: FR-240 clause (2) ("all references resolvable and at a sufficient
     # maturity") named four of five pin kinds — the loop below — and left the algorithm
@@ -1367,6 +1498,7 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
         *pins.sub_graphs,
     ]
     resolved_pins: dict[str, ResolvedArtifact] = {}
+    ancestry: dict[str, tuple[str, ...]] = {}
     for ref in all_refs:
         resolved = mounted.get(str(ref)) or await resolver.resolve(ref)
         exempt = ref.type in _MATURITY_CHECK_EXEMPT
@@ -1376,7 +1508,7 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
                 f"{ref} is {resolved.status!r}, not approved or better (FR-20)",
             )
         payloads[str(ref)] = resolved.payload
-        _carry_glm_inputs(payloads, resolved)
+        _carry_glm_inputs(payloads, resolved, ancestry)
         resolved_pins[str(ref)] = resolved
     component_refs: list[ArtifactRef] = []
     for ref in version.pins.models:
@@ -1387,9 +1519,9 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
         )
         for component_ref, component in components.items():
             payloads[component_ref] = component.payload
-            _carry_glm_inputs(payloads, component)
+            _carry_glm_inputs(payloads, component, ancestry)
             resolved_pins.setdefault(component_ref, component)
-            component_refs.append(ArtifactRef.model_validate(component_ref))
+            component_refs.append(validated(ArtifactRef, component_ref, artifact=ref))
     await _refuse_unapproved_objectives(version, payloads, resolver, component_refs)
     await _refuse_control_factor_keys(version, payloads, resolver)
     _refuse_unparseable_cells(version, payloads)
@@ -1398,16 +1530,25 @@ async def compile_bundle(version: RatingVersion, resolver: ArtifactResolver) -> 
         check_model_call_coverage(each, resolved_pins)
         check_model_call_gbm_factors(each, resolved_pins)
         check_model_call_columns(each, resolved_pins)
+        if check_loss_treatment:
+            _refuse_loss_treatment_routes(each, payloads)
+    if check_loss_treatment:
+        _refuse_offset_loss_treatment(payloads)
 
     graph = to_jdm(inlined)
     purpose_graphs = {p: to_jdm(a) for p, a in purpose_inlined.items()}
+    records = tuple(
+        GroupingAncestry(grouping=grouping, ancestors=ancestors)
+        for grouping, ancestors in sorted(ancestry.items())
+    )
     return Bundle(
         algorithm_ref=str(version.algorithm_ref),
         graph=graph,
         resolved_payloads=payloads,
         pins=pins,
         purpose_graphs=purpose_graphs,
-        content_hash=bundle_hash(graph, pins, purpose_graphs),
+        grouping_ancestry=records,
+        content_hash=bundle_hash(graph, pins, purpose_graphs, records),
         compiled_at=datetime.now(UTC),
     )
 
@@ -1422,6 +1563,7 @@ __all__ = [
     "ValidationIssue",
     "assert_integer_minor_round_trip",
     "bundle_hash",
+    "check_bundle_loss_treatments",
     "check_model_call_columns",
     "check_model_call_coverage",
     "check_model_call_gbm_factors",
@@ -1451,8 +1593,10 @@ async def check_rateable_intent(version: RatingVersion, resolver: ArtifactResolv
     if version.algorithm_ref is None or version.pins is None:
         _raise_named("RATING_VERSION_UNPINNED", "the rating version has no pins (FR-237)")
     pins = version.pins
-    algorithm = RatingAlgorithm.model_validate(
-        (await resolver.resolve(version.algorithm_ref)).payload
+    algorithm = validated(
+        RatingAlgorithm,
+        (await resolver.resolve(version.algorithm_ref)).payload,
+        artifact=version.algorithm_ref,
     )
     _, _, inlined, purpose_inlined = await _inline_pinned(algorithm, pins, resolver)
     payloads: dict[str, Any] = {}

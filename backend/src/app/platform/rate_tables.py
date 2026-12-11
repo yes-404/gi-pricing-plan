@@ -11,9 +11,12 @@ mapped onto the module's API error codes (03 §5.2): the four validation codes b
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import io
 import json
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, cast
@@ -26,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.api.pagination import COUNT_CAP, MAX_LIMIT, Page, decode_int_cursor, encode_cursor
 from app.config import Settings
+from app.data import xlsx_bound
 from app.db.models import (
     BlobRow,
     DatasetVersionRow,
@@ -39,7 +43,7 @@ from app.errors import PlatformError
 from app.platform import audit, datasets, transformations
 from app.platform import jobs as job_service
 from app.platform import settings as settings_svc
-from app.platform.blobs import BlobStore, to_ref
+from app.platform.blobs import BlobStore, record_edges, to_ref
 from app.platform.diff_cache import DiffCache, cells_key, definition_hash, version_content_hash
 from app.platform.modelling import (
     load_factor_by_ref,
@@ -111,7 +115,8 @@ from pricing_core.rate_tables.weights import (
     exposure_weights,
 )
 from pricing_core.rating.analysis import PortfolioFrameError, read_portfolio
-from pricing_core.safe_error import safe_error_detail
+from pricing_core.rating.stored_payload import validated
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 #: The plan's four named validation codes → 03 §5.2 module codes (RATE_TABLE_INCOMPLETE,
 #: RATE_TABLE_KEY_DUPLICATE). NULL_VALUE and OUT_OF_BOUNDS are completeness failures.
@@ -520,7 +525,7 @@ async def diff(
                 session, workspace_id=workspace_id, version_id=portfolio_dataset_version_id
             )
 
-        table = RateTable.model_validate(version_row.definition)
+        table = _definition_of(version_row, slug)
         current_cells = await _load_cells_of(
             session, version_row, table, blob_store
         )
@@ -714,7 +719,11 @@ async def _cells_key_for(
 
 
 async def _refuse_dangling_refs(
-    session: Any, workspace_id: UUID, version_row: RateTableVersionRow, portfolio: UUID | None
+    session: Any,
+    workspace_id: UUID,
+    version_row: RateTableVersionRow,
+    portfolio: UUID | None,
+    slug: str,
 ) -> None:
     """A `factor_ref` or `banding_ref` that resolves to nothing is a `404` naming the key and the
     ref, synchronously and before any Job, on both routes and both storages (the maintainer's
@@ -722,7 +731,7 @@ async def _refuse_dangling_refs(
     portfolio-weighted query reads the refs; a query that finds its artifact never reaches this."""
     if portfolio is None:
         return
-    table = RateTable.model_validate(version_row.definition)
+    table = _definition_of(version_row, slug)
     await _key_artifacts(session, workspace_id, table.keys)
 
 
@@ -757,7 +766,7 @@ async def diff_cells_page(
         if manifest is None:
             if in_flight is None:
                 await _refuse_dangling_refs(
-                    session, workspace_id, version_row, portfolio_dataset_version_id
+                    session, workspace_id, version_row, portfolio_dataset_version_id, slug
                 )
             return DiffCellsJobNeeded(key=key, in_flight=in_flight)
         total: int = manifest["total"]
@@ -799,7 +808,7 @@ async def diff_from_artifact(
         if manifest is None:
             if in_flight is None:
                 await _refuse_dangling_refs(
-                    session, workspace_id, version_row, portfolio_dataset_version_id
+                    session, workspace_id, version_row, portfolio_dataset_version_id, slug
                 )
             return DiffCellsJobNeeded(key=key, in_flight=in_flight)
         return RateTableDiff.model_validate(manifest["summary"])
@@ -831,7 +840,7 @@ async def build_cells_artifact(
             await check_portfolio(
                 session, workspace_id=workspace_id, version_id=portfolio_dataset_version_id
             )
-        table = RateTable.model_validate(version_row.definition)
+        table = _definition_of(version_row, slug)
         cells, weighted = await _all_cells(
             session, blob_store, workspace_id=workspace_id, version_row=version_row,
             baseline_row=baseline_row, table=table,
@@ -858,6 +867,9 @@ async def build_cells_artifact(
             "summary": json.loads(summary.model_dump_json()),
         }
         ref = await blob_store.put(session, json.dumps(manifest).encode(), "application/json")
+        # The manifest names each chunk from inside its body, which no query can read: one edge
+        # per chunk, in this transaction, so the collector's function sees them (FR-420).
+        await record_edges(session, ref.sha256, chunks)
         return ref.sha256
 
 
@@ -895,6 +907,63 @@ async def export_xlsx(
         return export_to_xlsx(table)
 
 
+async def _load_baseline(
+    database: Database,
+    workspace_id: UUID,
+    slug: str,
+    version: int,
+    blob_store: BlobStore,
+) -> tuple[RateTableVersion, UUID]:
+    """The addressed version as a plain value, with the id of its stored row, read in a unit of
+    work that is closed on return, so nothing holds a connection while an upload is parsed
+    (FR-2188)."""
+    async with database.unit_of_work() as session:
+        table_row = await _load_table(session, workspace_id, slug)
+        version_row = await _load_version(session, table_row.id, version, slug)
+        return await _to_version(session, version_row, blob_store), version_row.id
+
+
+def _with_upload_digest(result: Any, upload: bytes) -> Any:
+    """The verdict's `content_sha256` names the file that was received (03 §4.2), not the
+    re-written copy the parser read."""
+    verdict = result.created_by_import.model_copy(
+        update={"content_sha256": hashlib.sha256(upload).hexdigest()}
+    )
+    if isinstance(result, ImportPreview):
+        return result.model_copy(update={"created_by_import": verdict})
+    return dataclasses.replace(result, created_by_import=verdict)
+
+
+def _parse_in_pool(
+    operation: Callable[..., Any],
+    table: RateTableVersion,
+    filename: str,
+    content: bytes,
+    *,
+    stop: threading.Event,
+) -> Any:
+    """Runs on the reader pool: re-write the workbook under the rate-table limit, then run the
+    pricing-core operation on the re-written bytes. No session is in reach of this thread."""
+    rewritten = xlsx_bound.rewrite_to_bytes(
+        content, limit_bytes=xlsx_bound.RATE_TABLE_MAX_EXPANDED_BYTES, stop=stop
+    )
+    return _with_upload_digest(operation(table, rewritten, filename=filename), content)
+
+
+async def _parse_import(
+    operation: Callable[..., Any], table: RateTableVersion, filename: str, content: bytes
+) -> Any:
+    """The strict import pipeline on an upload. A CSV is parsed as it came; a workbook is
+    re-written and parsed off the event loop (FR-2188). The case-sensitive `.csv` test is
+    pricing-core's own routing, so a name it would parse as a workbook is bounded as one."""
+    try:
+        if filename.endswith(".csv"):
+            return operation(table, content, filename=filename)
+        return await xlsx_bound.run_bounded(_parse_in_pool, operation, table, filename, content)
+    except ValueError as exc:
+        raise _map_operation_error(exc) from exc
+
+
 async def import_preview(
     database: Database,
     workspace_id: UUID,
@@ -911,16 +980,10 @@ async def import_preview(
     CSV vs XLSX (the core dispatches the same way); the verdict's canonical filename
     is the upload's name as received (DP5).
     """
-    async with database.unit_of_work() as session:
-        table_row = await _load_table(session, workspace_id, slug)
-        version_row = await _load_version(session, table_row.id, version, slug)
-        table = await _to_version(session, version_row, blob_store)
-        try:
-            if filename.endswith(".csv"):
-                return import_from_csv(table, content, filename=filename)
-            return import_from_xlsx(table, content, filename=filename)
-        except ValueError as exc:
-            raise _map_operation_error(exc) from exc
+    table, _ = await _load_baseline(database, workspace_id, slug, version, blob_store)
+    operation = import_from_csv if filename.endswith(".csv") else import_from_xlsx
+    preview: ImportPreview = await _parse_import(operation, table, filename, content)
+    return preview
 
 
 async def import_confirmed(
@@ -944,14 +1007,20 @@ async def import_confirmed(
     storage decision follows the workspace threshold like any other version (DP2).
     """
     assert actor.id is not None
+    table, parsed_row_id = await _load_baseline(database, workspace_id, slug, version, blob_store)
+    result = await _parse_import(import_confirmed_op, table, filename, content)
     async with database.unit_of_work() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        table = await _to_version(session, version_row, blob_store)
-        try:
-            result = import_confirmed_op(table, content, filename=filename)
-        except ValueError as exc:
-            raise _map_operation_error(exc) from exc
+        # A stored version is immutable, so the value read before the parse is the version to
+        # persist against; the row is the same one only if the address still names it.
+        if version_row.id != parsed_row_id:
+            raise PlatformError(
+                "VALIDATION_FAILED",
+                "Rate table version changed",
+                409,
+                f"{slug}@{version} changed while the import was read; send the import again.",
+            )
         derived = RateTableVersion(
             slug=slug,
             version=version + 1,
@@ -1264,7 +1333,7 @@ async def read_definition(
     async with database.session() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        return RateTable.model_validate(version_row.definition)
+        return _definition_of(version_row, slug)
 
 
 def _cells_in_key_order(
@@ -1295,7 +1364,7 @@ async def cells_page(
     async with database.session() as session:
         table_row = await _load_table(session, workspace_id, slug)
         version_row = await _load_version(session, table_row.id, version, slug)
-        table = RateTable.model_validate(version_row.definition)
+        table = _definition_of(version_row, slug)
         cells = await _load_cells_of(session, version_row, table, blob_store)
     ordered = _cells_in_key_order(cells, [key.name for key in table.keys])
     total = len(ordered)
@@ -1310,6 +1379,16 @@ async def cells_page(
     )
 
 
+def _definition_of(version_row: RateTableVersionRow, slug: str | None = None) -> RateTable:
+    """The stored definition of a version, read through the one stored-payload helper (FR-240)."""
+    name = f"rate_table:{slug}@{version_row.version_number}" if slug else None
+    return validated(
+        RateTable,
+        version_row.definition,
+        artifact=name or f"rate_table version {version_row.version_number}",
+    )
+
+
 async def _to_version(
     session: Any, version_row: RateTableVersionRow, blob_store: BlobStore
 ) -> RateTableVersion:
@@ -1321,7 +1400,12 @@ async def _to_version(
     (PARQUET_CELLS_UNAVAILABLE), and the persistence path re-decides storage
     against the threshold (DP2), so the in-memory claim is never stored.
     """
-    table = RateTable.model_validate(version_row.definition)
+    try:
+        table = _definition_of(version_row)
+    except CodedError:
+        # Only the refusal path looks the table's slug up, so the message names the artifact.
+        table_row = await session.get(RateTableRow, version_row.rate_table_id)
+        table = _definition_of(version_row, table_row.slug if table_row is not None else None)
     cells = await _load_cells_of(session, version_row, table, blob_store)
     return RateTableVersion(
         slug=table.slug,

@@ -26,6 +26,7 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    ForeignKeyConstraint,
     Identity,
     Index,
     Integer,
@@ -376,6 +377,78 @@ class BlobRow(Base):
     )
 
 
+class BlobEdgeRow(Base):
+    """A blob that another blob's body names: `child_digest` is held by `parent_digest` (FR-420).
+
+    The places no query can read, because the reference lives inside an object in S3 (a rate-table
+    diff manifest naming its chunks, a score batch's summary naming its output): the writer that
+    puts the parent records one edge per child in the same transaction as the parent's `put`. The
+    collector's function reads this table as an owner place, so a child an edge names is never
+    deleted, whatever its `ref_count` holds.
+
+    **One-way by privilege.** The application role may `SELECT` and `INSERT` and nothing else
+    (a test reads `has_table_privilege`): it can add an edge, which only protects more, and cannot
+    remove one. A parent's row going away removes its edges (`ON DELETE CASCADE`, done by the
+    collector's function as the owner); a child an edge names cannot be deleted (no cascade on
+    `child_digest`).
+    """
+
+    __tablename__ = "blob_edges"
+
+    parent_digest: Mapped[str] = mapped_column(
+        String(64), ForeignKey("blobs.sha256", ondelete="CASCADE"), primary_key=True
+    )
+    child_digest: Mapped[str] = mapped_column(
+        String(64), ForeignKey("blobs.sha256"), primary_key=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_blob_edges_child_digest", "child_digest"),
+        {
+            "info": {
+                "immutability": "mutable",
+                "reason": (
+                    "protected by privilege, not by trigger: the application role holds SELECT and "
+                    "INSERT only, and the owner's collector function removes an edge with its "
+                    "parent through the foreign key's cascade, which a no-modify trigger would "
+                    "refuse"
+                ),
+            }
+        },
+    )
+
+
+class BlobPinRow(Base):
+    """A blob kept for good: no owner place names it and it was held when the migration ran.
+
+    Written once, by the migration that creates this table, from the blobs that had no owner place
+    the platform could read and a reference count above zero at that moment (the legacy blobs
+    `c3a8e51f7d20` pinned at one, and the places inside another blob). **A pin is permanent**:
+    a kept blob is never collected, and nothing in the application releases one; only a later
+    migration, run by the owner, can. The application role may `SELECT` and nothing else.
+    """
+
+    __tablename__ = "blob_pins"
+
+    sha256: Mapped[str] = mapped_column(String(64), ForeignKey("blobs.sha256"), primary_key=True)
+
+    __table_args__ = (
+        {
+            "info": {
+                "immutability": "mutable",
+                "reason": (
+                    "written once by its migration and read-only to the application role "
+                    "(SELECT is the only grant); released only by a later migration the owner "
+                    "runs"
+                ),
+            }
+        },
+    )
+
+
 class JobLogRow(Base):
     """One captured log line for a Job (FR-402).
 
@@ -674,6 +747,8 @@ class RoleRow(Base):
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "slug", name="uq_roles_workspace_slug"),
+        # The target of `role_assignments`' composite foreign key (FR-345, added 2026-12-07).
+        UniqueConstraint("workspace_id", "id", name="uq_roles_workspace_id_id"),
         {
             "info": {
                 "immutability": "mutable",
@@ -736,6 +811,18 @@ class RoleAssignmentRow(Base):
             "NOT break_glass OR (expires_at IS NOT NULL AND reason IS NOT NULL)",
             name="break_glass_is_time_boxed_and_justified",
         ),
+        # FR-345 (added 2026-12-07): an assignment names a role of its own workspace.
+        ForeignKeyConstraint(
+            ["workspace_id", "role_id"],
+            ["roles.workspace_id", "roles.id"],
+            name="fk_role_assignments_role_in_workspace",
+        ),
+        # FR-348 (added and amended 2026-12-07): a principal cannot grant a role to itself,
+        # except an emergency grant (FR-349).
+        CheckConstraint(
+            "break_glass OR granted_by IS NULL OR granted_by <> principal_id",
+            name="not_granted_by_principal",
+        ),
         {
             "info": {
                 "immutability": "mutable",
@@ -796,10 +883,11 @@ class ApprovalRequestRow(Base):
         {
             "info": {
                 "immutability": "guarded",
-                "guards": ["approval_guard"],
+                "guards": ["approval_guard", "approval_requests_decision_guard"],
                 "reason": (
                     "the request's lifecycle moves under approval_guard's flag_only mode "
-                    "(a9f3c6d21b87:100)"
+                    "(a9f3c6d21b87:100); a decided request's decision is held by "
+                    "approval_requests_decision_guard (e5b2a7d94c13)"
                 ),
             }
         },
@@ -945,8 +1033,8 @@ class DatasetRow(Base):
             "info": {
                 "immutability": "mutable",
                 "reason": (
-                    "a named container that holds no data (CLAUDE.md §7); its dictionary, "
-                    "owner and rule set change (datasets.py:291, :352; "
+                    "a named container that holds no data (the Dataset Version holds the data); "
+                    "its dictionary, owner and rule set change (datasets.py:291, :352; "
                     "validation_rules.py:892)"
                 ),
             }
@@ -1047,8 +1135,9 @@ class DatasetVersionRow(Base):
                 "immutability": "guarded",
                 "guards": ["dataset_versions_snapshot_guard"],
                 "reason": (
-                    "'the immutable snapshot' (00 §2, CLAUDE.md §7): the data frozen from the "
-                    "first draft → validating, forever; status per VALID_DATASET_TRANSITIONS; "
+                    "'the immutable snapshot' (00 §2): "
+                    "the data frozen from the first draft → validating, forever; "
+                    "status per VALID_DATASET_TRANSITIONS; "
                     "the report id moves only out of validating (13:27:39)"
                 ),
             }
@@ -2332,13 +2421,18 @@ class RatingVersionRow(Base):
     __table_args__ = (
         UniqueConstraint("workspace_id", "slug", "version", name="uq_rating_versions_slug_version"),
         Index("ix_rating_versions_workspace", "workspace_id", "slug"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s.value}'" for s in RatingVersionStatus) + ")",
+            name="rating_version_status_is_in_the_lifecycle",
+        ),
         {
             "info": {
                 "immutability": "guarded",
-                "guards": ["approval_guard"],
+                "guards": ["approval_guard", "rating_versions_content_guard"],
                 "reason": (
-                    "lifecycle and compiled bundle under approval_guard; the TRUNCATE gap "
-                    "(E1) closed"
+                    "lifecycle under approval_guard (live and retired held as approved is); "
+                    "content held once past draft by rating_versions_content_guard "
+                    "(e5b2a7d94c13); the TRUNCATE gap (E1) closed"
                 ),
             }
         },

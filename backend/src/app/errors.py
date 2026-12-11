@@ -17,15 +17,22 @@ from typing import Any, Final
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.observability.logging import get_logger
 from app.observability.trace import current_trace_id
-from model_schema import FieldError, ProblemDetail
+from model_schema import FieldError, JobErrorLocation, ProblemDetail
 from model_schema.money import DecimalMagnitudeError
-from pricing_core.safe_error import safe_validation_message
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.safe_error import (
+    CodedError,
+    safe_error_detail,
+    safe_field_path,
+    safe_validation_message,
+)
 
 __all__ = [
     "DATA_ERROR_CODES",
@@ -43,6 +50,10 @@ __all__ = [
 #: The SQLSTATE `approval_guard()` raises. The migration `a9f3c6d21b87_approval_guard.py`
 #: holds the same literal, and a test pins the two.
 APPROVAL_GUARD_SQLSTATE: Final = "GP001"
+
+#: PostgreSQL's `deadlock_detected`. It aborts exactly one of the transactions that wait on each
+#: other, and the abort is nothing the client did: it is told to try again (#1888 option (d)).
+DEADLOCK_SQLSTATE: Final = "40P01"
 
 _log = get_logger("app.errors")
 
@@ -105,6 +116,9 @@ DATA_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "REFERENCE_VERSION_NOT_PINNED",
         "SOURCE_UNREACHABLE",
         "REJECT_RATE_EXCEEDED",
+        # FR-2188 (#2035): 503 with `Retry-After`. The bounded reader of an upload has its pool
+        # and queue full; named for the condition so any bounded upload reader may use it.
+        "UPLOAD_READ_BUSY",
         # OQ-563, decided 2026-08-17. Every declared derivation except `split` is
         # refused until it is materialised (FR-78), and the refusal needs its own
         # code rather than `VALIDATION_FAILED`: the request is well formed and will be
@@ -134,6 +148,13 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # FR-127 / FR-189 `evidence_blob`, 2026-11-17 (#1902): absent and not-readable are one
         # code so a caller cannot probe for a digest in another workspace.
         "EVIDENCE_BLOB_UNREADABLE",
+        # FR-109, 2026-11: a chain is checked when it is made, not when it is used.
+        "GROUPING_PARENT_NOT_FOUND",
+        "GROUPING_CHAIN_LEVELS_MISMATCH",
+        # FR-109: a fit whose grouping Factor maps none of its column's values.
+        "GROUPING_MAPS_NO_VALUE",
+        # FR-109: a value at an ancestor's level of the chain.
+        "GROUPING_VALUE_AT_ANCESTOR_LEVEL",
         # FR-106's Bühlmann-Straub arm, 2026-08-22. `GROUPING_NOT_EXHAUSTIVE` is about
         # a mapping that misses an observed level and says nothing a caller of
         # `/groupings/propose` could act on here: the mapping is fine, the *book* cannot
@@ -183,6 +204,19 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "SCORING_FEATURES_MISMATCH",
         "INTERACTION_FEATURE_UNKNOWN",
         "LOSS_TREATMENT_UNIMPLEMENTED",
+        # FR-127 items 3 and 10 (Work #1507, slice 3, 2026-12-04): an `excess` treatment on a
+        # response it has no meaning on, and a burning-cost `excess` whose frame lacks the
+        # claim-count column its average claim is read from.
+        "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
+        "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        # A burning-cost `excess` whose claim-count column holds a null, non-finite, negative or
+        # fractional value (FR-127 item 4, VR-ACT-8): a count the fit cannot read.
+        "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
+        # FR-127 items 2 and 10 (slice 4): a spliced model whose `excess_model` or `exceed_model`
+        # is not fitted, is a splice itself, or is not the excess conditional on exceeding.
+        "SPLICE_EXCESS_MODEL_INVALID",
+        "LOSS_TREATMENT_DIRECT_PIN",
+        "LOSS_TREATMENT_MISMATCH",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
         # no-op on purpose: a GLM approximating itself reports perfect fidelity, and an
         # artifact that satisfies R3 while carrying no information is worse than none.
@@ -345,6 +379,9 @@ RATING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # Bundle compilation (W9-3).
         "RATING_VERSION_UNPINNED",
         "BUNDLE_COMPILE_FAILED",
+        # FR-240 and FR-267 (#1716, #2017): a stored payload of a pinned artifact that no longer
+        # validates, at compile and at load, 409 on every route.
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
         # A deploy into an approval-gated Environment without an approved, unexecuted
         # Deployment Request (FR-267, `RL-1301` A.5; WK-674 Slice 2).
         "DEPLOY_REQUIRES_APPROVAL",
@@ -463,6 +500,31 @@ _GENERIC_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # reference. Deliberately not in a spec's error block (the maintainer's ruling,
         # 2026-11-14): no client can act on it.
         "BLOB_REFERENCE_INVARIANT_BREACHED",
+        # The blob collector's refusals (#1504 slice 3b-1, #1855 (iv), (v); FR-420). Each is a
+        # rolled-back run in which nothing was deleted. `BLOB_GC_LOCK_TIMEOUT`: a lock was not
+        # available within `GC_LOCK_TIMEOUT_S`, which is how a caller that holds an open
+        # transaction shows itself. `BLOB_GC_OWNER_APPEARED`: an owner row naming a digest the run
+        # deleted committed during the run. `BLOB_GC_CUTOFF_TOO_RECENT`: the database refused a
+        # cutoff inside its one-day floor. Raised only by `BlobStore.collect_garbage`, which has
+        # no client: a Job that runs it reports the code in its result.
+        "BLOB_GC_LOCK_TIMEOUT",
+        "BLOB_GC_OWNER_APPEARED",
+        "BLOB_GC_CUTOFF_TOO_RECENT",
+        # `BLOB_GC_UNNAMED_BLOB`: the function held a blob created before the cutoff whose count is
+        # above zero and that no owner place, edge or pin names. An internal invariant check
+        # (500): the function never collects such a blob and the rest of the run is committed;
+        # the collector then ends the run with this code, carrying the digests (ids only).
+        "BLOB_GC_UNNAMED_BLOB",
+        # #1888 option (d): PostgreSQL aborted this request's transaction as a deadlock victim.
+        # A route answers 409 with it and a Job fails with it; a Job's message says what to check
+        # (an earlier step may have committed) before the Job is submitted again. Nothing is
+        # retried automatically, and a Job's `retryable` stays False (it says whether the
+        # platform will try again).
+        "CONCURRENT_WRITE_RETRY",
+        # `03` FR-240's bundle comparison at load (#1907): the bundle a Rating Version names does
+        # not match the hash recorded for it. An internal integrity error (500), recorded in
+        # prose in `03` FR-267, never in a spec's client-facing error block.
+        "BUNDLE_HASH_MISMATCH",
     }
 )
 
@@ -485,6 +547,36 @@ def _type_uri(code: str) -> str:
     return _DOC_BASE + code.lower().replace("_", "-")
 
 
+def build_location(
+    code: str, location: JobErrorLocation | Mapping[str, str] | None
+) -> JobErrorLocation | None:
+    """A refusal's location as a `JobErrorLocation`, or None with one warning when it cannot be
+    built (the bound, the character rule, a bad reference). Applied where a `PlatformError` is
+    built and again where the worker stores it on the Job (`worker.tasks.execute_job`), so a
+    location set on an error by plain assignment is held to the same rules. An existing
+    `JobErrorLocation` is checked like a mapping, by its dump: an instance made with
+    `model_construct`, or copied with `model_copy(update=...)`, was never validated."""
+    if location is None:
+        return None
+    # `warnings=False`: this is a sink and must never raise; pydantic warns when it dumps a field of
+    # the wrong type, and under warnings-as-errors that warning would be the very escape it closes.
+    candidate = (
+        location.model_dump(warnings=False) if isinstance(location, JobErrorLocation) else location
+    )
+    try:
+        return JobErrorLocation.model_validate(candidate)
+    except ValidationError as exc:
+        # A dropped location is not silent. The line names the code and the DECLARED keys that
+        # did not fit; an undeclared key is counted, never named (a key is the raise site's
+        # own text, and no value or message is read: only each error's `loc`).
+        _log.warning(
+            "a refusal's location was dropped: code=%s keys=%s",
+            code,
+            ",".join(JobErrorLocation.refused_keys(exc)) or "(none)",
+        )
+        return None
+
+
 class PlatformError(Exception):
     """An expected failure with a stable code, renderable as a problem response.
 
@@ -501,6 +593,7 @@ class PlatformError(Exception):
         *,
         errors: tuple[FieldError, ...] = (),
         headers: Mapping[str, str] | None = None,
+        location: JobErrorLocation | Mapping[str, str] | None = None,
     ) -> None:
         if code not in _KNOWN_CODES:
             raise ValueError(
@@ -515,6 +608,13 @@ class PlatformError(Exception):
         self.errors = errors
         #: Response headers the handler writes with the problem (FR-452's `Retry-After`).
         self.headers = dict(headers) if headers else {}
+        #: Where in the caller's own artifact the refusal points (#1917). Read only by the Job
+        #: worker, which stores it in `JobError.location`; `to_problem` does not render it, so a
+        #: request's problem response is unchanged. A raise site passes a mapping and the build
+        #: happens here: a location is an aid, so one that cannot be built is dropped (with a
+        #: warning naming the code and the declared keys) and the refusal keeps its code (a
+        #: `ValidationError` from the raise site would turn it into `JOB_HANDLER_FAILED`).
+        self.location = build_location(code, location)
 
     def to_problem(self, instance: str | None = None) -> ProblemDetail:
         return ProblemDetail(
@@ -568,9 +668,9 @@ async def _handle_validation_error(
     """
     field_errors = tuple(
         FieldError(
-            # Drop the leading location segment ('body', 'query'): the client sent one
-            # document and does not need our parser's internal framing.
-            field=".".join(str(part) for part in err["loc"][1:]) or str(err["loc"][0]),
+            # The leading location segment ('body', 'query') is dropped, and a key the sender
+            # chose inside a body is shown as `<key>` (NFR-499).
+            field=safe_field_path(err["loc"]),
             code=str(err["type"]).upper().replace(".", "_"),
             message=_field_error_message(err),
         )
@@ -627,8 +727,23 @@ async def _handle_database_error(request: Request, exc: DBAPIError) -> JSONRespo
     permission problem. The code is kept so the defect is named, and it is logged at ERROR
     with the table and ref from the trigger's DETAIL. The response text is fixed: the
     driver's message can carry bound values.
+
+    **A deadlock is a conflict to send again, not a defect** (#1888 option (d)): SQLSTATE `40P01`
+    answers 409 `CONCURRENT_WRITE_RETRY`, and nothing is retried by the platform, so no handler
+    re-runs and no side effect repeats. It is logged at WARNING so the refusals can be counted.
     """
-    if getattr(exc.orig, "sqlstate", None) != APPROVAL_GUARD_SQLSTATE:
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    if sqlstate == DEADLOCK_SQLSTATE:
+        _log.warning("a write was refused as a deadlock", extra={"path": request.url.path})
+        conflict = PlatformError(
+            "CONCURRENT_WRITE_RETRY",
+            "The write conflicted with another one",
+            status.HTTP_409_CONFLICT,
+            "Another request was writing the same data at the same time and this one lost. "
+            "Nothing was written. Send the request again.",
+        ).to_problem(instance=request.url.path)
+        return problem_response(conflict)
+    if sqlstate != APPROVAL_GUARD_SQLSTATE:
         raise exc
     detail = getattr(exc.orig, "detail", None) or getattr(
         getattr(exc.orig, "__cause__", None), "detail", None
@@ -668,6 +783,17 @@ def unexpected_problem(instance: str | None = None) -> ProblemDetail:
         instance=instance,
         trace_id=current_trace_id(),
     )
+
+
+async def _handle_coded_error(request: Request, exc: CodedError) -> JSONResponse:
+    """A stored payload that no longer validates is a 409 on every route that reads one (`03`
+    FR-240); any other `CodedError` is re-raised to `TraceMiddleware`, which logs it."""
+    code, separator, detail = safe_error_detail(exc).partition(": ")
+    if separator and code == STORED_PAYLOAD_INVALID:
+        return await _handle_platform_error(
+            request, PlatformError(code, "Stored Artifact Payload Invalid", 409, detail)
+        )
+    raise exc  # `TraceMiddleware` logs it with its trace id and answers the fixed 500
 
 
 async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
@@ -712,4 +838,5 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)  # type: ignore[arg-type]
     app.add_exception_handler(DBAPIError, _handle_database_error)  # type: ignore[arg-type]
     app.add_exception_handler(PydanticSerializationError, _handle_serialization_error)  # type: ignore[arg-type]
+    app.add_exception_handler(CodedError, _handle_coded_error)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, _handle_unexpected)

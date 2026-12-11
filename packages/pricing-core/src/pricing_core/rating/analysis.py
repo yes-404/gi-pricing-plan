@@ -56,7 +56,8 @@ from pricing_core.rating.compile import ArtifactResolver, ResolvedArtifact, comp
 from pricing_core.rating.ladder import RUNG_ORDER
 from pricing_core.rating.runtime import CompiledBundle, load_bundle
 from pricing_core.rating.score import score_batch
-from pricing_core.safe_error import CodedError, safe_error_text
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.safe_error import CodedError, safe_error_detail, safe_error_text
 
 __all__ = [
     "AttributionError",
@@ -1099,6 +1100,12 @@ async def attribute(
     remainder, with the isolated and cumulative views and the residual line (FR-266, FR-1397,
     FR-1398). Above 6 ungrouped changes: the order-dependent method with R and a bound on S."""
     read_portfolio(portfolio, segments=spec.segments)  # the frame's refusals come first
+    if baseline.bundle is None:
+        # The subsets below are compiled without the loss-treatment check (ADR-2179), which
+        # is only for the analysis of a version that already has a stored Bundle.
+        raise AttributionError(
+            "BUNDLE_COMPILE_FAILED", "the baseline has no stored Bundle to attribute from"
+        )
     columns = portfolio.collect_schema().names()
     derivation = await _derive(baseline, candidate, resolver)
     changes = derivation.changes
@@ -1132,8 +1139,12 @@ async def attribute(
         )
         subset_resolver = _SubsetResolver(resolver, ref, algorithm.model_dump(mode="json"), status)
         try:
-            bundle = await compile_bundle(_subset_version(baseline, ref, pins), subset_resolver)
+            bundle = await compile_bundle(
+                _subset_version(baseline, ref, pins), subset_resolver, check_loss_treatment=False
+            )
         except ValueError as exc:  # `CodedError` and a model validation error are both ValueErrors
+            if safe_error_detail(exc).startswith(f"{STORED_PAYLOAD_INVALID}: "):
+                raise  # the owned refusal (FR-240) is not a subset's compile failure
             ids = ", ".join(c.id for c in members) or "no changes"
             raise AttributionError(
                 "BUNDLE_COMPILE_FAILED",

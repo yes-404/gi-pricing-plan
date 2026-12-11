@@ -211,57 +211,98 @@ def owner_subject_settings(**overrides: Any) -> Settings:
 #: `grant_demo_principals`). The `DP-22` count is `grep -c '"DP-22"' backend/tests/conftest_db.py`.
 OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
     (
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_replaced_definer_body_naming_the_migration",
+        "owner-subject",
+        "plants a replacement definer body (rolled back); proves the startup check refuses it",
+    ),
+    (
+        "backend/tests/test_rating_version_content_guard.py::test_each_refusal_is_the_guards_own",
+        "owner-subject",
+        "disables the content guard in a rolled-back owner transaction, to show that each "
+        "refusal in the sweep is that guard's own (ADR-2157)",
+    ),
+    (
+        "backend/tests/test_approval_request_decision_guard.py::"
+        "test_each_edge_refusal_is_the_guards_own",
+        "owner-subject",
+        "disables the decision guard in a rolled-back owner transaction, to show that each "
+        "refusal in the sweep is that guard's own (ADR-2157)",
+    ),
+    (
         "backend/tests/test_traces.py::test_a_referenced_trace_blob_survives_garbage_collection",
         "DP-22",
         "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_failed_object_delete_after_the_commit_leaves_an_orphan_never_a_dangling_row",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::test_the_startup_check_refuses_a_changed_search_path",
+        "owner-subject",
+        "changes the definer search_path (rolled back); proves the startup check refuses it",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_retain_that_commits_while_the_delete_waits_keeps_the_blob",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_an_unpinned_definer_function",
+        "owner-subject",
+        "plants an unpinned definer function (rolled back) and proves the startup check refuses it",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_blob_an_owner_row_names_is_not_collected_even_at_ref_count_zero",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::"
+        "test_an_owner_row_committed_while_the_delete_runs_rolls_the_run_back",
+        "owner-subject",
+        "creates a delay trigger on blobs (DDL, dropped in a finally); reads the owner's wait view",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_non_dry_run_deletes_row_and_object_and_audits_the_deleted_digests",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_function_whose_execute_is_open_to_everyone",
+        "owner-subject",
+        "changes the function's privileges (rolled back); proves the startup check refuses it",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_put_that_commits_between_the_row_commit_and_the_object_step_keeps_the_object",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_function_not_owned_by_the_table_owner",
+        "owner-subject",
+        "changes the function's owner (rolled back); proves the startup check refuses it",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_storage_error_that_is_not_a_client_error_leaves_an_orphan_and_keeps_the_report",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_second_function_of_the_same_name",
+        "owner-subject",
+        "creates a second function of the same name (rolled back); proves the check refuses it",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_an_owner_row_that_commits_while_the_delete_waits_keeps_the_blob",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::"
+        "test_the_startup_check_refuses_a_definer_function_in_any_other_schema",
+        "owner-subject",
+        "creates a schema and a definer function in it (rolled back); proves the check refuses it",
     ),
     (
-        "backend/tests/test_blob_collector.py::"
-        "test_a_null_owner_digest_does_not_stop_the_collector_taking_an_unowned_blob",
-        "DP-22",
-        "runs the collector's DELETE on blobs, which the application role cannot (OQ-1943)",
+        "backend/tests/test_blob_gc_function.py::test_the_startup_check_passes_on_the_migrated_head",
+        "owner-subject",
+        "the positive control of the startup check, run on the owner connection (read only)",
+    ),
+    (
+        "backend/tests/test_application_role.py::"
+        "test_a_role_without_execute_cannot_call_the_gc_function",
+        "owner-subject",
+        "creates a scratch role in a rolled-back transaction and proves it is refused EXECUTE",
+    ),
+    (
+        "backend/tests/test_provision_app_role.py::"
+        "test_a_security_definer_function_owned_by_another_role_fails_provisioning",
+        "owner-subject",
+        "plants a definer function owned by a scratch role (rolled back) and proves it is refused",
+    ),
+    (
+        "backend/tests/test_provision_app_role.py::"
+        "test_a_security_definer_function_owned_by_the_table_owner_passes_provisioning",
+        "owner-subject",
+        "plants a definer function owned by the table owner (rolled back); proves it is accepted",
+    ),
+    (
+        "backend/tests/test_rating_version_content_guard.py::"
+        "test_the_upgrade_reports_a_held_draft_and_does_not_stop",
+        "migration",
+        "creates and migrates a scratch database (CREATE DATABASE, DDL)",
     ),
     (
         "backend/tests/test_migration_deployments.py::"
@@ -543,22 +584,6 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "test_truncate_is_rejected",
         "owner-subject",
         "issues TRUNCATE on audit_events; asserts the append-only trigger refuses it",
-    ),
-    (
-        "backend/tests/test_blobs.py::"
-        "test_gc_deletes_an_old_unreferenced_blob_and_audits_it",
-        "DP-22",
-        "runs the FR-420 sweep, which DELETEs blobs; the app role has no DELETE (OQ-1943)",
-    ),
-    (
-        "backend/tests/test_blobs.py::test_gc_spares_a_referenced_blob",
-        "DP-22",
-        "runs the FR-420 sweep, which DELETEs blobs; the app role has no DELETE (OQ-1943)",
-    ),
-    (
-        "backend/tests/test_blobs.py::test_gc_spares_a_young_unreferenced_blob",
-        "DP-22",
-        "runs the FR-420 sweep, which DELETEs blobs; the app role has no DELETE (OQ-1943)",
     ),
     (
         "backend/tests/test_custom_metrics_table.py::test_a_metric_cannot_be_deleted_or_truncated",
@@ -1189,6 +1214,11 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "plants a grant drift as the owner (rolled back)",
     ),
     (
+        "backend/tests/test_application_role.py::test_the_membership_query_follows_a_chain",
+        "owner-subject",
+        "creates roles and memberships as the owner to chain them (rolled back)",
+    ),
+    (
         "backend/tests/test_provision_app_role.py::"
         "test_the_login_role_sql_converges_a_planted_state[b1_gip_app_attributes]",
         "owner-subject",
@@ -1290,6 +1320,69 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "test_the_final_assertion_judges_the_end_state[the_intended_row]",
         "owner-subject",
         "plants a role state as the owner and applies the login-role SQL over it (rolled back)",
+    ),
+    (
+        "backend/tests/test_application_role_grants_on_roles.py::"
+        "test_the_upgrade_and_downgrade_round_trip_on_a_scratch_database",
+        "migration",
+        "creates a scratch database and runs the grant revision's upgrade and "
+        "downgrade as the owner",
+    ),
+    (
+        "backend/tests/test_application_role_grants_on_roles.py::"
+        "test_the_downgrade_keeps_application_written_rows_and_refuses_new_inserts",
+        "migration",
+        "creates a scratch database and runs the grant revision's upgrade and "
+        "downgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_effective_permissions_leaves_out_a_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_holds_anywhere_leaves_out_a_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_approval_roles_leave_out_a_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_me_lists_no_role_of_a_different_workspace",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_refuses_a_database_holding_a_row_either_rule_refuses",
+        "migration",
+        "creates a scratch database, writes as the owner a row each rule refuses, and "
+        "runs the revision's upgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_accepts_a_database_holding_a_self_emergency_grant",
+        "migration",
+        "creates a scratch database, writes as the owner an emergency grant by its own "
+        "principal, and runs the revision's upgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_upgrade_and_downgrade_round_trip_names_the_three_constraints",
+        "migration",
+        "creates a scratch database and runs the revision's upgrade and downgrade as the "
+        "owner",
     ),
 )
 
@@ -1490,14 +1583,90 @@ async def blob_store() -> AsyncIterator[BlobStore]:
     yield store
 
 
+@pytest_asyncio.fixture
+async def no_leftover_unnamed_blobs(database: Database) -> None:
+    """Remove the blobs an earlier test left that the collector would hold.
+
+    The database is shared by every test of a run (see `_empty_the_database_after_the_session`),
+    and a collector test backdates its blobs. The function holds a blob older than its cutoff
+    that has a count above zero and that no place names, and the run then ends with
+    `BLOB_GC_UNNAMED_BLOB`, so one such blob left by one test would end every later collector run.
+    This deletes exactly that set, on the owner's engine (`seed_as_owner`; the login role holds no
+    `DELETE` on `blobs`), before the test starts, so a test sees only the blobs it made. A blob
+    any place names is never touched.
+
+    It acts at set-up only and never at teardown: a clean after the test would hide a blob the
+    test itself leaked. The tests of the hold do not use it.
+    """
+    from app.platform.blobs import BLOB_OWNERS
+
+    rows = " UNION ALL ".join(f"({owner.digests})" for owner in BLOB_OWNERS)
+
+    async def _sweep(session: AsyncSession) -> None:
+        await session.execute(
+            text(
+                "DELETE FROM blobs AS b WHERE b.ref_count > 0 "
+                "AND b.created_at < now() - interval '1 day' "
+                f"AND NOT EXISTS (SELECT 1 FROM ({rows}) AS owned WHERE owned.sha256 = b.sha256)"
+            )
+        )
+
+    await seed_as_owner(_sweep)
+
+
+#: The only (table, trigger) pairs a test may disable (ADR-2157): the two guards whose
+#: refusals the controls prove are their own, and the one an out-of-application edit needs.
+#: `DISABLE TRIGGER` on these two guards is written here and nowhere else in `backend/tests`
+#: (`test_only_conftest_db_disables_the_two_guards`, test_rating_version_content_guard.py). It is
+#: written elsewhere for other triggers: `factors_no_modify` (test_application_role.py, which also
+#: proves the application role cannot) and `audit_events` (test_deployments.py).
+_DISABLABLE: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("rating_versions", "rating_versions_content_guard"),
+        ("approval_requests", "approval_requests_decision_guard"),
+    }
+)
+
+
+async def disable_trigger(executor: Any, table: str, trigger: str) -> None:
+    """`ALTER TABLE <table> DISABLE TRIGGER <trigger>` for an allow-listed pair, on an owner
+    connection or session; refuses a database named by `GIP_TEST_PROTECTED_DATABASE` (for a
+    machine that keeps a template under a known name). Unset, nothing is refused: CI sets
+    nothing. The caller rolls back or re-enables."""
+    assert (table, trigger) in _DISABLABLE, (table, trigger)
+    name = (await executor.execute(text("SELECT current_database()"))).scalar_one()
+    assert name != os.environ.get("GIP_TEST_PROTECTED_DATABASE"), "never edit the template database"
+    await executor.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"))
+
+
+async def edit_held_row_as_owner(table: str, trigger: str, sql: str, **params: Any) -> None:
+    """A committed edit of a row the database holds, simulating a database restored or edited by
+    its owner (ADR-2157): one owner transaction that disables the ONE named trigger, runs `sql`,
+    and enables the trigger again before it commits, so the guard is in force afterwards; a
+    failing `sql` rolls the transaction back, trigger and all. Never `session_replication_role`.
+
+    For the few tests ABOUT such a database (a version that left `draft` before a guard
+    existed); any other test creates the content up front, through the application's paths. The
+    pair must be in `_DISABLABLE`; the template database is refused."""
+
+    async def edit(session: AsyncSession) -> None:
+        await disable_trigger(session, table, trigger)
+        await session.execute(text(sql), params)
+        await session.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER {trigger}"))
+
+    await seed_as_owner(edit)
+
+
 async def seed_as_owner[T](seed: Callable[[AsyncSession], Awaitable[T]]) -> T:
     """Run `seed` against the **owner's** engine: the one seam through which a test writes
-    the rows the application's login role may not (`workspaces`, `roles`, `role_assignments`).
+    the rows the application's login role may not (`workspaces`, `workspace_members`), and the
+    roles and role assignments a test sets up as preconditions.
 
-    The application connects as the login role (FD-1729), which holds no INSERT on the
-    tables that define who may do what -- by design, so that a test cannot grant itself a
-    permission through the very connection the permission checks run on. Seeding therefore
-    runs on its own owner engine, opened and disposed here.
+    The application connects as the login role (FD-1729). It holds no INSERT on `workspaces`
+    or `workspace_members`, and INSERT but no UPDATE or DELETE on `roles` and `role_assignments`
+    (ADR-2169), so a role or an assignment written through the application's connection is one
+    the application's own paths could write. Seeding runs on its own owner engine, opened and
+    disposed here.
 
     **Commit semantics (S1a seam ruling, condition (ii)).** `unit_of_work` commits when `seed`
     returns, and the commit happens *before* this function does. The rows are therefore
@@ -1507,8 +1676,18 @@ async def seed_as_owner[T](seed: Callable[[AsyncSession], Awaitable[T]]) -> T:
     (#1504 slice 3a, three sites in `backend/tests/test_blob_collector.py`): `_backdate` (an
     `UPDATE` of `blobs.created_at`, to age a blob past the grace period), `_delete_row_as_owner`
     (the collector's row `DELETE` done as setup) and the inline `_drop_row` in
-    `test_the_object_step_skips_a_digest_a_concurrent_put_is_re_storing`. Each is committed
-    before this function returns, so the next statement of the login-role connection sees it.
+    `test_the_object_step_skips_a_digest_a_concurrent_put_is_re_storing`. Slice 3b-1 adds four
+    more uses of the same kind (#1889): the `_backdate` inside
+    `test_application_role.py::test_the_login_role_deletes_through_the_gc_function_and_never_directly`,
+    the `_backdate` helper of `test_blob_gc_function.py` and the one in `test_blob_edges.py`,
+    each an `UPDATE` of `blobs.created_at` to age a blob, and the `_pin` step of
+    `test_blob_edges.py`, an `INSERT` into `blob_pins`, which only the owner writes. Each is
+    committed before this function returns, so the next statement of the login-role connection
+    sees it. The fixture `no_leftover_unnamed_blobs` is one more use: a `DELETE` of the aged,
+    counted blobs that no place names, before a collector test starts. #1901 adds two more, both in
+    `test_blob_pin_population.py`: the migration's pin population run as the owner (an `INSERT`
+    into `blob_pins`, which only the owner writes), and the removal of the pins that run added, so
+    that the row delete of a later test's clean-up meets no pin.
 
     **Teardown.** Nothing deletes these rows per test. Isolation is the test's own fresh
     `workspace_id` (the only isolation an append-only table permits), and the session-scoped
@@ -1656,9 +1835,11 @@ def _seed_through_the_owner_seam(
     become this module's owner-routed wrappers.
 
     Why: the application connects as the login role (FD-1729, S1a), which holds no INSERT on
-    `workspaces`, `roles`, `workspace_members` or `role_assignments`. Tests call these two
-    module-qualified (`workspaces.ensure_workspace(session, ...)`) to seed rows, so without this
-    the 59 call sites would each fail "permission denied". The wrappers run the same function on
+    `workspaces` or `workspace_members`, and INSERT only on `roles` and `role_assignments`
+    (ADR-2169). Tests call these two module-qualified (`workspaces.ensure_workspace(session,
+    ...)`) to seed rows, so without this the call sites of `ensure_workspace` would each fail
+    "permission denied", and those of `seed_builtin_roles` would write their roles as the
+    application instead of as setup. The wrappers run the same function on
     the owner's engine (`seed_as_owner`); call sites and imports stay as written. Production
     code has no caller of either in `backend/src`, so no app path is hidden by the patch.
     `set_workspace_setting` and `set_environment_setting` are deliberately NOT patched: the app

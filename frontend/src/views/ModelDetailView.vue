@@ -19,6 +19,7 @@ import {
 import { isProblem, ProblemError } from "@/api/problem";
 import EbmShapePanel from "@/components/EbmShapePanel.vue";
 import GbmFitPanel from "@/components/GbmFitPanel.vue";
+import ProvenanceBadge from "@/components/ProvenanceBadge.vue";
 import QuantileBoundNotice from "@/components/QuantileBoundNotice.vue";
 import SurrogateNotice from "@/components/SurrogateNotice.vue";
 import TransparencyPanel from "@/components/TransparencyPanel.vue";
@@ -77,6 +78,8 @@ const REACH_WORDS: Record<UnseenLevelReach, string> = {
 const unseenGaps = computed(() => fit.value?.unseen_level_gaps ?? null);
 /** The interaction terms: `null` is "not recorded", `[]` is "no interaction term" (FR-2143). */
 const cellReports = computed(() => fit.value?.unseen_cell_reports ?? null);
+/** Rows a Grouping Factor did not map: `null` is "not recorded", `[]` is "every row mapped" (FR-109). */
+const groupingUnmapped = computed(() => fit.value?.grouping_unmapped ?? null);
 function reachedBy(reasons: readonly UnseenLevelReach[]): string {
   return reasons.map((reason) => REACH_WORDS[reason]).join(" or ");
 }
@@ -404,6 +407,42 @@ onMounted(async () => {
         <section
           v-if="fit"
           class="mt-8"
+          aria-label="Rows a grouping did not map"
+        >
+          <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500">
+            Rows a grouping did not map
+          </h2>
+          <p
+            v-if="groupingUnmapped === null"
+            class="mt-2 text-sm text-slate-600"
+          >
+            Not recorded: this model was fitted before the report existed.
+          </p>
+          <p
+            v-else-if="groupingUnmapped.length === 0"
+            class="mt-2 text-sm text-slate-600"
+          >
+            Every row of every grouping factor was a level its grouping maps.
+          </p>
+          <ul
+            v-else
+            class="mt-2 space-y-1 text-sm text-slate-700"
+          >
+            <li
+              v-for="entry in groupingUnmapped"
+              :key="entry.factor"
+            >
+              {{ entry.factor }} ({{ entry.grouping }}): {{ entry.rows }} rows{{
+                entry.exposure ? `, exposure ${entry.exposure}` : ""
+              }}
+              held a value the grouping does not map.
+            </li>
+          </ul>
+        </section>
+
+        <section
+          v-if="fit"
+          class="mt-8"
           aria-label="Interaction cells this fit never saw"
         >
           <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500">
@@ -576,6 +615,11 @@ onMounted(async () => {
         v-if="model.spec.model_type !== 'glm'"
         :artifact="artifact"
         :state="transparencyState"
+      />
+      <!-- The artifact's own provenance (FR-2159), beside the panel that shows it. -->
+      <ProvenanceBadge
+        v-if="model.spec.model_type !== 'glm' && artifact"
+        :provenance="artifact.provenance"
       />
     </template>
   </section>

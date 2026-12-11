@@ -44,6 +44,7 @@ from app.api import (
     score,
     service_accounts,
     sub_graphs,
+    system_status,
     traces,
     validation,
 )
@@ -52,9 +53,11 @@ from app.api.body_limit import MIB, BodyLimitMiddleware
 from app.api.responses import problems, without_fastapi_validation_error
 from app.auth.oidc import OidcVerifier
 from app.config import Settings, load_settings
+from app.data import xlsx_bound
 from app.db.session import Database, database_probe
 from app.errors import install_error_handlers
 from app.observability.logging import configure_logging, get_logger
+from app.observability.metrics import track_cache
 from app.observability.middleware import TraceMiddleware
 from app.platform.blobs import BlobStore, blob_probe
 from app.platform.bundle_slot import BundleSlot
@@ -128,6 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # built here and closed below — never per request. Building it opens no connection,
         # so an unavailable Redis does not stop startup; the limiter fails open.
         redis_client = build_redis_client(settings.redis_url.get_secret_value())
+        # FR-444 as amended 2026-11-21 (#1505 answer 4 (i)): reported in `/readyz`, not a gate.
+        health.register_probe("redis", health.redis_probe(redis_client))
         running.state.rate_limiter = RateLimiter(redis_client)
         # FR-268 (PL-1766 D5.8, the maintainer's 2026-10-18 23:03:15 BST ruling (A)): this
         # process answers the deployment switch and holds its own `live` reference. Subscribe
@@ -189,6 +194,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         health.clear_probes()
         await reconciler.stop()
         await subscription.stop()
+        xlsx_bound.shutdown_pool()  # FR-2188: drops queued workbook reads
         await switch_client.aclose()
         await redis_client.aclose()
         await database.dispose()
@@ -238,6 +244,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     counted(environment_settings.router)
     counted(deployments.router)
     counted(settings_api.router)
+    counted(system_status.router)
     counted(me.router)
     counted(audit.router)
     counted(artifacts.router)
@@ -289,6 +296,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # lifetime `blob_store` has. Deliberately *not* per request: a slot rebuilt per call
     # holds nothing, which is the state option (a) was rejected for (RL-882).
     app.state.bundle_slot = BundleSlot(capacity=settings.bundle_slot_capacity)
+    # `/metrics` reports this slot's lookups (FR-443). A name holds one tally, so a later
+    # `create_app` replaces this one rather than adding samples.
+    track_cache("bundle_slot", lambda: (app.state.bundle_slot.hits, app.state.bundle_slot.misses))
     # This process's `live` reference (FR-268). Empty until the lifespan loads the latest
     # committed Deployments; written afterwards only by a COMMIT this process acknowledged.
     app.state.live_refs = LiveRefs()

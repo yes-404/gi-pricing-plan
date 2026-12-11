@@ -56,6 +56,7 @@ __all__ = [
     "artifact_history",
     "current_action_of",
     "field_diff",
+    "lock_workspace",
     "record",
     "verify_chain",
     "verify_range",
@@ -206,6 +207,19 @@ async def _lock_workspace(session: AsyncSession, workspace_id: UUID) -> None:
             ns=_LOCK_NAMESPACE, key=_workspace_lock_key(workspace_id)
         )
     )
+
+
+async def lock_workspace(session: AsyncSession, workspace_id: UUID) -> None:
+    """Take the workspace's audit lock now, in the caller's transaction (#1504 slice 3b-1).
+
+    The lock `record()` takes before it assigns a sequence number, taken early by a caller that
+    must hold it before it reads or writes anything else in the same transaction. **Re-entrant
+    within the transaction**: a later `record()` (or `anchor()`) in the same transaction takes it
+    again without waiting. Transaction-scoped: released on commit or rollback. It waits as long as
+    the session's `lock_timeout` allows (the caller sets it first, if it wants a bound), and the
+    wait ends with the driver's lock-not-available error, never a hang when a bound is set.
+    """
+    await _lock_workspace(session, workspace_id)
 
 
 def _workspace_lock_key(workspace_id: UUID) -> int:

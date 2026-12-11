@@ -36,13 +36,14 @@ from model_schema import (
     OffsetSpec,
     UnseenLevelBehaviour,
 )
-from model_schema.rating import RatingAlgorithm, RatingVersion
+from model_schema.rating import GroupingAncestry, RatingAlgorithm, RatingVersion
 from model_schema.refs import ArtifactRef
 from pricing_core.modelling import fit_glm
 from pricing_core.modelling.predict import predict_glm
 from pricing_core.rating.compile import (
     Bundle,
     ResolvedArtifact,
+    bundle_hash,
     compile_bundle,
     validate_algorithm,
 )
@@ -839,3 +840,300 @@ async def test_a_bundle_whose_factor_lacks_the_field_refuses_an_unseen_level() -
     refused = result[MODEL_CALL_ERROR_KEY]
     assert "UNSEEN_LEVEL_BEHAVIOUR_REQUIRED" in refused
     assert "UNSEEN-7f2a" not in refused
+
+
+def _chained_world(base: GlmWorld, *, carry_ancestor: bool) -> GlmWorld:
+    """`glm_world` with its region Grouping given a parent (`fine`) and `map_to_default`."""
+    fine = Grouping(
+        id=uuid4(), slug="fine", dataset_id=DATASET, version=1, column="region",
+        method=GroupingMethod.MANUAL,
+        mapping={"N1x": "N1", "N2x": "N2", "S1x": "S1", "S2x": "S2"},
+        unseen_level_behaviour=UnseenLevelBehaviour.ERROR,
+    )
+    region = base.groupings[0].model_copy(
+        update={
+            "unseen_level_behaviour": UnseenLevelBehaviour.MAP_TO_DEFAULT,
+            "default_target_level": base.groupings[0].target_levels[0],
+            "parent_grouping_id": fine.id,
+        }
+    )
+    return GlmWorld(
+        base.spec, base.fit, base.factors, base.bandings,
+        (region, fine) if carry_ancestor else (region,),
+    )
+
+
+def _string_region_algorithm() -> dict[str, Any]:
+    payload = algorithm_payload()
+    payload["input_contract"][1] = {"name": "region", "type": "string", "nullable": False}
+    return payload
+
+
+FINE_QUOTE = {"driver_age": 45, "region": "N1x", "exposure_years": 1.0}
+
+
+@pytest.mark.req("FR-109", "FR-239")
+async def test_a_compile_carries_the_ancestor_and_the_quote_at_its_level_is_refused() -> None:
+    world = _chained_world(glm_world(), carry_ancestor=True)
+    bundle = await compiled_bundle(world, _string_region_algorithm())
+    assert "grouping:fine@1" in bundle.resolved_payloads
+    compiled = load_bundle(bundle)
+    priced = await _value(compiled, **{**FINE_QUOTE, "region": "N1"})
+    assert MODEL_CALL_ERROR_KEY not in priced
+    refused = (await _value(compiled, **FINE_QUOTE))[MODEL_CALL_ERROR_KEY]
+    assert "GROUPING_VALUE_AT_ANCESTOR_LEVEL" in refused
+    assert "N1x" not in refused
+    assert [(a.grouping, a.ancestors) for a in bundle.grouping_ancestry] == [
+        (str(_ref_of(world.groupings[0])), ("grouping:fine@1",))
+    ]
+
+
+@pytest.mark.req("FR-109", "FR-239")
+async def test_a_bundle_without_its_ancestors_prices_as_it_did_and_mapped_levels_agree() -> None:
+    """A Bundle stored before the ancestors were carried: nothing it priced changes."""
+    fitted = glm_world()  # one fit: two fits differ in the last digit
+    stored = load_bundle(
+        await compiled_bundle(
+            _chained_world(fitted, carry_ancestor=False), _string_region_algorithm()
+        )
+    )
+    fresh = load_bundle(
+        await compiled_bundle(
+            _chained_world(fitted, carry_ancestor=True), _string_region_algorithm()
+        )
+    )
+    default_level = await _value(stored, **{**FINE_QUOTE, "region": "N2"})
+    assert MODEL_CALL_ERROR_KEY not in await _value(stored, **FINE_QUOTE)
+    for region in ("N1", "S1", "S2"):
+        quote = {**FINE_QUOTE, "region": region}
+        assert await _value(stored, **quote) == await _value(fresh, **quote)
+    assert default_level == await _value(fresh, **{**FINE_QUOTE, "region": "N2"})
+
+
+# --- the Bundle's own record of a Grouping's ancestors (FR-239, FR-109 (3)) ----------------
+
+FINE_MODEL_REF = "model:motor-fine-glm@1"
+
+
+def _ref_of(item: Grouping) -> ArtifactRef:
+    return ArtifactRef(type="grouping", slug=item.slug, version=item.version)
+
+
+def _fine_world(parent: Grouping) -> GlmWorld:
+    """A second GLM, on the parent Grouping `fine` itself (its Factor reads `region`)."""
+    rng = np.random.default_rng(31)
+    region = rng.choice(["N1x", "N2x", "S1x", "S2x"], 1_200)
+    book = pl.DataFrame(
+        {
+            "region": region,
+            "exposure_years": np.ones(1_200),
+            "claim_count": rng.poisson(0.1 + 0.1 * np.isin(region, ["S1x", "S2x"])).astype(float),
+        }
+    )
+    factor = Factor(
+        id=uuid4(), slug="fine_group", dataset_id=DATASET, version=1,
+        type=FactorType.GROUPING, source_columns=("region",), grouping_id=parent.id,
+    )
+    spec = GlmSpec(
+        model_family_slug="motor-fine-glm", dataset_version_id=DATASET,
+        response_column="claim_count",
+        offset=OffsetSpec(kind="log_column", column="exposure_years"),
+        factors=(factor.id,), family="poisson", link="log",
+    )
+    fit = fit_glm(book, spec, [factor], groupings={parent.id: parent})
+    return GlmWorld(spec, fit.result, (factor,), (), (parent,))
+
+
+def _two_model_algorithm() -> dict[str, Any]:
+    """`region` feeds GLM A (the chained Grouping); `region_fine` feeds GLM B (its parent)."""
+    payload = _string_region_algorithm()
+    payload["input_contract"].append({"name": "region_fine", "type": "string", "nullable": False})
+    payload["steps"].insert(
+        3, {"step_id": "s_fine", "type": "input", "label": "Fine", "input_name": "region_fine",
+            "on_missing": "error", "produces": "region_fine"},
+    )
+    payload["steps"].insert(
+        -1, {"step_id": "s_risk_b", "type": "model_call", "label": "Risk B",
+             "model_ref": FINE_MODEL_REF, "mode": "exact",
+             "feature_map": {"region_fine": "fine_group", "exposure_years": "exposure_years"},
+             "consumes": ["region_fine", "exposure_years"], "produces": ["risk_b"],
+             "result_type": "decimal"},
+    )
+    payload["outputs"].append({"name": "risk_b_out", "type": "decimal", "required": True})
+    payload["steps"].append(
+        {"step_id": "s_out_b", "type": "output", "label": "Risk B", "output_name": "risk_b_out",
+         "rounding": {"mode": "half_even", "dp": 6}, "consumes": ["risk_b"]}
+    )
+    return payload
+
+
+class _TwoModelResolver:
+    """Serves GLM A and GLM B as the backend does: each pin gets the Groupings its own Factors
+    pin, and with them `a_groupings` (A's chain as `load_groupings` gives it)."""
+
+    def __init__(self, a: GlmWorld, b: GlmWorld, a_groupings: tuple[Grouping, ...]) -> None:
+        self._a, self._b, self._a_groupings = a, b, a_groupings
+
+    async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+        if ref.type == "rating_algorithm":
+            return ResolvedArtifact(
+                status="no_maturity_concept", payload=_two_model_algorithm()
+            )
+        world, groupings = (
+            (self._a, self._a_groupings) if str(ref) == MODEL_REF else (self._b, self._b.groupings)
+        )
+        assert str(ref) in {MODEL_REF, FINE_MODEL_REF}, ref
+        return ResolvedArtifact(
+            status="approved", payload=world.model_payload(), factors=world.factors,
+            bandings=world.bandings, groupings=groupings,
+        )
+
+
+def _two_model_version() -> RatingVersion:
+    base = version()
+    return base.model_copy(
+        update={
+            "pins": base.pins.model_copy(update={
+                "models": [ArtifactRef.model_validate(r) for r in (MODEL_REF, FINE_MODEL_REF)]
+            }),
+        }
+    )
+
+
+async def _two_model_bundle(*, a_sees_parent: bool) -> Bundle:
+    a = _chained_world(glm_world(), carry_ancestor=False)
+    fine = _chained_world(glm_world(), carry_ancestor=True).groupings[1]
+    a = GlmWorld(a.spec, a.fit, a.factors, a.bandings, (a.groupings[0].model_copy(
+        update={"parent_grouping_id": fine.id}),))
+    b = _fine_world(fine)
+    a_groupings = (*a.groupings, fine) if a_sees_parent else a.groupings
+    return await compile_bundle(_two_model_version(), _TwoModelResolver(a, b, a_groupings))
+
+
+TWO_MODEL_QUOTE = {
+    "driver_age": 45, "region": "N1x", "region_fine": "N1x", "exposure_years": 1.0,
+}
+
+
+@pytest.mark.req("FR-109", "FR-239")
+async def test_a_parent_carried_for_another_model_does_not_refuse_a_value_at_its_level() -> None:
+    compiled = load_bundle(await _two_model_bundle(a_sees_parent=False))
+    priced = await _value(compiled, **TWO_MODEL_QUOTE)
+    assert MODEL_CALL_ERROR_KEY not in priced
+    assert priced["risk"] == (await _value(compiled, **{**TWO_MODEL_QUOTE, "region": "N2"}))["risk"]
+
+
+@pytest.mark.req("FR-109", "FR-239")
+async def test_a_bundle_that_records_the_parent_refuses_a_value_at_its_level() -> None:
+    bundle = await _two_model_bundle(a_sees_parent=True)
+    assert [a.ancestors for a in bundle.grouping_ancestry] == [("grouping:fine@1",)]
+    refused = (await _value(load_bundle(bundle), **TWO_MODEL_QUOTE))[MODEL_CALL_ERROR_KEY]
+    assert "GROUPING_VALUE_AT_ANCESTOR_LEVEL" in refused
+    assert "N1x" not in refused
+
+
+@pytest.mark.req("FR-239")
+async def test_the_record_is_in_the_hash_and_absent_from_the_bytes_when_empty() -> None:
+    plain = await compiled_bundle(glm_world())
+    assert plain.grouping_ancestry == ()
+    assert "grouping_ancestry" not in plain.model_dump(mode="json")
+    chained = await _two_model_bundle(a_sees_parent=True)
+    dumped = chained.model_dump(mode="json")
+    assert dumped["grouping_ancestry"][0]["ancestors"] == ["grouping:fine@1"]
+    assert Bundle.model_validate_json(chained.model_dump_json()) == chained
+    without = await _two_model_bundle(a_sees_parent=False)
+    assert chained.content_hash != without.content_hash
+
+
+@pytest.mark.req("FR-239")
+async def test_a_chained_bundles_hash_is_not_the_one_it_had_before_the_record_was_hashed() -> None:
+    """The hash a draft with a chained Grouping had before this change is `bundle_hash` over its
+    graph and pins alone (the fixtures of `test_rating_bundle_hash_record.py` prove that is what
+    was stored). Its recompile now gives a different one, so the evidence recorded against the
+    earlier hash is stale."""
+    chained = await _two_model_bundle(a_sees_parent=True)
+    assert chained.grouping_ancestry
+    before = bundle_hash(chained.graph, chained.pins, chained.purpose_graphs)
+    assert chained.content_hash != before
+
+
+def _with_record(bundle: Bundle, *records: GroupingAncestry) -> Bundle:
+    return bundle.model_copy(update={"grouping_ancestry": records})
+
+
+@pytest.mark.req("FR-239")
+async def test_a_record_naming_an_ancestor_the_bundle_does_not_carry_is_refused_at_load() -> None:
+    bundle = await _two_model_bundle(a_sees_parent=True)
+    (record,) = bundle.grouping_ancestry
+    missing = GroupingAncestry(grouping=record.grouping, ancestors=("grouping:absent@1",))
+    with pytest.raises(CodedError, match="RATING_VERSION_UNPINNED"):
+        load_bundle(_with_record(bundle, missing))
+
+
+@pytest.mark.req("FR-239")
+async def test_a_record_whose_ancestor_is_not_the_parent_of_the_chain_is_refused_at_load() -> None:
+    bundle = await _two_model_bundle(a_sees_parent=True)
+    (record,) = bundle.grouping_ancestry
+    carried_other = GroupingAncestry(grouping=record.ancestors[0], ancestors=(record.grouping,))
+    with pytest.raises(CodedError, match="RATING_VERSION_UNPINNED"):
+        load_bundle(_with_record(bundle, carried_other))
+
+
+class _OffsetOnTheParentResolver:
+    """GLM A (on the chained Grouping `region`) pinned alone, its model offset read from GLM O on
+    `fine`, A's parent. A's own resolved Groupings do not include `fine`; O's do."""
+
+    def __init__(self, a: GlmWorld, o: GlmWorld) -> None:
+        self._a, self._o = a, o
+
+    async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+        if ref.type == "rating_algorithm":
+            return ResolvedArtifact(
+                status="no_maturity_concept", payload=_string_region_algorithm()
+            )
+        assert str(ref) == MODEL_REF, ref
+        source = ResolvedArtifact(
+            status="approved", payload=self._o.model_payload(), factors=self._o.factors,
+            bandings=self._o.bandings, groupings=self._o.groupings,
+        )
+        return ResolvedArtifact(
+            status="approved", payload=self._a.model_payload(), factors=self._a.factors,
+            bandings=self._a.bandings, groupings=self._a.groupings, offset_source=source,
+        )
+
+
+@pytest.mark.req("FR-109", "FR-239", "FR-116")
+async def test_a_parent_carried_only_as_an_offset_models_input_prices_the_declared_level() -> None:
+    """A's Bundle carries `fine` only because GLM O, A's model offset, uses it. The record is A's
+    own resolved chain (empty), so a quote at a `fine` level that `region` does not map prices at
+    `region`'s declared default level, as it did before the record: a scorer given every
+    Grouping the Bundle carries would take `fine` for A's ancestor and refuse it."""
+    from pricing_core.modelling.predict import linear_predictor
+
+    a_chain = _chained_world(glm_world(), carry_ancestor=False)
+    fine = _chained_world(glm_world(), carry_ancestor=True).groupings[1]
+    region = a_chain.groupings[0].model_copy(update={"parent_grouping_id": fine.id})
+    a_spec = a_chain.spec.model_copy(
+        update={"offset": OffsetSpec(kind="model", offset_model_ref=FINE_MODEL_REF)}
+    )
+    a = GlmWorld(a_spec, a_chain.fit, a_chain.factors, a_chain.bandings, (region,))
+    o = _fine_world(fine)
+
+    bundle = await compile_bundle(version(), _OffsetOnTheParentResolver(a, o))
+    assert "grouping:fine@1" in bundle.resolved_payloads  # carried, for O
+    assert bundle.grouping_ancestry == ()  # and not recorded as A's ancestor
+    priced = await _value(load_bundle(bundle), **FINE_QUOTE)
+    assert MODEL_CALL_ERROR_KEY not in priced
+
+    frame = pl.DataFrame([FINE_QUOTE])
+    eta = linear_predictor(
+        o.fit, frame, o.factors, o.spec,
+        bandings={b.id: b for b in o.bandings}, groupings={fine.id: fine},
+    )
+    expected = float(
+        predict_glm(
+            a.fit, frame, a.factors, a.spec, model_offset=eta,
+            bandings={b.id: b for b in a.bandings}, groupings={region.id: region},
+        )[0]
+    )
+    assert priced["risk"] == pytest.approx(expected, rel=1e-14)

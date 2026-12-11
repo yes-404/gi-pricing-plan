@@ -457,3 +457,51 @@ def test_an_approved_structure_can_only_be_superseded() -> None:
     assert VALID_PERIL_STRUCTURE_TRANSITIONS[PerilStructureStatus.APPROVED] == frozenset(
         {PerilStructureStatus.SUPERSEDED}
     )
+
+
+def _separate(**over: object) -> LargeLossTreatment:
+    params: dict[str, object] = {
+        "kind": LargeLossKind.SEPARATE_MODEL, "excess_model": "model:tpbi-excess@2",
+        "attachment_minor": 100_000_000, "evidence_blob": EVIDENCE,
+    }
+    params.update(over)
+    return LargeLossTreatment(**params)  # type: ignore[arg-type]
+
+
+_BOUND = 2**53 - 1
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_may_declare_a_limit() -> None:
+    """FR-189 as amended 2026-12-04, item 2: optional, greater than 0, bounded."""
+    assert _separate(limit_minor=500_000_000).limit_minor == 500_000_000
+    assert _separate().limit_minor is None
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize("field", ["attachment_minor", "limit_minor"])
+@pytest.mark.parametrize(
+    "value", [0, -5, _BOUND + 1, 1.5, True],
+    ids=["zero", "negative", "over-the-bound", "float", "bool"],
+)
+def test_a_separate_model_money_field_must_be_a_positive_bounded_integer(
+    field: str, value: object
+) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        _separate(**{field: value})
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_attachment_plus_limit_over_the_bound_is_refused() -> None:
+    with pytest.raises(pydantic.ValidationError) as caught:
+        _separate(attachment_minor=_BOUND - 10, limit_minor=100)
+    assert str(_BOUND - 10) not in " ".join(str(e["msg"]) for e in caught.value.errors())
+
+
+@pytest.mark.req("FR-189")
+def test_a_limit_on_a_kind_that_does_not_read_it_is_refused() -> None:
+    with pytest.raises(pydantic.ValidationError):
+        LargeLossTreatment(
+            kind=LargeLossKind.CAPPED, cap_minor=300, restoration_loading="1.02",
+            evidence_blob=EVIDENCE, limit_minor=100,
+        )

@@ -244,12 +244,12 @@ async def test_a_peril_model_call_inside_a_mounted_sub_graph_is_checked_at_compi
 async def test_an_invalid_structure_payload_is_refused_at_compile_coded_and_input_free(
 ) -> None:
     """Row 3 (b'): `PerilStructure.model_validate` at compile is wrapped, so a structure whose
-    payload does not validate raises the existing `BUNDLE_COMPILE_FAILED` naming only the
+    payload does not validate raises `STORED_ARTIFACT_PAYLOAD_INVALID` naming only the
     structure ref and the fields at fault, never a payload value (a raw pydantic error would
     carry the input). Replaces A-1's stub-refusal test in `test_rating_runtime.py`."""
     sentinel = "SENTINEL-7c1e"
     payload = {"slug": sentinel, "version": 1, "perils": [], "excluded_perils": []}
-    with pytest.raises(ValueError, match="BUNDLE_COMPILE_FAILED") as caught:
+    with pytest.raises(ValueError, match="STORED_ARTIFACT_PAYLOAD_INVALID") as caught:
         await compile_bundle(_peril_version(), _resolver(structure=payload))
     message = str(caught.value)
     assert STRUCTURE in message
@@ -354,6 +354,16 @@ def _scoring_algorithm(result_type: str | None = "decimal") -> dict[str, Any]:
     }
 
 
+def _model_treatment(large_loss: dict[str, Any]) -> dict[str, Any]:
+    """A model's `loss_treatment` stating what a structure's capped `large_loss` states."""
+    return {
+        "kind": "capped",
+        "cap_minor": large_loss["cap_minor"],
+        "restoration_loading": float(large_loss["restoration_loading"]),
+        "evidence_blob": large_loss["evidence_blob"],
+    }
+
+
 class _ScoringResolver:
     """Serves the algorithm, the structure and its components; a GLM component with its Factors."""
 
@@ -372,6 +382,13 @@ class _ScoringResolver:
         }
         if glm is not None:
             self._payloads[AD_SEV] = glm.model_payload()
+        # FR-127, FR-189 (ADR-2179): the structure's capped `AD` states the AD severity model's
+        # own treatment, so a structure that caps declares it on the model it caps.
+        ad = next(p for p in self._payloads[STRUCTURE]["perils"] if p["peril"] == "AD")
+        if ad["large_loss"]["kind"] == "capped":
+            model = self._payloads[AD_SEV]
+            spec = {**model.get("spec", {}), "loss_treatment": _model_treatment(ad["large_loss"])}
+            self._payloads[AD_SEV] = {**model, "spec": spec}
 
     async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
         payload = self._payloads[str(ref)]

@@ -38,11 +38,13 @@ from __future__ import annotations
 
 import heapq
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
+from uuid import UUID
 
 import polars as pl
 import zen
@@ -60,6 +62,7 @@ from model_schema.modelling import (
 )
 from model_schema.perils import LargeLossKind, PerilMethod, PerilStructure
 from model_schema.rating import (
+    GroupingAncestry,
     RatingAlgorithm,
     RatingLookupStep,
     RatingModelCallStep,
@@ -85,6 +88,14 @@ from pricing_core.rating.compile import (
     refuse_control_in_features,
 )
 from pricing_core.rating.inline import inline_mounts, mounted_fragments
+from pricing_core.rating.stored_payload import (
+    STORED_PAYLOAD_INVALID,
+    artifact_name,
+    stored_field,
+    stored_fit_result,
+    stored_payload,
+    validated,
+)
 from pricing_core.safe_error import CodedError
 
 __all__ = [
@@ -266,7 +277,7 @@ def _expression_node(step_id: str, node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _rate_table_rows(
-    payload: Mapping[str, Any] | None,
+    payload: Mapping[str, Any] | None, *, artifact: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]], str]:
     """A `RateTableVersion` payload's rows, as `to_wire` needs them.
 
@@ -276,7 +287,8 @@ def _rate_table_rows(
     if payload is None:
         return [], [], ""
     keys = list(payload.get("keys") or [])
-    value_column = str(payload["value"]["name"])
+    value = stored_field(payload, "value", artifact=artifact)
+    value_column = str(stored_field(value, "name", artifact=artifact))
     rows = list(payload.get("rows") or [])
     return rows, keys, value_column
 
@@ -331,7 +343,7 @@ def _decision_table_node(
                 "this module's docstring."
             )
         ref = str(node["rate_table_ref"])
-        rows, keys, value_column = _rate_table_rows(payloads.get(ref))
+        rows, keys, value_column = _rate_table_rows(payloads.get(ref), artifact=ref)
         key_names = [str(k["name"]) for k in keys]
         inputs = [
             {"id": f"i{i}", "name": name, "field": key_exprs[i] if i < len(key_exprs) else name}
@@ -664,7 +676,7 @@ class _ModelCallRefusal(Exception):  # noqa: N818 — a control-flow carrier, ne
     """A `model_call` that cannot be scored; the handler turns it into `_model_call_failure`."""
 
 
-def _step_model_refs(step: RatingModelCallStep, payloads: Mapping[str, Any]) -> list[str]:
+def step_model_refs(step: RatingModelCallStep, payloads: Mapping[str, Any]) -> list[str]:
     """The model refs a step scores through: its one model, or a Peril Structure's components.
 
     A structure's components are read from the structure's own payload, which the Bundle
@@ -673,7 +685,11 @@ def _step_model_refs(step: RatingModelCallStep, payloads: Mapping[str, Any]) -> 
     if step.model_ref is not None:
         return [str(step.model_ref)]
     assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
-    structure = PerilStructure.model_validate(payloads[str(step.peril_structure_ref)])
+    structure = validated(
+        PerilStructure,
+        stored_payload(payloads, step.peril_structure_ref),
+        artifact=step.peril_structure_ref,
+    )
     return [str(ref) for ref in peril_component_refs(structure)]
 
 
@@ -693,12 +709,20 @@ def _required_slugs(
     if ref_of_step is None or str(ref_of_step) not in payloads:
         return frozenset()
     required: set[str] = set()
-    for ref in _step_model_refs(step, payloads):
+    for ref in step_model_refs(step, payloads):
         if ref not in payloads:
             continue
         scorer = glm_scorers.get(ref)
         factors = scorer.factors if scorer is not None else ()
-        order = consumed_features(payloads[ref].get("fit_result"))
+        fit_result = stored_fit_result(payloads, ref)
+        try:
+            order = consumed_features(fit_result)
+        except ValueError:
+            raise CodedError(
+                f"{STORED_PAYLOAD_INVALID}: "
+                f"the stored payload of {artifact_name(ref)} carries a fit result "
+                "from which no feature list can be read (FR-240)"
+            ) from None
         required.update(required_model_inputs(factors, order))
     return frozenset(required)
 
@@ -718,11 +742,11 @@ def _predict_model(
     go through it, so the kinds cannot diverge between the two (`predict.py`'s `score_fitted`
     makes the same point for the modelling side).
     """
-    fit_result = dict(payloads[ref_str]["fit_result"])
+    fit_result = dict(stored_payload(payloads, ref_str)["fit_result"])
     model_type = fit_result.get("model_type")
     if model_type in ("xgboost", "lightgbm"):
         fit_result.pop("booster_content", None)
-        gbm_result = GbmFitResult.model_validate(fit_result)
+        gbm_result = validated(GbmFitResult, fit_result, artifact=ref_str)
         booster = boosters[ref_str]
         frame = pl.DataFrame([dict(feature_row)]) if feature_row else pl.DataFrame(
             {slug: [context.get(slug)] for slug in gbm_result.feature_order}
@@ -847,7 +871,7 @@ def _model_call_handler(
     step is compiled with an explicit `result_type`, so its unrounded behaviour is in its
     bytes and hash; a GLM step without one rounds like any other.
     """
-    glm_scorers = scorers if scorers is not None else _load_glm_scorers([algorithm], payloads)
+    glm_scorers = scorers if scorers is not None else load_glm_scorers([algorithm], payloads)
     steps_by_id = {
         step.step_id: step
         for step in algorithm.steps
@@ -891,7 +915,9 @@ def _model_call_handler(
         }
         try:
             if step.peril_structure_ref is not None:
-                structure = PerilStructure.model_validate(payloads[ref_str])
+                structure = validated(
+                    PerilStructure, stored_payload(payloads, ref_str), artifact=ref_str
+                )
                 composed: float | Decimal = _score_peril_structure(
                     step, structure, payloads, boosters, glm_scorers, feature_row, context
                 )
@@ -953,11 +979,14 @@ class _GlmScorer:
     #: The one-row path's per-scorer derivation (`GlmRowPlan`): the behaviours map, the parsed dummy
     #: terms and the producible-level verdicts, built once at hydrate (FR-2143).
     plan: GlmRowPlan | None = None
+    #: Each chained Grouping's ancestors, from the Bundle's record (`grouping_ancestry`) and from
+    #: nothing else: a Grouping the record omits has none (FR-239). Built once at hydrate.
+    ancestry: Mapping[UUID, tuple[Grouping, ...]] = field(default_factory=dict)
 
     def linear_predictor_row(self, row: Mapping[str, Any]) -> Any:
         return linear_predictor_row(
             self.fit, row, self.factors, self.spec, bandings=self.bandings,
-            groupings=self.groupings, seen=self.seen, plan=self.plan,
+            groupings=self.groupings, seen=self.seen, plan=self.plan, ancestors=self.ancestry,
         )
 
     def predict(self, feature_row: Mapping[str, Any]) -> float:
@@ -983,6 +1012,7 @@ class _GlmScorer:
         return predict_glm_row(
             self.fit, row, self.factors, self.spec, model_offset=model_offset,
             bandings=self.bandings, groupings=self.groupings, seen=self.seen, plan=self.plan,
+            ancestors=self.ancestry,
         )
 
 
@@ -993,14 +1023,61 @@ def _carried(payloads: Mapping[str, Any], kind: str, model: type[Any]) -> dict[A
         item.id: item
         for key, raw in payloads.items()
         if key.startswith(prefix)
-        for item in (model.model_validate(raw),)
+        for item in (validated(model, raw, artifact=key),)
     }
 
 
-def _glm_scorer(ref: str, payloads: Mapping[str, Any]) -> _GlmScorer:
-    payload = payloads[ref]
-    fit = FIT_RESULT_ADAPTER.validate_python(payload["fit_result"])
-    spec = MODEL_SPEC_ADAPTER.validate_python(payload["spec"])
+def _grouping_ancestry(
+    record: Sequence[GroupingAncestry], payloads: Mapping[str, Any]
+) -> dict[UUID, tuple[Grouping, ...]]:
+    """The Bundle's record of each chained Grouping's ancestors, checked once at hydrate.
+
+    Every ref the record names is carried, and each ancestor is the previous link's
+    `parent_grouping_id`, starting from the Grouping itself (FR-239, NFR-491: nothing per quote).
+    """
+    by_ref = {
+        key: validated(Grouping, raw, artifact=key)
+        for key, raw in payloads.items()
+        if key.startswith("grouping:")
+    }
+    ancestry: dict[UUID, tuple[Grouping, ...]] = {}
+    for entry in record:
+        chain = [entry.grouping, *entry.ancestors]
+        absent = [ref for ref in chain if ref not in by_ref]
+        if absent:
+            raise CodedError(
+                f"RATING_VERSION_UNPINNED: the ancestry record names {absent}, which the bundle "
+                "does not carry (FR-239)"
+            )
+        links = [by_ref[ref] for ref in chain]
+        for child, parent in pairwise(links):
+            if child.parent_grouping_id != parent.id:
+                raise CodedError(
+                    f"RATING_VERSION_UNPINNED: the ancestry record of {entry.grouping} lists "
+                    f"{parent.slug!r} where {child.slug!r} has a different parent (FR-239)"
+                )
+        ancestry[links[0].id] = tuple(links[1:])
+    return ancestry
+
+
+def _glm_scorer(
+    ref: str,
+    payloads: Mapping[str, Any],
+    ancestry: Mapping[UUID, tuple[Grouping, ...]] | None = None,
+) -> _GlmScorer:
+    payload = stored_payload(payloads, ref)
+    fit = validated(
+        FIT_RESULT_ADAPTER,
+        stored_field(payload, "fit_result", artifact=ref),
+        artifact=ref,
+        name="a fit result",
+    )
+    spec = validated(
+        MODEL_SPEC_ADAPTER,
+        stored_field(payload, "spec", artifact=ref),
+        artifact=ref,
+        name="a model spec",
+    )
     if not isinstance(fit, GlmFitResult) or not isinstance(spec, GlmSpec):
         raise ValueError(f"{ref} is not a GLM with a GLM spec (FR-193)")
     carried = _carried(payloads, "factor", Factor)
@@ -1008,19 +1085,19 @@ def _glm_scorer(ref: str, payloads: Mapping[str, Any]) -> _GlmScorer:
     groupings = _carried(payloads, "grouping", Grouping)
     missing = [str(i) for i in spec.factors if i not in carried]
     if missing:
-        raise ValueError(
+        raise CodedError(
             f"RATING_VERSION_UNPINNED: the bundle carries {ref} but not its Factor(s) "
             f"{missing} — a malformed Bundle (FR-239, NFR-491)"
         )
     factors = tuple(carried[i] for i in spec.factors)
     for factor in factors:
         if factor.banding_id is not None and factor.banding_id not in bandings:
-            raise ValueError(
+            raise CodedError(
                 f"RATING_VERSION_UNPINNED: {ref}'s Factor {factor.slug!r} pins a Banding the "
                 "bundle does not carry (FR-239)"
             )
         if factor.grouping_id is not None and factor.grouping_id not in groupings:
-            raise ValueError(
+            raise CodedError(
                 f"RATING_VERSION_UNPINNED: {ref}'s Factor {factor.slug!r} pins a Grouping the "
                 "bundle does not carry (FR-239)"
             )
@@ -1033,22 +1110,24 @@ def _glm_scorer(ref: str, payloads: Mapping[str, Any]) -> _GlmScorer:
     if spec.offset.kind == "model":
         offset_ref = str(spec.offset.offset_model_ref)
         if offset_ref not in payloads:
-            raise ValueError(
+            raise CodedError(
                 f"RATING_VERSION_UNPINNED: {ref}'s offset model {offset_ref} is not in the "
                 "bundle (FR-116, FR-239)"
             )
-        source = _glm_scorer(offset_ref, payloads)
+        source = _glm_scorer(offset_ref, payloads, ancestry)
     columns = {f.slug: f.source_columns[0] for f in factors if len(f.source_columns) == 1}
     if source is not None:
         columns = {**source.columns, **columns}
     return _GlmScorer(
         fit, spec, factors, bandings, groupings, columns, source, fitted_levels(fit),
-        GlmRowPlan(fit, factors),
+        GlmRowPlan(fit, factors), dict(ancestry or {}),
     )
 
 
-def _load_glm_scorers(
-    algorithms: Sequence[RatingAlgorithm], payloads: Mapping[str, Any]
+def load_glm_scorers(
+    algorithms: Sequence[RatingAlgorithm],
+    payloads: Mapping[str, Any],
+    ancestry: Mapping[UUID, tuple[Grouping, ...]] | None = None,
 ) -> dict[str, _GlmScorer]:
     """Rebuild every pinned GLM once per loaded bundle (the `_load_boosters` of the GLM arm),
     over the base algorithm and every purpose's: a ref pinned in two graphs is built once."""
@@ -1059,12 +1138,20 @@ def _load_glm_scorers(
         ref_of_step = step.model_ref or step.peril_structure_ref
         if ref_of_step is None or str(ref_of_step) not in payloads:
             continue
-        for ref in _step_model_refs(step, payloads):
+        for ref in step_model_refs(step, payloads):
             if ref in scorers or ref not in payloads:
                 continue
-            if (payloads[ref].get("fit_result") or {}).get("model_type") == "glm":
-                scorers[ref] = _glm_scorer(ref, payloads)
+            if stored_fit_result(payloads, ref).get("model_type") == "glm":
+                scorers[ref] = _glm_scorer(ref, payloads, ancestry)
     return scorers
+
+
+def scorer_chain(ref: str, scorer: _GlmScorer) -> Iterator[tuple[str, _GlmScorer]]:
+    """A GLM scorer and then, in order, each scorer its offset reads: the model's ref and its
+    scorer, then its offset model's, recursively (`_glm_scorer` builds the chain)."""
+    yield ref, scorer
+    if scorer.offset_source is not None:
+        yield from scorer_chain(str(scorer.spec.offset.offset_model_ref), scorer.offset_source)
 
 
 def refuse_control_in_bundle(
@@ -1080,14 +1167,16 @@ def refuse_control_in_bundle(
     and deploy, and the stored-bundle sweep, cover those).
     """
     pool = list(_carried(payloads, "factor", Factor).values())
-
-    def check(ref: str, scorer: _GlmScorer) -> None:
-        refuse_control_in_features(ref, payloads[ref].get("fit_result"), scorer.factors, pool)
-        if scorer.offset_source is not None:
-            check(str(scorer.spec.offset.offset_model_ref), scorer.offset_source)
-
     for ref, scorer in scorers.items():
-        check(ref, scorer)
+        for chained_ref, chained in scorer_chain(ref, scorer):
+            refuse_control_in_features(
+                chained_ref,
+                stored_field(
+                    stored_payload(payloads, chained_ref), "fit_result", artifact=chained_ref
+                ),
+                chained.factors,
+                pool,
+            )
 
 
 def _load_boosters(
@@ -1118,13 +1207,13 @@ def _load_boosters(
                 f"RATING_VERSION_UNPINNED: model_call step {step.step_id!r} names {step_ref}, "
                 "which the bundle does not carry (FR-237)"
             )
-        for ref_str in _step_model_refs(step, payloads):
+        for ref_str in step_model_refs(step, payloads):
             if ref_str in boosters:
                 continue
-            fit_result = payloads[ref_str].get("fit_result", {})
-            model_type = fit_result.get("model_type")
+            fit_result = stored_payload(payloads, ref_str).get("fit_result", {})
+            model_type = fit_result.get("model_type") if isinstance(fit_result, Mapping) else None
             if model_type in ("xgboost", "lightgbm"):
-                booster_text = fit_result["booster_content"]
+                booster_text = stored_field(fit_result, "booster_content", artifact=ref_str)
                 boosters[ref_str] = load_gbm_booster(
                     model_type, booster_text.encode("utf-8"), nthread=1
                 )
@@ -1193,6 +1282,22 @@ def _check_graph_matches_inlined_algorithm(graph: JdmGraph, algorithm: RatingAlg
         ) from None
 
 
+def inlined_algorithms(bundle: Bundle) -> tuple[RatingAlgorithm, dict[str, RatingAlgorithm]]:
+    """The base algorithm a `Bundle` is scored by and one per purpose its mounts select, each
+    re-inlined from the payloads the Bundle already carries (`load_bundle`'s own first step)."""
+    stored = validated(
+        RatingAlgorithm,
+        stored_payload(bundle.resolved_payloads, bundle.algorithm_ref),
+        artifact=bundle.algorithm_ref,
+    )
+    fragments = mounted_fragments(stored, bundle.pins, bundle.resolved_payloads)
+    algorithm = inline_mounts(stored, fragments)
+    purpose_algorithms = {
+        purpose: inline_mounts(stored, fragments, purpose) for purpose in bundle.purpose_graphs
+    }
+    return algorithm, purpose_algorithms
+
+
 def load_bundle(bundle: Bundle) -> CompiledBundle:
     """Hydrate a `Bundle` into a `CompiledBundle` (FR-243, RL-873).
 
@@ -1228,12 +1333,7 @@ def load_bundle(bundle: Bundle) -> CompiledBundle:
     `bundle.purpose_graphs`, re-inlined with that purpose and checked by the same C1. Each has its
     own decision and `model_call` handler; boosters and GLM scorers are built once and shared.
     """
-    stored = RatingAlgorithm.model_validate(bundle.resolved_payloads[bundle.algorithm_ref])
-    fragments = mounted_fragments(stored, bundle.pins, bundle.resolved_payloads)
-    algorithm = inline_mounts(stored, fragments)
-    purpose_algorithms = {
-        purpose: inline_mounts(stored, fragments, purpose) for purpose in bundle.purpose_graphs
-    }
+    algorithm, purpose_algorithms = inlined_algorithms(bundle)
     _check_graph_matches_inlined_algorithm(bundle.graph, algorithm)
     for purpose, purpose_graph in bundle.purpose_graphs.items():
         _check_graph_matches_inlined_algorithm(purpose_graph, purpose_algorithms[purpose])
@@ -1241,7 +1341,8 @@ def load_bundle(bundle: Bundle) -> CompiledBundle:
     for each in every:
         check_step_refs_pinned(each, bundle.pins)
     boosters = _load_boosters(every, bundle.resolved_payloads)
-    scorers = _load_glm_scorers(every, bundle.resolved_payloads)
+    ancestry = _grouping_ancestry(bundle.grouping_ancestry, bundle.resolved_payloads)
+    scorers = load_glm_scorers(every, bundle.resolved_payloads, ancestry)
     refuse_control_in_bundle(bundle.resolved_payloads, scorers)
 
     def evaluation(graph: JdmGraph, inlined: RatingAlgorithm) -> PurposeEvaluation:

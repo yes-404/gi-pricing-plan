@@ -340,6 +340,21 @@
           "title": "Fit Seconds",
           "type": "number"
         },
+        "grouping_unmapped": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/GroupingUnmapped"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grouping Unmapped"
+        },
         "intercept": {
           "title": "Intercept",
           "type": "number"
@@ -363,6 +378,19 @@
           "title": "Model Type",
           "type": "string"
         },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
+        },
         "objective": {
           "enum": [
             "rmse",
@@ -376,6 +404,45 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         },
         "terms": {
           "items": {
@@ -450,9 +517,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -791,6 +863,36 @@
           "title": "Fit Seconds",
           "type": "number"
         },
+        "grouping_unmapped": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/GroupingUnmapped"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grouping Unmapped"
+        },
+        "holdout_grouping_unmapped": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/GroupingUnmapped"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Holdout Grouping Unmapped"
+        },
         "inverse_link": {
           "anyOf": [
             {
@@ -830,11 +932,63 @@
           "title": "Monotone Constraints",
           "type": "array"
         },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
+        },
         "rows": {
           "default": 0,
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         }
       },
       "required": [
@@ -981,9 +1135,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -1233,6 +1392,21 @@
           "title": "Fit Seconds",
           "type": "number"
         },
+        "grouping_unmapped": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/GroupingUnmapped"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Grouping Unmapped"
+        },
         "iterations": {
           "minimum": 0,
           "title": "Iterations",
@@ -1250,6 +1424,19 @@
           "default": "glm",
           "title": "Model Type",
           "type": "string"
+        },
+        "non_integer_amount_rows": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Non Integer Amount Rows"
         },
         "offset_model_ref": {
           "anyOf": [
@@ -1279,6 +1466,45 @@
           "minimum": 0,
           "title": "Rows",
           "type": "integer"
+        },
+        "rows_excluded_above_splice_point": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded Above Splice Point"
+        },
+        "rows_excluded_at_or_below_attachment": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows Excluded At Or Below Attachment"
+        },
+        "rows_with_multiple_claims": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rows With Multiple Claims"
         },
         "tweedie": {
           "anyOf": [
@@ -1431,9 +1657,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -1546,6 +1777,46 @@
       "title": "GlmSpec",
       "type": "object"
     },
+    "GroupingUnmapped": {
+      "additionalProperties": false,
+      "description": "The rows a fit's Grouping Factor did not map, and their exposure (FR-109).\n\nA row whose column value is not a source level of the Factor's Grouping is unmapped; a fit\nwith every row unmapped is refused and one with some records them here. `exposure` is `None`\nwhen the fit has no exposure column to sum.",
+      "properties": {
+        "exposure": {
+          "anyOf": [
+            {
+              "description": "Exact decimal as a string; never a binary float (FR-10).",
+              "pattern": "^-?[0-9]+(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure"
+        },
+        "factor": {
+          "title": "Factor",
+          "type": "string"
+        },
+        "grouping": {
+          "title": "Grouping",
+          "type": "string"
+        },
+        "rows": {
+          "minimum": 1,
+          "title": "Rows",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "factor",
+        "grouping",
+        "rows"
+      ],
+      "title": "GroupingUnmapped",
+      "type": "object"
+    },
     "IntervalFor": {
       "additionalProperties": false,
       "description": "This model is one side of another model's prediction interval (FR-199).\n\n**On the spec, so it joins `spec_hash`** (FR-200). FR-137 set the precedent\nfor a Model that exists relative to another Model — `approximates_model_id` on the\napproximating Model's spec — and the reason is the same one: the pairing is part of\nwhat this model *is*. Two bounds identical but for the central model they bound would\notherwise share a digest, and FR-204 would hand the second caller the first\ncaller's model: an interval around a model nobody fitted, rendering identically to a\ncorrect one.\n\nThe central model is named by **id and version**. The id is what the lookup uses; the\nversion is what a human reads in a review, where `motor-ad-frequency@7` is recognisable\nand a UUID is not — the same argument `Prediction` carries for holding both.",
@@ -1579,6 +1850,21 @@
       "additionalProperties": false,
       "description": "How large losses are treated **as the model is fitted** (FR-127).\n\nA modelling decision, not a property of the data: `01` VR-ACT-10 flags large losses and\nnever removes them, so one validated Dataset Version serves many capping assumptions\nwithout re-ingestion. That is only true while the assumption lives here, inside the\nspec — and therefore inside `spec_hash`, so two models differing only in their cap are\ntwo models rather than a collision (FR-204).\n\n`cap_minor` is **integer minor units** (`CLAUDE.md` §7). A cap is a money threshold\ncompared against a money column, and a float one compares unequal to itself at the\nboundary — which decides whether the largest claim in the book was capped.",
       "properties": {
+        "attachment_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Minor"
+        },
         "cap_minor": {
           "anyOf": [
             {
@@ -1592,10 +1878,45 @@
           "default": null,
           "title": "Cap Minor"
         },
+        "claim_count_column": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Count Column"
+        },
         "evidence_blob": {
           "anyOf": [
             {
               "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "exceed_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excess_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
             },
             {
               "type": "null"
@@ -1613,6 +1934,21 @@
           ],
           "title": "Kind",
           "type": "string"
+        },
+        "limit_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Minor"
         },
         "restoration_loading": {
           "anyOf": [

@@ -4,13 +4,18 @@ allow-list (NFR-499, RL-917), and a coverage guard keeps it that way.
 `pricing_core.safe_error` / `app.platform.safe_exception` keep an exception's text only where it
 is ours and input-free. That holds only while every **sink** uses them. This file enumerates the
 sinks by AST, over the files a quote input can reach (the scoring route, the job runner, the
-batch handler, the request middleware, the outbox, and `pricing_core.rating`), and fails when one
+batch handler, the request middleware, the outbox, and `pricing_core.rating`) and over the
+operator scripts in `scripts/`, whose output reaches job logs (#1935), and fails when one
 is added, moved or removed without a matching line in `_SINKS` saying what covers it.
 
 A sink is: a logging call passed `exc_info`, a `.exception(` call, a `JobError(` construction, an
 assignment to `last_error`, a use of an exception's text (`str(exc)`, `{exc}`, `repr(exc)`,
 `{exc!r}`, `exc.args`), a bound exception passed bare as an argument of a logging call (the
 logger formats it with `%s`), and a dict entry `error_message`.
+
+Out of scope, and not seen by the walker: an exception's attribute read (`exc.detail`,
+`exc.title`, `exc.stderr`, `exc.reason`) and a bare `print(exc)`. The kinds above are the ones
+counted.
 """
 
 from __future__ import annotations
@@ -38,17 +43,19 @@ _ROOT = Path(__file__).resolve().parents[2]
 _GLOBS = (
     "backend/src/app/**/*.py",
     "packages/pricing-core/src/pricing_core/**/*.py",
+    "scripts/**/*.py",
 )
 #: Files the globs match and the census leaves out, each with why. A file not listed here is in.
-#: Empty on purpose: every file under the two globbed trees is counted, and a sink in one that is
+#: Empty on purpose: every file under the three globbed trees is counted, and a sink in one that is
 #: not a quote-input path is listed in `_SINKS` with why, so a new one is still seen.
 _EXCLUDED: dict[str, str] = {}
-#: Handlers a list once omitted; the census test asserts each is in the derived set.
+#: Files a hand-kept list once omitted; the census test asserts each is in the derived set.
 _MUST_BE_IN_SCOPE = (
     "backend/src/app/worker/rating_handlers.py",
     "backend/src/app/worker/model_handlers.py",
     "backend/src/app/worker/data_handlers.py",
     "backend/src/app/worker/rate_table_handlers.py",
+    "scripts/audit-docs.py",
 )
 
 _SENTINEL = "SENTINEL-quote-input-d7e3c518"
@@ -172,6 +179,12 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
         1, "a workspace setting's type error; not a quote input"),
     ("backend/src/app/platform/transformations.py", "_refuse", "str(exc)"): (
         1, "a dataset transformation's named refusal; Dataset Version path"),
+    ("backend/src/app/platform/transformations.py", "_require_chain", "str(exc)"): (
+        1, "`GroupingError` from `check_grouping_chain` (FR-109), the creation-time refusal of a "
+        "chain: its three texts name the Grouping's slug, its parent's slug and version and a "
+        "count, never a level; the 422 detail of POST /groupings, an author path, not stored or "
+        "logged. Sentinel test: packages/pricing-core/tests/test_groupings.py::"
+        "test_every_text_of_the_chain_refusal_names_the_groupings_and_a_count_never_a_level"),
     ("backend/src/app/platform/validation_rules.py", "create_rule", "str(exc)"): (
         1, "a validation-rule catalogue lookup miss; Dataset Version path"),
     ("backend/src/app/api/demo.py", "get_guide", "{exc}"): (
@@ -204,6 +217,15 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
         1, "a dataset validation rule's failure text; Dataset Version path, not a quote"),
     ("packages/pricing-core/src/pricing_core/data/validate.py", "_sql", "{exc}"): (
         1, "a dataset validation rule's DuckDB error; Dataset Version path, not a quote"),
+    ("packages/pricing-core/src/pricing_core/modelling/factors.py", "resolve_factor_columns",
+     "{exc}"): (
+        1, "the re-wrap of `GroupingAncestorLevelError` (a `CodedError`; its one raise site names "
+        "the Grouping, its chain and the column, never the level) with the Factor's slug (FR-109): "
+        "reached by a fit (stored through `safe_error_detail`), by predict (`_unscoreable`, a 409 "
+        "detail, not stored or logged) and by score (the fixed `model_call` sentence). Sentinel "
+        "test, at the raise site, for every caller: packages/pricing-core/tests/"
+        "test_grouping_chain_resolution.py::"
+        "test_the_refusal_resolve_factor_columns_raises_names_no_level"),
     ("packages/pricing-core/src/pricing_core/modelling/ebm.py", "fit_ebm", "{exc}"): (
         1, "`interpret`'s refusal of a fit; model path, not a quote"),
     ("packages/pricing-core/src/pricing_core/modelling/glm.py", "decode_covariance", "{exc}"): (
@@ -266,6 +288,78 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("packages/pricing-core/src/pricing_core/rating/compile.py", "_consumed_features", "{exc}"): (
         1, "a `ValueError` from `consumed_features` of a pinned model's fit result, at compile "
         "(same texts as rating_algorithms.py): no quote exists at compile"),
+    # scripts/ (#1935): an operator script's output is read by whatever runs it (a job runner, a CI
+    # log, a ticket), so each sink there is listed with why and the stream it prints on. None is
+    # a quote-input path.
+    ("scripts/audit-docs.py", "check_process_core_drift", "{exc}"): (
+        1, "a `json.JSONDecodeError` on the tracked process-core file, into a failure line "
+        "of the docs audit, printed on stdout"),
+    ("scripts/audit-docs.py", "check_header_fields", "{exc}"): (
+        1, "a `RuntimeError` from `derive_field_policies` over the files in `docs/_templates/` "
+        "(audit-docs.py:1075-1131: the template set or a block shape is not the expected one, "
+        "naming the file and the sets), into the failure line `check 30: ...`, printed on stdout"),
+    ("scripts/audit-docs.py", "_header_problems", "{exc}"): (
+        1, "a `HeaderError` naming a tracked docs file's front matter, into a problem line "
+        "printed on stdout"),
+    ("scripts/audit-docs.py", "rollup_raise_problems", "{exc}"): (
+        1, "a `ValueError` from the roll-up of tracked plan headers, into a problem line "
+        "printed on stdout"),
+    ("scripts/audit-docs.py", "unstampable_reason", "{exc}"): (
+        1, "a `HeaderError` on a vendored manifest's front matter, returned as a reason "
+        "string to the caller (no stream of its own)"),
+    ("scripts/audit-docs.py", "check_spec_examples", "{exc}"): (
+        1, "a JSON parse error on a spec's example block, into a failure line printed on "
+        "stdout"),
+    ("scripts/audit-docs.py", "main", "{exc}"): (
+        1, "a JSON parse or duplicate-key error on a tracked contract file, into a failure "
+        "line printed on stdout"),
+    ("scripts/bench-compiled-for.py", "_git_head", "{exc}"): (
+        1, "the text of a failed `git rev-parse` in a benchmark's header, printed on stdout: "
+        "repository state, no input"),
+    ("scripts/bench-model.py", "bench_certify", "{exc}"): (
+        1, "the text of an exception while building a certification benchmark's fixture or "
+        "running its certification, printed on stdout beside the template's name; no dataset "
+        "row"),
+    ("scripts/bench-score-batch.py", "_git_head", "{exc}"): (
+        1, "the text of a failed `git rev-parse` in a benchmark's header, printed on stdout: "
+        "repository state, no input"),
+    ("scripts/demo.py", "main", "{exc}"): (
+        1, "a `DemoRefusedError`, the demo command's own refusal text, printed on stderr; one "
+        "refusal (line 617) also carries the last 300 characters of a docker compose child "
+        "process's stderr: the stack's text, no input"),
+    ("scripts/doc-id.py", "scan_governed_headers", "str(exc)"): (
+        1, "a `HeaderError` on a tracked docs file, kept in the skipped list the command "
+        "reports on stderr"),
+    ("scripts/doc-id.py", "git_ls_files", "{exc}"): (
+        1, "an `OSError` from invoking git, in the message of `GitLsFilesError` (printed on "
+        "stderr by its caller)"),
+    ("scripts/doc-id.py", "_cmd_next", "{exc}"): (
+        1, "a `GitArchiveError` or `ExampleIdCollisionError`: git's own and tracked-file "
+        "text, printed on stderr"),
+    ("scripts/file-census.py", "git_ls_files", "{exc}"): (
+        1, "an `OSError` from invoking git, in the message of `GitLsFilesError` (printed on "
+        "stderr by its caller)"),
+    ("scripts/file-census.py", "main", "{exc}"): (
+        1, "a `GitLsFilesError`: git's own text, printed on stderr"),
+    ("scripts/hooks/retry_cap_hook.py", "_load_state", "{exc}"): (
+        1, "a JSON error on the session's runtime state file, named in the same message and "
+        "raised as `SystemExit` text, so on stderr; no quote input"),
+    ("scripts/reconcile-approvals.py", "main", "str(exc)"): (
+        1, "CHECKED: the text of any exception of the reconciliation's database run, as the "
+        "`detail` of a JSON line printed on stderr. It can carry the server's message, the names "
+        "of the user, host and database, and statement text. A run showed no credential, no "
+        "connection string and no stored value on every path tried"),
+    ("scripts/sweep-stored-bundles.py", "_refusal", "str(exc)"): (
+        1, "splits `CODE: text` off a load-guard refusal and returns the guard's own text "
+        "only for a code in `LOAD_GUARD_CODES`"),
+    ("scripts/sweep-stored-bundles.py", "sweep", "str(exc)"): (
+        2, "two reads: line 100 keeps the code before the first colon of a refusal that is "
+        "not a load guard's, into an `UNREADABLE` line; line 106 keeps a loss-route "
+        "refusal's `{code} {text}` when the code is in `ROUTE_CODES`, into an `OFFENDER` "
+        "line. Both lines are printed on stdout"),
+    ("scripts/sweep-stored-bundles.py", "_read_versions", "str(exc)"): (
+        1, "the code before the first colon, kept in the version's row and re-raised by "
+        "`intent_check`; the line printed on stdout carries only the exception's type name"),
     ("packages/pricing-core/src/pricing_core/rating/runtime.py", "handler", "str(exc)"): (
         1, "a `_ModelCallRefusal`, raised only at `_predict_model`'s last line, with the step id "
         "(authored in the graph) and the model_type (from the artifact); read first, A6: the "
@@ -402,6 +496,202 @@ def test_every_failure_sink_on_a_quote_input_path_is_accounted_for() -> None:
         "under app.platform.safe_exception / pricing_core.safe_error, give it a sentinel test, "
         "and list it in _SINKS"
     )
+
+
+#: Every place, in the census's files, that fills a Job error's location (#1917, `07` §4.1): a call
+#: with a `location=` keyword, a `**` expansion that names `location` (or one of unknown content
+#: into `PlatformError` or `JobError`), an assignment to a `.location` attribute, or a direct
+#: `JobErrorLocation(` construction. (file, function) -> where the values come from. The model
+#: bounds a location's free-text keys and refuses control characters, but no rule can tell a
+#: submitted value from an identifier, so each such site is listed with the artifact field its
+#: values are read from, and a new one fails until it is.
+#:
+#: OUTSIDE the scan, by name: a `JobErrorLocation.model_validate(...)` build with nothing else. It
+#: is weak alone, because it fills nothing until its result is passed as `location=` or assigned,
+#: and that call or assignment IS seen; a build whose result goes anywhere else is not a location
+#: on any error, so it cannot be stored. Also outside it: a `setattr(error, "location", ...)`, an
+#: update of the error's `__dict__`, a `model_construct` or `model_copy(update=...)` used as a
+#: build, and a `**` into a SUBCLASS of `PlatformError` (the scan reads a `**` into `PlatformError`
+#: or `JobError` by name). The scan does not carry the guarantee alone: every error that reaches
+#: the Job's stored error passes through `build_location` in `execute_job`, which holds all of
+#: these forms to the same bound and rule (`test_job_error_sanitiser.py`).
+_LOCATION_SITES: dict[tuple[str, str], str] = {
+    ("backend/src/app/errors.py", "__init__"): (
+        "`PlatformError.__init__` stores the location its raise site passed, after "
+        "`build_location` has validated it (the bound, the character rule, a warning on a drop): "
+        "nothing is composed here"
+    ),
+    ("backend/src/app/worker/tasks.py", "execute_job"): (
+        "passes `exc.location` through `app.errors.build_location`, the check `PlatformError` "
+        "applies when it is built, so a location set by plain assignment is held to the same "
+        "bound and rule where the error is stored: nothing is composed here"
+    ),
+}
+
+
+def _composes_text(value: ast.AST) -> bool:
+    """Whether an expression builds text from parts: an f-string, `+` or `%` on operands,
+    `.format(` or `.join(`. A value filled from a name or an attribute is not composed."""
+    for node in ast.walk(value):
+        if isinstance(node, ast.JoinedStr):
+            return True
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Mod):
+            return True
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"format", "join"}
+        ):
+            return True
+    return False
+
+
+def _location_sites(source: str, name: str) -> tuple[set[tuple[str, str]], list[str]]:
+    """The (file, function) of each call that fills a location, and `file:line` of each whose
+    `location=` value composes text."""
+    sites: set[tuple[str, str]] = set()
+    composed: list[str] = []
+
+    def fills(node: ast.AST, function: str, value: ast.AST | None) -> None:
+        sites.add((name, function))
+        if value is not None and _composes_text(value):
+            composed.append(f"{name}:{node.lineno}")  # type: ignore[attr-defined]
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Attribute) and target.attr == "location":
+                    fills(node, function, node.value)
+        if isinstance(node, ast.Call):
+            func = node.func
+            callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if callee == "JobErrorLocation" and isinstance(node.func, ast.Name):
+                sites.add((name, function))
+            for keyword in node.keywords:
+                if keyword.arg == "location":
+                    fills(node, function, keyword.value)
+                elif keyword.arg is None and isinstance(keyword.value, ast.Dict):
+                    for key, value in zip(keyword.value.keys, keyword.value.values, strict=True):
+                        if isinstance(key, ast.Constant) and key.value == "location":
+                            fills(node, function, value)
+                elif keyword.arg is None and callee in {"PlatformError", "JobError"}:
+                    # a `**` of content this scan cannot read, into a call that takes a location
+                    sites.add((name, function))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), "<module>")
+    return sites, composed
+
+
+def _location_problems(
+    sites: set[tuple[str, str]], composed: list[str], registered: dict[tuple[str, str], str]
+) -> list[str]:
+    return [
+        *(f"unregistered: {file} {function}" for file, function in sorted(sites - set(registered))),
+        *(f"stale entry: {file} {function}" for file, function in sorted(set(registered) - sites)),
+        *(f"composed text: {where}" for where in composed),
+    ]
+
+
+@pytest.mark.req("NFR-499")
+def test_every_raise_site_that_fills_a_location_is_accounted_for() -> None:
+    """A location holds identifiers of the caller's own artifact and never a submitted value. This
+    cannot prove that: it makes every site that fills one visible and reasoned, as `_SINKS` does,
+    and refuses a value built by composing text (which is where submitted text would get in). The
+    shapes it sees are those under `_LOCATION_SITES`; a `JobErrorLocation.model_validate(...)`
+    build on its own is outside the scan (weak alone: the call that passes it on is seen), and so
+    are `setattr`, a `__dict__` update, `model_construct` / `model_copy` as a build and a `**` into
+    a `PlatformError` subclass: the sink check in `execute_job` holds those the same."""
+    sites: set[tuple[str, str]] = set()
+    composed: list[str] = []
+    for path in _files():
+        name = path.relative_to(_ROOT).as_posix()
+        found, text = _location_sites(path.read_text(encoding="utf-8"), name)
+        sites |= found
+        composed += text
+    assert _location_problems(sites, composed, _LOCATION_SITES) == [], (
+        "a raise site fills a Job error's location without being listed in _LOCATION_SITES with "
+        "where its values come from, or a listed site is gone, or a value is composed text"
+    )
+
+
+_PLANTED_LOCATIONS = {
+    "a new raise site": (
+        "def refuse(step):\n"
+        "    raise PlatformError('X_Y', 't', 422, location={'step_id': step.id})\n",
+        "unregistered: planted.py refuse",
+    ),
+    "a JobErrorLocation built": (
+        "def refuse(step):\n    return JobErrorLocation(step_id=step.id)\n",
+        "unregistered: planted.py refuse",
+    ),
+    "an f-string value": (
+        "def refuse(name):\n"
+        "    raise PlatformError('X_Y', 't', 422, location={'field': f'inputs.{name}'})\n",
+        "composed text: planted.py:2",
+    ),
+    "a concatenated value": (
+        "def refuse(name):\n"
+        "    raise PlatformError('X_Y', 't', 422, location={'field': 'inputs.' + name})\n",
+        "composed text: planted.py:2",
+    ),
+    "a formatted value": (
+        "def refuse(name):\n"
+        "    raise PlatformError('X_Y', 't', 422, location={'field': 'inputs.{}'.format(name)})\n",
+        "composed text: planted.py:2",
+    ),
+    "an attribute assignment": (
+        "def refuse(step):\n"
+        "    err = PlatformError('X_Y', 't', 422)\n"
+        "    err.location = {'step_id': step.id}\n"
+        "    raise err\n",
+        "unregistered: planted.py refuse",
+    ),
+    "an attribute assignment of composed text": (
+        "def refuse(name):\n"
+        "    err = PlatformError('X_Y', 't', 422)\n"
+        "    err.location = {'field': f'inputs.{name}'}\n"
+        "    raise err\n",
+        "composed text: planted.py:3",
+    ),
+    "a ** expansion naming location": (
+        "def refuse(step):\n"
+        "    raise PlatformError('X_Y', 't', 422, **{'location': {'step_id': step.id}})\n",
+        "unregistered: planted.py refuse",
+    ),
+    "a ** expansion of composed text": (
+        "def refuse(name):\n"
+        "    raise PlatformError('X_Y', 't', 422, **{'location': {'field': f'inputs.{name}'}})\n",
+        "composed text: planted.py:2",
+    ),
+    "a ** expansion of unknown content": (
+        "def refuse(extra):\n    raise PlatformError('X_Y', 't', 422, **extra)\n",
+        "unregistered: planted.py refuse",
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_PLANTED_LOCATIONS))
+def test_the_location_census_finds_each_planted_shape(shape: str) -> None:
+    """Red on deliberately broken input: each shape, planted, is reported under its own reason."""
+    source, expected = _PLANTED_LOCATIONS[shape]
+    sites, composed = _location_sites(source, "planted.py")
+    registered = {("planted.py", "refuse"): "a registered site"} if "composed" in expected else {}
+    assert expected in _location_problems(sites, composed, registered)
+
+
+def test_the_location_census_is_quiet_on_a_copy_and_reports_a_stale_entry() -> None:
+    copy = "def run(exc):\n    return JobError(code=exc.code, location=exc.location)\n"
+    sites, composed = _location_sites(copy, "planted.py")
+    assert sites == {("planted.py", "run")}
+    assert _location_problems(sites, composed, {("planted.py", "run"): "a copy"}) == []
+    assert _location_problems(set(), [], {("planted.py", "run"): "a copy"}) == [
+        "stale entry: planted.py run"
+    ]
 
 
 @pytest.mark.req("NFR-499")
@@ -717,3 +1007,156 @@ def test_the_objective_preview_derive_refusal_is_the_allow_lists_text(
     assert answer.error is not None
     assert answer.error.message == "line 1, column 1: refused", "control: the author's own text"
     assert _SENTINEL not in answer.error.message
+
+
+# -- a blob digest named in a refusal's detail (#1938) -----------------------------------------
+#
+# NFR-499 keeps a submitted value out of a refusal. A blob digest is the stated exception: it is
+# a content address the caller already holds, and the refusal that carries it answers "absent"
+# and "not readable" the same way, so it confirms nothing. The exception holds only while the
+# digest can carry no free text, so each site is listed with where its digest comes from, and
+# the routes that take a digest from a caller are held to 64 lowercase hexadecimal characters.
+#: (file, function) -> where the digest in the detail comes from. A new refusal that names a
+#: digest fails until it is listed here with its source.
+_DIGEST_ECHOES: dict[tuple[str, str], str] = {
+    ("backend/src/app/platform/blobs.py", "blob_not_found"): (
+        "the one answer for an absent, quote-input or other-workspace blob; the digest is a "
+        "caller's path parameter (`GET /blobs/{sha256}`) or `VersionCreate.blob`, each held to "
+        "64 lowercase hex by `test_the_blob_inputs_admit_only_a_64_character_lowercase_hex_digest`"
+    ),
+    ("backend/src/app/platform/blobs.py", "require_evidence_readable"): (
+        "the digest is a `BlobRef.sha256` of a Model Spec or Peril Structure body, held to 64 "
+        "lowercase hex by the same test; one code answers absent and not readable"
+    ),
+    ("backend/src/app/platform/blobs.py", "_adjust_ref_count"): (
+        "`retain` and `release` are called with a digest the platform computed or read from a "
+        "stored row, never request text"
+    ),
+    ("backend/src/app/api/blobs.py", "download"): (
+        "reached only for a digest the path parameter's pattern refused after the framework's "
+        "own check: unreachable while that pattern holds (the same test, and "
+        "`test_api_blobs.py::test_a_malformed_blob_digest_is_refused_without_echoing_it`)"
+    ),
+    ("backend/src/app/platform/dislocation_runs.py", "read_stored_blob"): (
+        "the digest is read from a stored row (a run's movers blob, a dataset version's table, a "
+        "rating version's compiled bundle), never request text"
+    ),
+}
+_DIGEST_NAMES = frozenset({"sha256", "digest"})
+
+
+def _digest_echoes(source: str, name: str) -> set[tuple[str, str]]:
+    """The (file, function) of each `PlatformError(...)` whose detail (the fourth argument, or
+    `detail=`) uses a name that holds a digest."""
+    found: set[tuple[str, str]] = set()
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            function = node.name
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "PlatformError"
+        ):
+            detail = node.args[3] if len(node.args) > 3 else None
+            for keyword in node.keywords:
+                if keyword.arg == "detail":
+                    detail = keyword.value
+            if detail is not None and any(
+                isinstance(part, ast.Name) and part.id in _DIGEST_NAMES for part in ast.walk(detail)
+            ):
+                found.add((name, function))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(ast.parse(source), "")
+    return found
+
+
+def _digest_echo_problems(
+    sites: set[tuple[str, str]], registered: dict[tuple[str, str], str]
+) -> list[str]:
+    return [
+        *(f"unregistered: {file} {function}" for file, function in sorted(sites - set(registered))),
+        *(f"stale entry: {file} {function}" for file, function in sorted(set(registered) - sites)),
+    ]
+
+
+@pytest.mark.req("NFR-499")
+def test_every_refusal_that_names_a_digest_is_accounted_for() -> None:
+    sites: set[tuple[str, str]] = set()
+    for path in _files():
+        name = path.relative_to(_ROOT).as_posix()
+        sites |= _digest_echoes(path.read_text(encoding="utf-8"), name)
+    assert _digest_echo_problems(sites, _DIGEST_ECHOES) == []
+
+
+_PLANTED_DIGEST_ECHOES = {
+    shape: f"def refuse(sha256, digest):\n    raise PlatformError('X', 't', 404, {args})\n"
+    for shape, args in {
+        "positional": "f'no {sha256}'",
+        "keyword": "detail=f'no {sha256}'",
+        "concatenated": "'no ' + digest",
+        "formatted": "'no {}'.format(sha256)",
+    }.items()
+}
+
+
+@pytest.mark.parametrize("shape", list(_PLANTED_DIGEST_ECHOES))
+def test_the_digest_census_finds_each_planted_shape(shape: str) -> None:
+    sites = _digest_echoes(_PLANTED_DIGEST_ECHOES[shape], "planted.py")
+    assert _digest_echo_problems(sites, {}) == ["unregistered: planted.py refuse"]
+
+
+def test_the_digest_census_is_quiet_on_a_refusal_without_one_and_reports_a_stale_entry() -> None:
+    quiet = "def refuse(name):\n    raise PlatformError('X', 't', 404, f'no {name}')\n"
+    assert _digest_echoes(quiet, "planted.py") == set()
+    assert _digest_echo_problems(set(), {("planted.py", "refuse"): "a copy"}) == [
+        "stale entry: planted.py refuse"
+    ]
+
+
+#: Not 64 lowercase hex characters: upper case, a short and a long one, a trailing newline, a
+#: character outside hex, free text of the right length, a non-ASCII digit.
+_NOT_A_DIGEST = (
+    "A" * 64,
+    "a" * 63,
+    "a" * 65,
+    "a" * 64 + "\n",
+    "g" * 64,
+    "No such blob; drop table!"[:64].ljust(64, "x"),
+    chr(0x660) * 64,
+)
+
+
+@pytest.mark.req("NFR-499")
+@pytest.mark.parametrize(
+    "value",
+    _NOT_A_DIGEST,
+    ids=["upper", "short", "long", "newline", "non-hex", "free-text", "non-ascii-digit"],
+)
+def test_the_blob_inputs_admit_only_a_64_character_lowercase_hex_digest(value: str) -> None:
+    """The three places a caller's digest reaches a refusal's detail take 64 lowercase hex and
+    nothing else, so the echo can carry no free text: the download route's path parameter, a
+    dataset version's `blob`, and a `BlobRef.sha256` (a Model Spec's or Peril Structure's
+    `evidence_blob`). Each takes a digest, as the control."""
+    import typing
+
+    from pydantic import TypeAdapter
+
+    from app.api.blobs import download
+    from app.api.datasets import VersionCreate
+    from model_schema import BlobRef
+
+    good = "0123456789abcdef" * 4
+    path_parameter = TypeAdapter(typing.get_type_hints(download, include_extras=True)["sha256"])
+    assert path_parameter.validate_python(good) == good, "control: a digest is admitted"
+    assert VersionCreate.model_validate({"blob": good}).blob == good, "control"
+    assert BlobRef.model_validate({"sha256": good, "bytes": 1, "media_type": "x/y"}).sha256 == good
+
+    with pytest.raises(ValidationError):
+        path_parameter.validate_python(value)
+    with pytest.raises(ValidationError):
+        VersionCreate.model_validate({"blob": value})
+    with pytest.raises(ValidationError):
+        BlobRef.model_validate({"sha256": value, "bytes": 1, "media_type": "x/y"})

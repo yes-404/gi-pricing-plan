@@ -15,7 +15,7 @@ from __future__ import annotations
 import io
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -38,12 +38,11 @@ from app.platform import perils as peril_service
 from app.platform import transformations as transform_service
 from app.platform import transparency as transparency_service
 from app.platform.blobs import to_ref
-from app.platform.modelling import OffsetModelSource, resolve_offset_model
+from app.platform.model_rows import fit_result_of, model_spec_of
+from app.platform.modelling import OffsetModelSource, resolve_offset_model, resolve_splice_models
 from app.worker.data_handlers import _actor, _bridge, _workspace
 from app.worker.handlers import register_handler
 from model_schema import (
-    FIT_RESULT_ADAPTER,
-    MODEL_SPEC_ADAPTER,
     Banding,
     CertificateResult,
     CrossValidationDiagnostics,
@@ -97,6 +96,23 @@ _NEXT_STEP_BY_CODE = {
 _GENERIC_NEXT_STEP = "The error code names the refusal."
 
 
+def _assert_stored_the_named_digest(stored_sha256: str, named_sha256: str) -> None:
+    """The blob `put` stored is the one the fit result names (#1855 (iv)).
+
+    `put` takes the reference for the digest of the bytes it was given; the model row names the
+    digest `pricing-core` computed. A difference would leave a model naming a digest no reference
+    protects, which the collector could take: an internal invariant breach, never a caller's
+    mistake, so the transaction is stopped before the model row is written.
+    """
+    if stored_sha256 != named_sha256:
+        raise PlatformError(
+            "BLOB_REFERENCE_INVARIANT_BREACHED",
+            "Internal error",
+            500,
+            "A fit result names a blob digest other than the one stored for it.",
+        )
+
+
 def _next_step(code: str, unseen_level_step: str) -> str:
     """The fixed next step for a refusal `code`; `unseen_level_step` is the advice for an unseen
     level, which differs by what was being scored."""
@@ -118,6 +134,19 @@ def _offset_refusal(exc: Any, *, where: str = "the holdout") -> PlatformError:
         f"{step[1:]}"
     )
     return PlatformError(exc.code, "The offset model could not be scored", 409, detail)
+
+
+def _grouping_refusal(exc: Any, model_type: str) -> PlatformError:
+    """The coded failure for a fit whose grouping Factor maps none of its column, or meets a value
+    at an ancestor's level of its Grouping's chain (FR-109).
+
+    409, like every refusal of a job against the data in this module (422 is the request's own
+    shape). The text goes through the allow-list: it names the Factor and Grouping and a row
+    count, never a value (NFR-499).
+    """
+    return PlatformError(
+        exc.code, f"The {model_type} model could not be fitted", 409, safe_error_detail(exc)
+    )
 
 
 def _all_rows_refusal(exc: Any) -> PlatformError:
@@ -159,10 +188,62 @@ def _backtest_refusal(exc: Any) -> PlatformError:
 
 @dataclass(frozen=True, slots=True)
 class _Transformations:
-    """The banding and grouping artifacts a spec's factors pin, keyed by id."""
+    """The banding and grouping artifacts a spec's factors pin, keyed by id.
+
+    `groupings` is what `load_groupings` returns: the groupings the factors pin and the chain
+    above each of them (`parent_grouping_id`, followed to the grouping with no parent), which the
+    fit and scoring resolve against. `chain_parents` are the groupings of those chains that
+    `groupings` does not hold, loaded where the fit's diagnostics read FR-109's finer levels;
+    `with_chains()` is `groupings` and `chain_parents` together.
+    """
 
     bandings: dict[UUID, Banding]
     groupings: dict[UUID, Grouping]
+    chain_parents: dict[UUID, Grouping] = field(default_factory=dict)
+
+    def with_chains(self) -> dict[UUID, Grouping]:
+        """`groupings` and every grouping of each chain under them: the map the fit-time
+        finer-level A/E needs (`pricing_core.modelling.groupings.grouping_chain`)."""
+        return {**self.chain_parents, **self.groupings}
+
+
+async def _chain_parents(
+    session: Any, *, workspace_id: UUID, groupings: Mapping[UUID, Grouping]
+) -> dict[UUID, Grouping]:
+    """Every grouping the chains under `groupings` run through, not already in `groupings`
+    (FR-109, #1506 slice 5).
+
+    Followed one generation at a time until a grouping has no parent, so a chain of any length
+    is loaded. A parent that no longer exists is skipped, not refused: the chain ends there,
+    and `finer_levels` reports the levels it would have given as "not available" (FR-109's
+    amendment of 2026-11-17), so a diagnostic never fails a fit that scoring completes. Each id
+    is loaded on its own for that reason, since `load_groupings` refuses a batch with any
+    missing id. A chain that comes back on itself stops here, because every id is loaded once,
+    and `grouping_chain` refuses it by name.
+    """
+    loaded: dict[UUID, Grouping] = {}
+    gone: set[UUID] = set()
+    wanted = {
+        g.parent_grouping_id for g in groupings.values() if g.parent_grouping_id is not None
+    }
+    while wanted := wanted - groupings.keys() - loaded.keys() - gone:
+        found: dict[UUID, Grouping] = {}
+        for parent_id in sorted(wanted):
+            try:
+                found.update(
+                    await transform_service.load_groupings(
+                        session, workspace_id=workspace_id, ids=[parent_id]
+                    )
+                )
+            except PlatformError as error:
+                if error.code != "NOT_FOUND":
+                    raise
+                gone.add(parent_id)
+        loaded.update(found)
+        wanted = {
+            g.parent_grouping_id for g in found.values() if g.parent_grouping_id is not None
+        }
+    return loaded
 
 
 async def _frame_of(session: Any, blob_store: Any, version: Any) -> pl.DataFrame:
@@ -277,7 +358,7 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                 raise PlatformError(
                     "NOT_FOUND", "Model not found", 404, f"No model {model_id}."
                 )
-            spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+            spec = model_spec_of(row)
             factors = await model_service.load_factors(
                 session, workspace_id=workspace_id, factor_ids=list(spec.factors)
             )
@@ -295,6 +376,16 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                     session,
                     workspace_id=workspace_id,
                     ids=[f.grouping_id for f in factors if f.grouping_id],
+                ),
+            )
+            # FR-109, decision #1870 (b): the diagnostics below compute the finer-level A/E
+            # at fit time, so every grouping of each pinned grouping's chain is loaded now.
+            # Never on read (FR-170): the stored `Diagnostics` is all the read route returns.
+            transformations = _Transformations(
+                bandings=transformations.bandings,
+                groupings=transformations.groupings,
+                chain_parents=await _chain_parents(
+                    session, workspace_id=workspace_id, groupings=transformations.groupings
                 ),
             )
 
@@ -373,6 +464,13 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                     ref=str(spec.offset.offset_model_ref),
                     caller_link=spec.link,
                 )
+            # FR-127 item 2: the two models a splice composes with, refused by name when either is
+            # not what the formula needs. Resolved for the refusal only: the fit of the lower part
+            # reads neither (their predictions meet at scoring, behind a Peril Structure).
+            await resolve_splice_models(
+                session, workspace_id=workspace_id, spec=spec,
+                own_ref=f"model:{row.model_family_slug}@{row.version}",
+            )
             return (
                 spec, factors, transformations, train, holdout, objective, metrics,
                 offset_source,
@@ -392,6 +490,8 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
     )
     from pricing_core.modelling.errors import (
         BandingError,
+        GroupingAncestorLevelError,
+        GroupingCoverageError,
         NonFiniteDerivativeError,
         RoundBudgetExceededError,
     )
@@ -413,10 +513,12 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                 offset_source.fit, holdout, offset_source.factors, offset_source.spec,
                 bandings=offset_source.bandings, groupings=offset_source.groupings,
             )
-        except PredictionError as exc:
+        except (PredictionError, GroupingAncestorLevelError) as exc:
             # FR-2143: the offset model refuses a level it never saw. Its rows cannot be dropped
             # here (the offset is the fit's own input), so the refusal keeps its code and says what
-            # to do next, in a fixed sentence (never the exception's text: it is stored).
+            # to do next, in a fixed sentence (never the exception's text: it is stored). FR-109: a
+            # value at an ancestor's level of the offset model's Grouping chain is refused the same
+            # way (a `ModellingError`, not a `PredictionError`).
             raise _offset_refusal(exc) from exc
 
     # The fit owns the middle of the bar and reports its own `0..1` inside it. Before this
@@ -506,6 +608,10 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
             409,
             safe_error_detail(exc),
         ) from exc
+    except (GroupingAncestorLevelError, GroupingCoverageError) as exc:
+        # FR-109: a grouping Factor that maps none of its column, or a value at an ancestor's
+        # level. Named before the `FactorResolutionError` arm.
+        raise _grouping_refusal(exc, spec.model_type) from exc
     except FactorResolutionError as exc:
         raise PlatformError(
             "FACTOR_RESOLUTION_FAILED",
@@ -526,13 +632,19 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
     from pricing_core.modelling.diagnostics import compute_ebm_diagnostics
 
     diagnostic_progress = ScaledProgress(progress, start=0.85, end=0.97)
+    # FR-109's finer-level A/E, on all three arms: FR-171's A/E is model-agnostic (it reads only
+    # the rows and the fitted means), so it is the same request for each, stored once as the
+    # top-level `Diagnostics.finer_level_ae`. The map carries each chain's parents, which only
+    # the finer level reads.
+    with_chains = transformations.with_chains()
     try:
         if isinstance(spec, GbmSpec) and isinstance(result, GbmFitResult) and booster:
             computed = compute_gbm_diagnostics(
                 result, booster, spec, factors,
                 train=frame, holdout=holdout, eval_curve=eval_curve,
                 bandings=transformations.bandings,
-                groupings=transformations.groupings,
+                groupings=with_chains,
+                finer_levels=True,
                 progress=diagnostic_progress,
             )
         elif isinstance(spec, EbmSpec) and isinstance(result, EbmFitResult):
@@ -540,7 +652,8 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                 result, spec, factors,
                 train=frame, holdout=holdout,
                 bandings=transformations.bandings,
-                groupings=transformations.groupings,
+                groupings=with_chains,
+                finer_levels=True,
                 progress=diagnostic_progress,
             )
         elif isinstance(spec, GlmSpec) and isinstance(result, GlmFitResult):
@@ -550,7 +663,8 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
                 model_offset_train=model_offset,
                 model_offset_holdout=model_offset_holdout,
                 bandings=transformations.bandings,
-                groupings=transformations.groupings,
+                groupings=with_chains,
+                finer_levels=True,
                 progress=diagnostic_progress,
             )
         else:  # pragma: no cover - the unions are checked together at the type
@@ -564,10 +678,12 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
         # FR-2143: every holdout row is excluded: the Job fails coded with the count and the next
         # step (the text is built from counts only), never with a zero-row partition.
         raise _all_rows_refusal(exc) from exc
-    except PredictionError as exc:
-        # FR-2143: a refusal that still escapes the diagnostics keeps its name. Without this the
-        # Job stores `JOB_HANDLER_FAILED` and the code is gone (OQ-646); nothing here continues
-        # past it: the Job fails, coded, with a fixed sentence (never the exception's text).
+    except (PredictionError, GroupingAncestorLevelError) as exc:
+        # FR-109, FR-2143: a refusal that still escapes the diagnostics keeps its name (a value
+        # at an ancestor's level of a Grouping's chain is a `ModellingError`, not a
+        # `PredictionError`). Without this the Job stores `JOB_HANDLER_FAILED` and the code is
+        # gone (OQ-646); nothing here continues past it: the Job fails, coded, with a fixed
+        # sentence (never the exception's text).
         raise _diagnostics_refusal(exc) from exc
     diagnostics_seconds = time.perf_counter() - diagnostics_started
     _log.info(
@@ -609,20 +725,26 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
     if isinstance(spec, GbmSpec) and spec.interval_for is not None and booster is not None:
         assert isinstance(result, GbmFitResult)
         assert gbm_diagnostics is not None
-        crossing = progress.run_on_loop(
-            _quantile_crossing(
-                progress,
-                blob_store,
-                workspace_id=workspace_id,
-                model_id=model_id,
-                spec=spec,
-                result=result,
-                booster=booster,
-                factors=factors,
-                transformations=transformations,
-                frame=frame,
+        try:
+            crossing = progress.run_on_loop(
+                _quantile_crossing(
+                    progress,
+                    blob_store,
+                    workspace_id=workspace_id,
+                    model_id=model_id,
+                    spec=spec,
+                    result=result,
+                    booster=booster,
+                    factors=factors,
+                    transformations=transformations,
+                    frame=frame,
+                )
             )
-        )
+        except (PredictionError, GroupingAncestorLevelError) as exc:
+            # FR-109, FR-2143: the counterpart bound is scored on this frame with its own Factors
+            # and Groupings, so a refusal can arrive here that the fit's own resolution did not
+            # raise. It keeps its code, with the fixed sentence (never the exception's text).
+            raise _diagnostics_refusal(exc) from exc
         if crossing is not None:
             gbm_diagnostics = gbm_diagnostics.model_copy(
                 update={"quantile_crossing": crossing}
@@ -638,6 +760,7 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
         glm=computed.glm,
         gbm=gbm_diagnostics,
         cross_validation=glm_cv,
+        finer_level_ae=computed.finer_level_ae,
     )
     progress.update(0.97, "storing the fit and its diagnostics")
 
@@ -648,17 +771,24 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
             # so it is already correct — what this guarantees is that a committed model
             # never references an object that was never written. `put` is idempotent on the
             # digest (FR-419), so a retried job stores nothing twice.
+            #
+            # **The reference `put` takes is for the digest of the bytes it stored, and the model
+            # names the digest `pricing-core` computed** (#1855 (iv)): they must be equal, or the
+            # model would name a digest nothing holds a reference to. The two `BlobRef`s are
+            # compared and a difference stops the Job before the model row is written.
             if booster is not None:
                 assert isinstance(result, GbmFitResult)
-                await progress.blob_store.put(
+                stored = await progress.blob_store.put(
                     session, booster, result.booster_blob.media_type
                 )
+                _assert_stored_the_named_digest(stored.sha256, result.booster_blob.sha256)
             if covariance is not None:
                 assert isinstance(result, GlmFitResult)
                 assert result.covariance_blob is not None
-                await progress.blob_store.put(
+                stored = await progress.blob_store.put(
                     session, covariance, result.covariance_blob.media_type
                 )
+                _assert_stored_the_named_digest(stored.sha256, result.covariance_blob.sha256)
             await model_service.record_fit(
                 session,
                 workspace_id=workspace_id,
@@ -717,8 +847,8 @@ async def _quantile_crossing(
         # At most one: FR-200(iv) allows one bound per side, and this model holds the
         # other side. A second would have been refused at `reserve_model`.
         counterpart = siblings[0]
-        other_spec = MODEL_SPEC_ADAPTER.validate_python(counterpart.spec)
-        other_fit = FIT_RESULT_ADAPTER.validate_python(counterpart.fit_result)
+        other_spec = model_spec_of(counterpart)
+        other_fit = fit_result_of(counterpart)
         if not isinstance(other_spec, GbmSpec) or not isinstance(other_fit, GbmFitResult):
             return None
         other_factors = await model_service.load_factors(
@@ -778,7 +908,7 @@ async def _resolve_candidate(
     """
     from pricing_core.modelling.comparison import ComparisonCandidate
 
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+    spec = model_spec_of(row)
     factors = await model_service.load_factors(
         session, workspace_id=workspace_id, factor_ids=list(spec.factors)
     )
@@ -789,7 +919,7 @@ async def _resolve_candidate(
             409,
             f"{row.model_family_slug}@{row.version} has no fit result.",
         )
-    fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+    fit = fit_result_of(row)
     if isinstance(spec, EbmSpec) or isinstance(fit, EbmFitResult):
         raise PlatformError(
             "MODELS_NOT_COMPARABLE",
@@ -961,8 +1091,8 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
             row = await transparency_service.fitted_gbm_or_refuse(
                 session, workspace_id=workspace_id, model_id=model_id
             )
-            spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-            result = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+            spec = model_spec_of(row)
+            result = fit_result_of(row)
             if isinstance(spec, EbmSpec) and isinstance(result, EbmFitResult):
                 # The EBM arm returns before the GBM machinery: the export needs nothing
                 # but the fit result and the spec (Task 0.7) — no sample, no split
@@ -981,14 +1111,21 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
                 factors = await model_service.load_factors(
                     session, workspace_id=workspace_id, factor_ids=list(spec.factors)
                 )
+                pinned = await transform_service.load_groupings(
+                    session, workspace_id=workspace_id,
+                    ids=[f.grouping_id for f in factors if f.grouping_id],
+                )
+                # FR-109, the maintainer's (c) on #1506: the surrogate's diagnostics compute the
+                # finer level through the same call as any other GLM's, so the chains' parents
+                # are loaded here as the fit loads them.
                 transformations = _Transformations(
                     bandings=await transform_service.load_bandings(
                         session, workspace_id=workspace_id,
                         ids=[f.banding_id for f in factors if f.banding_id],
                     ),
-                    groupings=await transform_service.load_groupings(
-                        session, workspace_id=workspace_id,
-                        ids=[f.grouping_id for f in factors if f.grouping_id],
+                    groupings=pinned,
+                    chain_parents=await _chain_parents(
+                        session, workspace_id=workspace_id, groupings=pinned
                     ),
                 )
                 version = await dataset_service.fittable_or_refuse(
@@ -1083,6 +1220,7 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
         compute_diagnostics,
         fidelity_statement,
     )
+    from pricing_core.modelling.errors import GroupingAncestorLevelError
     from pricing_core.modelling.predict import AllRowsUnseenError, PredictionError
 
     # `models.model_family_slug` is a `String(64)` and this Job generates a slug seven
@@ -1163,47 +1301,62 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
     surrogate_diagnostics: DiagnosticsResult | None = None
     if stored is None:
         progress.update(0.20, "fitting the GLM approximation")
-        approximation = build_glm_approximation(
-            result, booster, spec, factors, frame,
-            holdout=holdout,
-            source_model_id=model_id,
-            source_model_slug=source_slug,
-            source_model_version=source_version,
-            bandings=transformations.bandings,
-            groupings=transformations.groupings,
-            progress=ScaledProgress(progress, start=0.20, end=0.50),
-        )
+        try:
+            approximation = build_glm_approximation(
+                result, booster, spec, factors, frame,
+                holdout=holdout,
+                source_model_id=model_id,
+                source_model_slug=source_slug,
+                source_model_version=source_version,
+                bandings=transformations.bandings,
+                groupings=transformations.groupings,
+                progress=ScaledProgress(progress, start=0.20, end=0.50),
+            )
+        except (PredictionError, GroupingAncestorLevelError) as exc:
+            # FR-109, FR-2143: the booster is scored on the stored frames to fit its
+            # approximation, so a value at an ancestor's level arrives here first. It keeps its
+            # code, with the fixed sentence (never the exception's text).
+            raise _diagnostics_refusal(exc) from exc
         progress.update(0.50, "diagnostics of the approximation")
         # FR-137(iii): the surrogate reaches `fitted` on diagnostics of itself against
         # the source model's predictions — FR-136's quantity, on both partitions. The
         # frames carry the booster's predictions in `SURROGATE_RESPONSE_COLUMN`, so this is
         # the ordinary GLM diagnostics path measuring an extraordinary target, and
-        # FR-141's spec invariant is what says so to every later reader.
+        # FR-141's spec invariant is what says so to every later reader. That includes
+        # FR-109's finer level, computed here as for any GLM (the maintainer's (c) on #1506):
+        # its "actual" is the source model's prediction and its "expected" the surrogate's
+        # fitted mean, and the view shows it under the same FR-141 notice.
         try:
             surrogate_diagnostics = compute_diagnostics(
                 approximation.result, approximation.spec, factors,
                 train=approximation.train, holdout=approximation.holdout,
                 bandings=transformations.bandings,
-                groupings=transformations.groupings,
+                groupings=transformations.with_chains(),
+                finer_levels=True,
                 progress=ScaledProgress(progress, start=0.50, end=0.62),
             )
         except AllRowsUnseenError as exc:
             # FR-2143, as the fit's diagnostics: every holdout row is excluded, so the Job fails
             # coded with the count and the next step.
             raise _all_rows_refusal(exc) from exc
-        except PredictionError as exc:
-            # FR-2143: a refusal escaping the surrogate's diagnostics keeps its name, with the
-            # fixed value-free sentence (never the exception's text).
+        except (PredictionError, GroupingAncestorLevelError) as exc:
+            # FR-109, FR-2143: a refusal escaping the surrogate's diagnostics keeps its name, with
+            # the fixed value-free sentence (never the exception's text).
             raise _diagnostics_refusal(exc) from exc
     progress.update(0.62, "tree shap")
-    summary = build_shap_summary(
-        result, booster, spec, factors, frame,
-        holdout=holdout,
-        sample=sample,
-        bandings=transformations.bandings,
-        groupings=transformations.groupings,
-        progress=ScaledProgress(progress, start=0.62, end=0.90),
-    )
+    try:
+        summary = build_shap_summary(
+            result, booster, spec, factors, frame,
+            holdout=holdout,
+            sample=sample,
+            bandings=transformations.bandings,
+            groupings=transformations.groupings,
+            progress=ScaledProgress(progress, start=0.62, end=0.90),
+        )
+    except (PredictionError, GroupingAncestorLevelError) as exc:
+        # FR-109, FR-2143: the summary resolves the factors on the sample, so a refusal can escape
+        # it. It keeps its code, with the fixed sentence (never the exception's text).
+        raise _diagnostics_refusal(exc) from exc
 
     async def store() -> UUID:
         # **One transaction, and never a second inside it.** A failed compute leaves
@@ -1258,6 +1411,7 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
                         universal=surrogate_diagnostics.universal,
                         complexity=surrogate_diagnostics.complexity,
                         glm=surrogate_diagnostics.glm,
+                        finer_level_ae=surrogate_diagnostics.finer_level_ae,
                     ),
                     job_id=job_id,
                 )
@@ -1341,8 +1495,8 @@ def _backtest(parameters: dict[str, Any], callback: ProgressCallback) -> JobResu
                     409,
                     f"{row.model_family_slug}@{row.version} has no fit result.",
                 )
-            spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-            fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+            spec = model_spec_of(row)
+            fit = fit_result_of(row)
             factors = await model_service.load_factors(
                 session, workspace_id=workspace_id, factor_ids=list(spec.factors)
             )
@@ -1401,6 +1555,7 @@ def _backtest(parameters: dict[str, Any], callback: ProgressCallback) -> JobResu
     ) = progress.run_on_loop(load())
 
     from pricing_core.modelling import backtest_model, linear_predictor
+    from pricing_core.modelling.errors import GroupingAncestorLevelError
     from pricing_core.modelling.predict import AllRowsUnseenError, PredictionError
 
     # The offset-from-another-model array (FR-116): the referenced fit's linear
@@ -1413,10 +1568,11 @@ def _backtest(parameters: dict[str, Any], callback: ProgressCallback) -> JobResu
                 offset_source.fit, frame, offset_source.factors, offset_source.spec,
                 bandings=offset_source.bandings, groupings=offset_source.groupings,
             )
-        except PredictionError as exc:
+        except (PredictionError, GroupingAncestorLevelError) as exc:
             # FR-2143: the offset model refuses a level it never saw. Its rows cannot be dropped
             # here (the offset is the backtest's own input), so the refusal keeps its code and says
             # what to do next, in a fixed sentence (never the exception's text: it is stored).
+            # FR-109: a value at an ancestor's level of its Grouping chain is refused the same way.
             raise _offset_refusal(exc, where="the backtest data") from exc
 
     progress.update(0.2, "scoring the period")
@@ -1437,9 +1593,9 @@ def _backtest(parameters: dict[str, Any], callback: ProgressCallback) -> JobResu
     except AllRowsUnseenError as exc:
         # FR-2143: every backtest row is excluded: coded, with the count and the next step.
         raise _all_rows_refusal(exc) from exc
-    except PredictionError as exc:
-        # FR-2143, as a fit's diagnostics: any other refusal keeps its code, with the fixed
-        # value-free sentence chosen by that code (never the exception's text).
+    except (PredictionError, GroupingAncestorLevelError) as exc:
+        # FR-109, FR-2143, as a fit's diagnostics: any other refusal keeps its code, with the
+        # fixed value-free sentence chosen by that code (never the exception's text).
         raise _backtest_refusal(exc) from exc
 
     async def store() -> UUID:

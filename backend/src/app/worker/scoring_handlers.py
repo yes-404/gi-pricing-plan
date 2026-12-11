@@ -50,12 +50,13 @@ RL-922
 (`docs/rulings/RL-00922-the-remediation-is-ruled-into-the-reopen-and-nfr-489-s-verdict-is-ruled-out-of-it-they-are-two-different-things-and-the-record-must-not-merge-them.md`)
 put RL-921's NFR-489 remediation here deliberately, because this is the **second**
 caller that needs a `rating_version_ref -> CompiledBundle` resolution, and
-`app.api.score._compiled_for` is the only one in the repository. `CLAUDE.md` §2: *"Nobody
-hand-writes a shape that already exists"* — a second resolver here would be exactly that,
-and in a pricing platform a diverged shape is a mispricing. This handler's own
-`BundleSlot` is local to one Job run (a fresh instance per invocation, capacity 1, unraised
-per RL-921 §4) — it is not the API process's per-worker slot, and holds nothing across
-Jobs.
+`app.api.score._compiled_for` is the only one in the repository (this handler calls its
+pair-returning core, `_compiled_held_for`, to take the payload digest with the bundle).
+`CLAUDE.md` §2: *"Nobody hand-writes a shape that already exists"* — a second resolver here
+would be exactly that, and in a pricing platform a diverged shape is a mispricing. This
+handler's own `BundleSlot` is local to one Job run (a fresh instance per invocation,
+capacity 1, unraised per RL-921 §4) — it is not the API process's per-worker slot, and holds
+nothing across Jobs.
 
 ## Errors are isolated per row by `score_batch` itself; this counts and, above a
 ## threshold, aborts
@@ -82,13 +83,13 @@ from uuid import UUID
 
 import polars as pl
 
-from app.api.score import _compiled_for
+from app.api.score import _compiled_held_for
 from app.config import load_settings
 from app.db.models import BlobRow
 from app.errors import PlatformError
 from app.platform import datasets as dataset_service
 from app.platform import settings as settings_service
-from app.platform.blobs import to_ref
+from app.platform.blobs import record_edges, to_ref
 from app.platform.bundle_slot import BundleSlot
 from app.worker.data_handlers import _bridge, _workspace
 from app.worker.handlers import HANDLERS, register_handler
@@ -101,9 +102,8 @@ from pricing_core.rating.score import score_batch
 __all__ = ["register_scoring_handlers"]
 
 #: `03` §5.2's default, mirrored here as the handler's own default chunk size — this is
-#: also the manifest's granularity, so changing it between a run and its resumption
-#: changes which keys a resumed run looks for and defeats resumability. Not validated
-#: against a prior run's value: nothing records what a prior run used.
+#: also the manifest's granularity and a part of every chunk's key (`03` FR-254), so a run
+#: with another chunk size looks for other keys and does not read an earlier run's chunks.
 _DEFAULT_CHUNK_ROWS = 100_000
 
 #: FR-255's five categories, plus the shape a batch row actually carries. Capped so a
@@ -112,8 +112,28 @@ _DEFAULT_CHUNK_ROWS = 100_000
 _MAX_ERROR_SAMPLES = 5
 
 
-def _scratch_key(content_hash: str, dataset_version_id: UUID, chunk_index: int) -> str:
-    return f"score-batch/{content_hash}/{dataset_version_id}/{chunk_index}"
+def _scratch_key(
+    *,
+    content_hash: str,
+    payload_sha256: str,
+    ref: ArtifactRef,
+    table_sha256: str,
+    chunk_rows: int,
+    build: str,
+    dataset_version_id: UUID,
+    chunk_index: int,
+) -> str:
+    """The scratch key of one chunk: the run's content identity (`03` FR-254, amended 2026-12-06).
+
+    The bundle is identified by its content hash and its payload digest together (`03` FR-243,
+    ADR-2178). The Rating Version reference is stamped into every row, the table's digest and
+    the chunk size decide which rows the chunk holds, and the worker's version and build name the
+    code that produced the bytes. The Job id is not a part (RL-857).
+    """
+    return (
+        f"score-batch/{content_hash}/{payload_sha256}/{ref}/{table_sha256}/{chunk_rows}/"
+        f"{build}/{dataset_version_id}/{chunk_index}"
+    )
 
 
 class _RefStats:
@@ -181,8 +201,10 @@ def _score_one_ref(
     workspace_id: UUID,
     dataset_version_id: UUID,
     table: pl.DataFrame,
+    table_sha256: str,
     ref: ArtifactRef,
     chunk_rows: int,
+    build: str,
     effective_threshold: float | None,
     fraction_span: tuple[float, float],
 ) -> dict[str, Any]:
@@ -204,8 +226,8 @@ def _score_one_ref(
     write timeout fired.
     """
     slot = BundleSlot()
-    bundle = progress.run_on_loop(
-        _compiled_for(
+    bundle, payload_sha256 = progress.run_on_loop(
+        _compiled_held_for(
             progress.database, progress.blob_store, slot, database=progress.database,
             workspace_id=workspace_id, ref=ref,
         )
@@ -215,6 +237,18 @@ def _score_one_ref(
     total_rows = frame.height
     n_chunks = max(1, -(-total_rows // chunk_rows)) if total_rows else 0
 
+    def scratch_key(chunk_index: int) -> str:
+        return _scratch_key(
+            content_hash=bundle.content_hash,
+            payload_sha256=payload_sha256,
+            ref=ref,
+            table_sha256=table_sha256,
+            chunk_rows=chunk_rows,
+            build=build,
+            dataset_version_id=dataset_version_id,
+            chunk_index=chunk_index,
+        )
+
     stats = _RefStats()
     aborted = False
     scratch_keys: list[str] = []
@@ -222,7 +256,7 @@ def _score_one_ref(
     start_fraction, end_fraction = fraction_span
     for chunk_index in range(n_chunks):
         progress.check_cancelled()
-        key = _scratch_key(bundle.content_hash, dataset_version_id, chunk_index)
+        key = scratch_key(chunk_index)
         scratch_keys.append(key)
 
         existing = progress.run_on_loop(progress.blob_store.read_scratch(key))
@@ -265,7 +299,7 @@ def _score_one_ref(
 
     parts: list[pl.DataFrame] = []
     for chunk_index in range(n_chunks):
-        key = _scratch_key(bundle.content_hash, dataset_version_id, chunk_index)
+        key = scratch_key(chunk_index)
         part_payload = progress.run_on_loop(progress.blob_store.read_scratch(key))
         assert part_payload is not None, f"manifest entry {key!r} vanished mid-run"
         parts.append(pl.read_parquet(io.BytesIO(part_payload)))
@@ -317,7 +351,7 @@ def _score_batch_handler(parameters: dict[str, Any], callback: ProgressCallback)
 
     app_settings = load_settings()
 
-    async def _resolve() -> tuple[float | None, bytes]:
+    async def _resolve() -> tuple[float | None, str, bytes]:
         async with progress.database.session() as session:
             effective_threshold = await _effective_threshold(
                 session, app_settings, workspace_id, requested_threshold
@@ -348,9 +382,9 @@ def _score_batch_handler(parameters: dict[str, Any], callback: ProgressCallback)
                     f"{entry['blob']['sha256']}, which is not in the store.",
                 )
             blob = await progress.blob_store.read(to_ref(blob_row))
-        return effective_threshold, blob
+        return effective_threshold, entry["blob"]["sha256"], blob
 
-    effective_threshold, blob = progress.run_on_loop(_resolve())
+    effective_threshold, table_sha256, blob = progress.run_on_loop(_resolve())
     table = pl.read_parquet(io.BytesIO(blob))
 
     results: list[dict[str, Any]] = []
@@ -362,8 +396,10 @@ def _score_batch_handler(parameters: dict[str, Any], callback: ProgressCallback)
             workspace_id=workspace_id,
             dataset_version_id=dataset_version_id,
             table=table,
+            table_sha256=table_sha256,
             ref=ref,
             chunk_rows=chunk_rows,
+            build=f"{app_settings.version}+{app_settings.build}",
             effective_threshold=effective_threshold,
             fraction_span=span,
         )
@@ -375,6 +411,13 @@ def _score_batch_handler(parameters: dict[str, Any], callback: ProgressCallback)
     async def _store_summary() -> str:
         async with progress.database.unit_of_work() as session:
             ref = await progress.blob_store.put(session, payload, "application/json")
+            # The summary names each output blob from inside its body, which no query can read:
+            # one edge per output, in the transaction that puts the summary (FR-420).
+            await record_edges(
+                session,
+                ref.sha256,
+                [r["output_blob_sha256"] for r in results if r.get("output_blob_sha256")],
+            )
         return ref.sha256
 
     summary_sha256 = progress.run_on_loop(_store_summary())

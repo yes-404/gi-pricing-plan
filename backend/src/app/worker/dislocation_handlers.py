@@ -35,7 +35,7 @@ from app.db.models import RatingVersionRow
 from app.errors import PlatformError
 from app.platform import datasets as dataset_service
 from app.platform import rating_versions as rating_versions_service
-from app.platform.bundle_hydration import hydrate
+from app.platform.bundle_hydration import hydrate, load_stored_bundle
 from app.platform.bundle_slot import BundleSlot
 from app.platform.dislocation_runs import (
     DISLOCATION_RATINGS_PER_WORKER_HOUR,
@@ -67,7 +67,6 @@ from pricing_core.rating.analysis import (
 )
 from pricing_core.rating.compile import (
     ArtifactResolver,
-    Bundle,
     ResolvedArtifact,
     compile_bundle,
 )
@@ -150,6 +149,16 @@ class _Recorder:
         return resolved
 
 
+def _require_stored_bundle(version: RatingVersion, ref: ArtifactRef) -> None:
+    """The recompiles below skip the loss-treatment check (ADR-2179), which is only for the
+    analysis of a version that already has a stored Bundle."""
+    if version.bundle is None:
+        raise PlatformError(
+            "BUNDLE_COMPILE_FAILED", "Rating version is not compiled", 409,
+            f"{ref} has no compiled bundle to run a dislocation against.",
+        )
+
+
 async def preload(base: ArtifactResolver, versions: Iterable[RatingVersion]) -> PreloadedResolver:
     """Every artifact a compile of each of `versions` resolves, held in memory.
 
@@ -159,7 +168,10 @@ async def preload(base: ArtifactResolver, versions: Iterable[RatingVersion]) -> 
     """
     recorder = _Recorder(base)
     for version in versions:
-        await compile_bundle(version, recorder)
+        _require_stored_bundle(
+            version, ArtifactRef(type="rating_version", slug=version.slug, version=version.version)
+        )
+        await compile_bundle(version, recorder, check_loss_treatment=False)
     return PreloadedResolver(recorder.seen)
 
 
@@ -195,10 +207,13 @@ async def _exact_twin(
         update={"model_reference_mode": "exact"}
     )
     assert version.algorithm_ref is not None  # a compiled version has one (FR-237)
+    _require_stored_bundle(
+        version, ArtifactRef(type="rating_version", slug=row.slug, version=row.version)
+    )
     resolver = _ExactModeResolver(
         WorkspaceResolver(session, workspace_id, progress.blob_store), version.algorithm_ref
     )
-    bundle = await compile_bundle(version, resolver)
+    bundle = await compile_bundle(version, resolver, check_loss_treatment=False)
     return (
         await hydrate(
             bundle, slot=BundleSlot(), database=progress.database, workspace_id=workspace_id,
@@ -246,9 +261,23 @@ async def _compiled(
     payload = await read_stored_blob(
         session, progress.blob_store, sha256, f"{ref}'s compiled bundle"
     )
-    bundle = Bundle.model_validate_json(payload)
+    slot = BundleSlot()
+    bundle = await load_stored_bundle(
+        payload,
+        payload_sha256=sha256,
+        recorded=(row.bundle or {}).get("content_hash"),
+        slot=slot,
+        database=progress.database,
+        workspace_id=workspace_id,
+        ref=ref,
+    )
     compiled = await hydrate(
-        bundle, slot=BundleSlot(), database=progress.database, workspace_id=workspace_id, ref=ref
+        bundle,
+        slot=slot,
+        database=progress.database,
+        workspace_id=workspace_id,
+        ref=ref,
+        payload_sha256=sha256,
     )
     return compiled, bundle.content_hash
 
