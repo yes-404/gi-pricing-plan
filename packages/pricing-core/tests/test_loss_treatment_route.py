@@ -780,6 +780,26 @@ def test_a_separate_model_peril_on_the_burning_cost_method_is_a_mismatch() -> No
 
 
 @pytest.mark.req("FR-189")
+def test_the_method_is_compared_before_any_other_field() -> None:
+    """FR-189 as amended 2026-12-11: `method` first. The excess model here also states another
+    attachment, so a guard that compared the layer first would name `attachment_minor`."""
+    from model_schema import PerilMethod
+
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1", _separate(),
+            [
+                ("model:bc@1", _treatment(1.0, cap=_ATTACH)),
+                (_EXCESS_REF, _excess(attachment=_ATTACH + 1)),
+            ],
+            method=PerilMethod.BURNING_COST,
+        )
+    message = str(caught.value)
+    assert "(method differs)" in message
+    assert "attachment_minor" not in message
+
+
+@pytest.mark.req("FR-189")
 def test_a_separate_model_peril_on_the_frequency_severity_method_is_not_refused_for_it() -> None:
     from model_schema import PerilMethod
 
