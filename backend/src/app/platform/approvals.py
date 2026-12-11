@@ -25,7 +25,7 @@ import sys
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Final, Protocol
+from typing import Final, NamedTuple, Protocol
 from uuid import UUID
 
 from sqlalchemy import select, text
@@ -39,6 +39,7 @@ from app.db.models import (
     AuditEventRow,
     DatasetRow,
     DeploymentRequestRow,
+    EnvironmentRow,
     RoleAssignmentRow,
     RoleRow,
 )
@@ -53,6 +54,7 @@ from model_schema import (
     ApprovalStatus,
     ArtifactRef,
     DecisionKind,
+    FieldError,
     JobSource,
     Permission,
     Principal,
@@ -284,7 +286,30 @@ async def submit(
         )
 
     policy = await policy_for(session, workspace_id)
-    entry = policy.entry_for(artifact_ref.type, environment)
+    policy_environment = environment
+    if artifact_ref.type == "deployment":
+        # FR-345: a `deployment` request's Environment is its Deployment Request's target, for
+        # the policy entry (so the approver count) as for the scope. A column naming another
+        # Environment is refused rather than stored. With no Deployment Request the order
+        # below is unchanged: the policy check, then the resolver's refusal.
+        target = await deployment_target(session, workspace_id, artifact_ref)
+        if target is not None:
+            if environment is not None and environment != target.slug:
+                message = (
+                    f"`environment` is {environment!r}, but {artifact_ref} targets "
+                    f"{target.slug!r} (FR-345)."
+                )
+                raise PlatformError(
+                    "VALIDATION_FAILED",
+                    "The environment is not the Deployment Request's target",
+                    422,
+                    message,
+                    errors=(
+                        FieldError(field="environment", code="VALIDATION_FAILED", message=message),
+                    ),
+                )
+            policy_environment = target.slug
+    entry = policy.entry_for(artifact_ref.type, policy_environment)
     if entry is None:
         raise PlatformError(
             "VALIDATION_FAILED",
@@ -646,13 +671,24 @@ async def _check_approver_role(
     approver: Principal,
     row: ApprovalRequestRow,
 ) -> None:
-    """FR-354: the policy names which roles may approve this artifact type."""
+    """FR-354: the policy names which roles may approve this artifact type.
+
+    For a `deployment` request the entry and the scope both come from its Deployment Request's
+    target, resolved once (FR-345). A request whose reference names no Deployment Request keeps
+    the entry its column names, and has no resource, so only a workspace-wide assignment
+    decides it.
+    """
     policy = await policy_for(session, workspace_id)
-    entry = policy.entry_for(row.artifact_type, row.environment)
+    target = (
+        await deployment_target(session, workspace_id, ArtifactRef.parse(row.artifact_ref))
+        if row.artifact_type == "deployment"
+        else None
+    )
+    entry = policy.entry_for(row.artifact_type, target.slug if target else row.environment)
     if entry is None:
         return
 
-    resource = await approval_resource(session, workspace_id, row)
+    resource = await approval_resource(session, workspace_id, row, target=target)
     held = await _roles_of(session, workspace_id, approver, resource)
     if not held & set(entry.approver_roles):
         raise PlatformError(
@@ -664,34 +700,58 @@ async def _check_approver_role(
         )
 
 
+class DeploymentTarget(NamedTuple):
+    """The Environment a Deployment Request targets."""
+
+    environment_id: UUID
+    slug: str
+
+
+async def deployment_target(
+    session: AsyncSession, workspace_id: UUID, ref: ArtifactRef
+) -> DeploymentTarget | None:
+    """The Environment the Deployment Request `ref` names targets, read from that row in this
+    workspace (FR-345), or None when the workspace has no such Deployment Request.
+
+    A Deployment Request's target is fixed once written: the application role may update only
+    its `approval_request_id` and `status`.
+    """
+    found = (
+        await session.execute(
+            select(EnvironmentRow.id, EnvironmentRow.slug)
+            .join(DeploymentRequestRow, DeploymentRequestRow.environment_id == EnvironmentRow.id)
+            .where(
+                DeploymentRequestRow.workspace_id == workspace_id,
+                DeploymentRequestRow.slug == ref.slug,
+                DeploymentRequestRow.version == ref.version,
+            )
+        )
+    ).one_or_none()
+    return DeploymentTarget(found.id, found.slug) if found is not None else None
+
+
 async def approval_resource(
-    session: AsyncSession, workspace_id: UUID, row: ApprovalRequestRow
+    session: AsyncSession,
+    workspace_id: UUID,
+    row: ApprovalRequestRow,
+    *,
+    target: DeploymentTarget | None,
 ) -> rbac.ResourceRef | None:
     """The resource a request is about, for the scope of a role assignment (FR-345).
 
-    A `deployment` request is about the Environment its Deployment Request targets, read from
-    the Deployment Request row its reference names in this workspace: the request's own
-    `environment` column is not read here, so a column that disagrees with the target cannot
-    move the scope. A `dataset_version` request is about the Dataset the version belongs to.
-    Every other approvable type has no scope kind that identifies it, so it has no resource and
-    only a workspace-wide assignment covers it (`rbac._covers`: a scoped assignment covers
-    nothing when there is no resource). A resource that cannot be found has none either, so
-    the check stays closed.
+    A `deployment` request is about the Environment its Deployment Request targets: `target`,
+    which the caller resolved with `deployment_target` and also used for the policy entry. The
+    request's own `environment` column is not read here, so a column that disagrees with the
+    target cannot move the scope. A `dataset_version` request is about the Dataset the version
+    belongs to. Every other approvable type has no scope kind that identifies it, so it has no
+    resource and only a workspace-wide assignment covers it (`rbac._covers`: a scoped
+    assignment covers nothing when there is no resource). A resource that cannot be found has
+    none either, so the check stays closed.
     """
     if row.artifact_type == "deployment":
-        ref = ArtifactRef.parse(row.artifact_ref)
-        environment_id = (
-            await session.execute(
-                select(DeploymentRequestRow.environment_id).where(
-                    DeploymentRequestRow.workspace_id == workspace_id,
-                    DeploymentRequestRow.slug == ref.slug,
-                    DeploymentRequestRow.version == ref.version,
-                )
-            )
-        ).scalar_one_or_none()
-        if environment_id is None:
+        if target is None:
             return None
-        return rbac.ResourceRef(scope_type=ScopeType.ENVIRONMENT, scope_id=environment_id)
+        return rbac.ResourceRef(scope_type=ScopeType.ENVIRONMENT, scope_id=target.environment_id)
     if row.artifact_type == "dataset_version":
         dataset_id = (
             await session.execute(

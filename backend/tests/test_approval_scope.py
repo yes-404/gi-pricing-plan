@@ -174,12 +174,14 @@ async def _policy(
         )
 
 
-def _entry(artifact_type: str, environment: str | None = None) -> ApprovalPolicyEntry:
+def _entry(
+    artifact_type: str, environment: str | None = None, roles: tuple[str, ...] = ("deployer",)
+) -> ApprovalPolicyEntry:
     return ApprovalPolicyEntry(
         artifact_type=artifact_type,
         environment=environment,
         approvers_required=1,
-        approver_roles=("deployer",),
+        approver_roles=roles,
     )
 
 
@@ -210,6 +212,37 @@ async def _request(
             change_summary="FR-345 scope table.",
             environment=environment,
         )
+        return row.id
+
+
+async def _stored_request(
+    database: Database, workspace_id: UUID, ref: ArtifactRef, environment: str | None
+) -> UUID:
+    """A request in review as one stored before `submit` refused a column that disagrees with
+    the Deployment Request's target: the row written directly, with its creation event."""
+    async with database.unit_of_work() as session:
+        from app.platform import audit
+
+        await audit.record(
+            session,
+            workspace_id=workspace_id,
+            actor=_user("author"),
+            source=JobSource.API,
+            action=approvals.CREATION_ACTIONS[ref.type],
+            entity_ref=str(ref),
+        )
+        row = ApprovalRequestRow(
+            workspace_id=workspace_id,
+            artifact_ref=str(ref),
+            artifact_type=ref.type,
+            environment=environment,
+            submitted_by=_user("submitter").id,
+            change_summary="FR-345 scope table.",
+            status="review",
+            approvers_required=1,
+        )
+        session.add(row)
+        await session.flush()
         return row.id
 
 
@@ -540,16 +573,17 @@ async def test_a_deployment_request_is_scoped_by_its_targets_environment_not_its
     database: Database, workspace_id: UUID, stored: str
 ) -> None:
     """The Environment is the one the Deployment Request targets; the request's own
-    `environment` column is not read for scope, whether it names another Environment or none.
-    A general policy entry matches either column, so only the scope decides."""
+    `environment` column is not read for scope, whether it names another Environment (a
+    request stored before `submit` refused that) or none. A general policy entry matches
+    either column, so only the scope decides."""
     env_a = await _environment(database, workspace_id, "a")
     env_b = await _environment(database, workspace_id, "b")
     await _policy(database, workspace_id, [_entry("deployment")])
-    request_id = await _request(
-        database,
-        workspace_id,
-        await _deployment_request(database, workspace_id, env_a),
-        env_b[0] if stored == "other-environment" else None,
+    ref = await _deployment_request(database, workspace_id, env_a)
+    request_id = (
+        await _stored_request(database, workspace_id, ref, env_b[0])
+        if stored == "other-environment"
+        else await _request(database, workspace_id, ref, None)
     )
 
     at_b = await _approver(database, workspace_id, "at-b")
@@ -573,6 +607,61 @@ async def test_a_deployment_request_is_scoped_by_its_targets_environment_not_its
         scope_id=env_a[1],
     )
     assert (await _decide(database, workspace_id, request_id, at_a)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_deployment_requests_policy_entry_is_its_targets_not_its_columns(
+    database: Database, workspace_id: UUID
+) -> None:
+    """The policy entry, so the approver roles, is chosen by the Deployment Request's target:
+    a request stored with a column naming B and targeting A is decided by A's entry. Every
+    assignment here is workspace-wide, so the scope covers both and only the entry decides."""
+    env_a = await _environment(database, workspace_id, "a")
+    env_b = await _environment(database, workspace_id, "b")
+    await _policy(
+        database,
+        workspace_id,
+        [
+            _entry("deployment", env_a[0], ("deployer",)),
+            _entry("deployment", env_b[0], ("auditor",)),
+        ],
+    )
+    ref = await _deployment_request(database, workspace_id, env_a)
+    request_id = await _stored_request(database, workspace_id, ref, env_b[0])
+
+    holds_b_role = await _approver(database, workspace_id, "b-role")
+    await _grant(database, workspace_id, holds_b_role, "auditor")
+    await _refused(database, workspace_id, request_id, holds_b_role)
+
+    holds_a_role = await _approver(database, workspace_id, "a-role")
+    await _grant(database, workspace_id, holds_a_role, "deployer")
+    assert (await _decide(database, workspace_id, request_id, holds_a_role)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+async def test_a_deployment_request_whose_column_names_another_environment_is_refused_at_submit(
+    database: Database, workspace_id: UUID
+) -> None:
+    """`submit` refuses a `deployment` request whose `environment` names an Environment other
+    than its Deployment Request's target, with 422 naming `environment`, and stores nothing."""
+    env_a = await _environment(database, workspace_id, "a")
+    env_b = await _environment(database, workspace_id, "b")
+    await _policy(database, workspace_id, [_entry("deployment")])
+    ref = await _deployment_request(database, workspace_id, env_a)
+
+    with pytest.raises(PlatformError) as refusal:
+        await _request(database, workspace_id, ref, env_b[0])
+
+    assert (refusal.value.status_code, refusal.value.code) == (422, "VALIDATION_FAILED")
+    assert [e.field for e in refusal.value.errors] == ["environment"]
+    async with database.session() as session:
+        stored = await session.scalar(
+            select(func.count())
+            .select_from(ApprovalRequestRow)
+            .where(ApprovalRequestRow.artifact_ref == str(ref))
+        )
+    assert stored == 0
 
 
 @pytest.mark.req("FR-345")
