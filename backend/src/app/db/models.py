@@ -740,7 +740,10 @@ class RoleRow(Base):
     description: Mapped[str | None] = mapped_column(Text)
 
     permissions: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
-    builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    #: The database fills it (`false`); the application holds no INSERT on it and never names
+    #: it, so it cannot write a built-in role (#1494 comment 7634429136, point 2). The seed,
+    #: as the owner, names `true`.
+    builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -748,6 +751,9 @@ class RoleRow(Base):
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "slug", name="uq_roles_workspace_slug"),
+        # A role's slug, matched whole (point 2 of the same decisions); `rbac.SLUG_PATTERN`
+        # is the application's copy of the rule.
+        CheckConstraint("slug ~ '^[a-z][a-z0-9_]{1,62}$'", name="slug_pattern"),
         # The target of `role_assignments`' composite foreign key (FR-345, added 2026-12-07).
         UniqueConstraint("workspace_id", "id", name="uq_roles_workspace_id_id"),
         {

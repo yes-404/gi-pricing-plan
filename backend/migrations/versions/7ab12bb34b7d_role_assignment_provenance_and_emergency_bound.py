@@ -1,6 +1,7 @@
 """who granted a role assignment and when, a seeded row is marked, and an emergency grant lasts at most eight hours
 
-#1494 (WK-676), the decision on #2075 (ADR-2196). FR-348 and FR-349 each gain a dated sentence.
+#1494 (WK-676), the decision on #2075 (ADR-2196), and point 2 of the decisions on custom roles
+(#1494 comment 7634429136). FR-344, FR-348 and FR-349 each gain a dated sentence.
 
 - `seeded` (`boolean NOT NULL DEFAULT false`): a row written by the seed, as the owner. The
   upgrade marks the existing rows that have no granter and are not emergency grants.
@@ -10,12 +11,21 @@
   created and at most eight hours after (`MAX_BREAK_GLASS_HOURS` in `app.platform.rbac`, held
   equal by a test). The application computes `expires_at` in the database, from the same `now()`
   as `created_at`, so a grant of exactly eight hours passes.
+- The application's role loses the table-level `INSERT` on `role_assignments` and `roles` and
+  holds `INSERT` on named columns only: never `created_at`, on `role_assignments` never
+  `seeded`, and on `roles` never `builtin`. The database sets the time of every row the
+  application writes, the application cannot set the marker, and it cannot write a built-in role:
+  `roles.builtin` gains a server default of `false`. It holds no `UPDATE` on either table; the
+  revocation is stated, so a later table-level grant is a census failure rather than a silent one.
+- `ck_roles_slug_pattern`: a role's slug is a lower-case letter, then 1 to 62 lower-case letters,
+  digits or underscores, matched whole.
 
 `upgrade()` first counts the existing rows each check would refuse, from the same expression the
-check is made of. If either count is above zero it raises, naming each rule and its count and
-nothing of any row, and changes nothing. `downgrade()` drops the two checks and drops `seeded`;
-it edits no other column and deletes no row. A downgrade loses the marker: run it only with an
-application version from before this revision.
+check is made of. If any count is above zero it raises, naming each rule and its count and
+nothing of any row, and changes nothing. `downgrade()` restores the table-level `INSERT`, removes
+the default of `roles.builtin`, drops the three checks and drops `seeded`; it edits no other
+column and deletes no row. A downgrade loses the marker: run it only with an application version
+from before this revision.
 
 Revision ID: 7ab12bb34b7d
 Revises: 8c908b2e1376
@@ -34,12 +44,38 @@ down_revision: str | None = "8c908b2e1376"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+#: The application's own database role, as `b7e4c2a91d36` names it.
+APP_ROLE = "gip_app"
+
+#: Every column the application inserts, literal so a later column is a deliberate grant.
+INSERTABLE = {
+    "role_assignments": (
+        "id",
+        "workspace_id",
+        "principal_kind",
+        "principal_id",
+        "role_id",
+        "scope_type",
+        "scope_id",
+        "granted_by",
+        "expires_at",
+        "reason",
+        "break_glass",
+        "revoked_at",
+    ),
+    "roles": ("id", "workspace_id", "slug", "description", "permissions"),
+}
+
 PROVENANCE_CHECK = "ck_role_assignments_seeded_or_granted"
 PROVENANCE = "(seeded AND NOT break_glass) OR granted_by IS NOT NULL"
 #: What `seeded` will hold once the backfill has run, for the count made before the column exists.
 SEEDED_BY_BACKFILL = "(granted_by IS NULL AND NOT break_glass)"
 
 BOUND_CHECK = "ck_role_assignments_break_glass_within_eight_hours"
+SLUG_CHECK = "ck_roles_slug_pattern"
+#: A role's slug, matched whole: PostgreSQL's `$` matches only at the end of the string.
+SLUG_PATTERN = "^[a-z][a-z0-9_]{1,62}$"
+SLUG = f"slug ~ '{SLUG_PATTERN}'"
 BOUND_HOURS = 8
 BOUND = (
     "NOT break_glass OR (expires_at > created_at "
@@ -57,6 +93,11 @@ _PRECOUNTS = (
     (
         f"SELECT count(*) FROM role_assignments WHERE NOT ({BOUND})",
         f"an emergency grant expires after it is created and at most {BOUND_HOURS} hours after",
+    ),
+    (
+        f"SELECT count(*) FROM roles WHERE NOT ({SLUG})",
+        "a role's slug is a lower-case letter, then 1 to 62 lower-case letters, digits or "
+        "underscores",
     ),
 )
 
@@ -88,9 +129,23 @@ def upgrade() -> None:
     print(f"role_assignments marked seeded: {marked}")
     op.create_check_constraint(op.f(PROVENANCE_CHECK), "role_assignments", PROVENANCE)
     op.create_check_constraint(op.f(BOUND_CHECK), "role_assignments", BOUND)
+    op.create_check_constraint(op.f(SLUG_CHECK), "roles", SLUG)
+    # The application names neither `builtin` nor `created_at`: the database fills both.
+    op.alter_column("roles", "builtin", server_default=sa.false())
+    for table, columns in INSERTABLE.items():
+        # A table-level REVOKE also removes the column grants of that privilege; a column REVOKE
+        # alone would do nothing while the table-level grant stands.
+        op.execute(f"REVOKE INSERT ON {table} FROM {APP_ROLE}")
+        op.execute(f"GRANT INSERT ({', '.join(columns)}) ON {table} TO {APP_ROLE}")
+    op.execute(f"REVOKE UPDATE ON {', '.join(INSERTABLE)} FROM {APP_ROLE}")
 
 
 def downgrade() -> None:
+    for table in INSERTABLE:
+        op.execute(f"REVOKE INSERT ON {table} FROM {APP_ROLE}")
+        op.execute(f"GRANT INSERT ON {table} TO {APP_ROLE}")
+    op.alter_column("roles", "builtin", server_default=None)
+    op.drop_constraint(op.f(SLUG_CHECK), "roles", type_="check")
     op.drop_constraint(op.f(BOUND_CHECK), "role_assignments", type_="check")
     op.drop_constraint(op.f(PROVENANCE_CHECK), "role_assignments", type_="check")
     op.drop_column("role_assignments", "seeded")

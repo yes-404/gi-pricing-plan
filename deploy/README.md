@@ -384,11 +384,14 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   and has no matching grant event (`RA1`), and one that is neither a seeded row nor has a granter
   (`RA2`), each by `role_assignment:<id>`. Each workspace line counts `assignments_checked` and
   `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`.
-- **The revision behind it (`7ab12bb34b7d`):** the upgrade first counts the existing assignments
-  that either of its two checks would refuse, an emergency grant longer than 8 hours or with no
-  granter. If either count is above zero it stops, names the rule and the count, and changes
-  nothing: correct or remove those rows, then upgrade again. A downgrade drops the `seeded`
-  marker; run it only with an application version from before the revision.
+- **The revision behind it (`7ab12bb34b7d`):** the upgrade first counts the existing rows that
+  any of its three checks would refuse: an emergency grant longer than 8 hours or with no
+  granter, and a role whose slug is not a lower-case letter followed by 1 to 62 lower-case
+  letters, digits or underscores. If any count is above zero it stops, names the rule and the
+  count, and changes nothing: correct or remove those rows, then upgrade again. A downgrade drops
+  the `seeded` marker and the slug check, removes the default of `roles.builtin`, and restores
+  the application's table-level `INSERT`; run it only with an application version from before
+  the revision.
 - **What the run cannot show:** a chain rewritten consistently (FR-373: the chain is tamper-evident,
   not tamper-proof). The anchors of FR-373, kept in a store the operator does not control, are the
   record outside the platform. This check does not widen FR-372 or FR-373.
