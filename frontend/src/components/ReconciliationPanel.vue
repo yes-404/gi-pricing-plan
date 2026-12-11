@@ -25,10 +25,15 @@
  * they arrived. The share below is integer arithmetic on the minor values, which is exact.
  *
  * **A `separate_model` peril states its two parts** (FR-128, FR-189; Work #1507 slice 5): the
- * base part and the excess model's part as shares of the peril's own modelled figure, and the
- * observed experience below and above the attachment as shares of their sum. The attachment
- * and the limit are amounts, so they are not printed here for the reason above; the contract
- * carries them beside the parts.
+ * base part and the excess model's part as shares of the two parts' sum, and the observed
+ * experience below and above the attachment as shares of their sum. Each part is rounded from
+ * its own quantity, so the parts' sum can differ from the peril's own figure by one minor
+ * unit; a share of the sum always adds to 100%. The attachment and the limit are amounts, so
+ * they are not printed here for the reason above; the contract carries them beside the parts.
+ *
+ * **When the observed split is absent, the panel says why** (FR-190). It is computed only for a
+ * structure of one peril, whose observed column is that peril's alone, and only when the
+ * holdout gives a claim count to cut each row's average claim at the attachment.
  */
 import { computed } from "vue";
 
@@ -56,13 +61,20 @@ function split(a: number | null | undefined, b: number | null | undefined): stri
  */
 const shares = computed(() => {
   const total = props.reconciliation.modelled_burning_cost;
-  return props.reconciliation.perils.map((peril) => ({
-    peril: peril.peril,
-    kind: peril.large_loss_kind,
-    share: total > 0 ? Math.round((peril.modelled_burning_cost / total) * 100) : null,
-    parts: split(peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost),
-    observed: split(peril.observed_below_attachment, peril.observed_above_attachment),
-  }));
+  const onePeril = props.reconciliation.perils.length === 1;
+  return props.reconciliation.perils.map((peril) => {
+    const parts = split(peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost);
+    const observed = split(peril.observed_below_attachment, peril.observed_above_attachment);
+    // A peril with parts and no observed split: say which of FR-190's two conditions failed.
+    const absent = onePeril ? "not split: no claim count" : "not split: more than one peril";
+    return {
+      peril: peril.peril,
+      kind: peril.large_loss_kind,
+      share: total > 0 ? Math.round((peril.modelled_burning_cost / total) * 100) : null,
+      parts,
+      observed: observed ?? (parts !== null ? absent : null),
+    };
+  });
 });
 const anyParts = computed(() => shares.value.some((row) => row.parts !== null));
 </script>

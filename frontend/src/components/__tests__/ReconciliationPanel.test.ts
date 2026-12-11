@@ -86,6 +86,26 @@ describe("ReconciliationPanel", () => {
     expect(text).toContain("75% / 25%");
   });
 
+  it("says why a separate_model peril's observed split is absent (FR-190)", () => {
+    // Withheld for a structure of more than one peril: its observed column is not this peril's.
+    const withheld = {
+      ...RECONCILIATION,
+      perils: RECONCILIATION.perils.map((p) =>
+        p.peril === "TP_BI"
+          ? { ...p, observed_below_attachment: null, observed_above_attachment: null }
+          : p,
+      ),
+    } as unknown as Reconciliation;
+    expect(panel(withheld)).toContain("not split: more than one peril");
+
+    // One peril, and no split: the holdout gave no claim count to cut the rows' average claim.
+    const single = {
+      ...withheld,
+      perils: withheld.perils.filter((p) => p.peril === "TP_BI"),
+    } as unknown as Reconciliation;
+    expect(panel(single)).toContain("not split: no claim count");
+  });
+
   it("prints no layer amount, which would need a currency (OQ-551)", () => {
     const text = panel();
     expect(text).not.toContain("123457");
