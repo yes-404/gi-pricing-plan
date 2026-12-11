@@ -385,6 +385,13 @@ def _check_separate_model(
     counts no loss twice and leaves none out. Its restoration loading is not read: the excess
     model replaces the restoration. A route whose models do not include the excess model is
     refused, because nothing on it was checked against the layer.
+
+    Where the models state their roles (decided 2026-12-11 on #1507, comments 7635043019 and
+    7634663344 point 1), three more causes are refused. The stopped model is the severity
+    model, so a stopped frequency beside an unstopped severity is refused naming the frequency
+    model's `kind`. The excess model is fitted on `burning_cost` (`response`). And where the
+    route is a reconciliation's, the excess model's declared weight is the column it divides
+    by (`weight`): the excess part is the model's rate times each row's exposure there.
     """
     excess_ref = str(large_loss.excess_model)
     excess = [m for m in models if m.ref == excess_ref]
@@ -397,11 +404,18 @@ def _check_separate_model(
         raise _mismatch(where, excess_ref, "attachment_minor")
     if layer.limit_minor != large_loss.limit_minor:
         raise _mismatch(where, excess_ref, "limit_minor")
-    base = [(m.ref, m.treatment) for m in models if m.ref != excess_ref]
-    stopped = [(ref, t) for ref, t in base if t.kind != "none"]
+    if excess[0].role is not None:
+        if excess[0].response != ResponseKind.BURNING_COST.value:
+            raise _mismatch(where, excess_ref, "response")
+        if exposure_column is not None and excess[0].weight_column != exposure_column:
+            raise _mismatch(where, excess_ref, "weight")
+    base = [m for m in models if m.ref != excess_ref]
+    stopped = [m for m in base if m.treatment.kind != "none"]
     if len(stopped) != 1:
-        raise _mismatch(where, ", ".join(ref for ref, _ in base) or "(none)", "kind")
-    ref, stop = stopped[0]
+        raise _mismatch(where, ", ".join(m.ref for m in base) or "(none)", "kind")
+    if stopped[0].role is not None and stopped[0].role != "severity":
+        raise _mismatch(where, stopped[0].ref, "kind")
+    ref, stop = stopped[0].ref, stopped[0].treatment
     if stop.kind != "capped":
         raise _mismatch(where, ref, "kind")
     if stop.cap_minor != large_loss.attachment_minor:

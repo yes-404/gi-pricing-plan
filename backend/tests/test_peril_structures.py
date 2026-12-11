@@ -449,6 +449,62 @@ async def test_a_separate_model_layer_that_differs_from_its_excess_model_is_refu
     assert str(_ATTACHMENT + 1) not in detail
 
 
+async def _refused_at_reconcile(
+    database, workspace_id, actor, peril, *, exposure_column: str = "exposure_years"
+) -> str:
+    row = await _structure(database, workspace_id, actor, [peril])
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_reconciliation(
+                session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
+                tolerance=Decimal("0.9"),
+                exposure_column=exposure_column,
+            )
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert refused.value.status_code == 409
+    detail = refused.value.detail or ""
+    assert "WINDSCREEN" in detail
+    assert str(_ATTACHMENT) not in detail
+    return detail
+
+
+@pytest.mark.req("FR-189")
+async def test_a_stopped_model_in_the_frequency_role_is_refused_at_reconcile(
+    database, blob_store, workspace_id
+) -> None:
+    """Decided 2026-12-11 on #1507 (comment 7635043019): the stopped model is the severity
+    model. The same two models with their roles swapped, the capped one as the frequency, pass
+    the comparison that reads no role; the guard now reads the role and names the model."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    swapped = peril.model_copy(
+        update={"frequency_model": peril.severity_model, "severity_model": peril.frequency_model}
+    )
+    detail = await _refused_at_reconcile(database, workspace_id, actor, swapped)
+    assert str(peril.severity_model) in detail
+    assert "(kind differs)" in detail
+
+
+@pytest.mark.req("FR-189")
+async def test_an_excess_model_weighted_by_another_column_than_the_exposure_is_refused(
+    database, blob_store, workspace_id
+) -> None:
+    """Decided 2026-12-11 on #1507 (comment 7634663344 point 1): the excess part is the excess
+    model's rate times each row's exposure, read from the column the request divides by, so the
+    excess model's declared weight must be that column."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    detail = await _refused_at_reconcile(
+        database, workspace_id, actor, peril, exposure_column="claim_count"
+    )
+    assert str(peril.large_loss.excess_model) in detail
+    assert "(weight differs)" in detail
+
+
 @pytest.mark.req("FR-190")
 async def test_a_zero_tolerance_is_refused(database, blob_store, workspace_id) -> None:
     actor, version_id, area, split = await _book(database, blob_store, workspace_id)
