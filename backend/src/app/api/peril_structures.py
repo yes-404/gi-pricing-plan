@@ -269,8 +269,8 @@ async def reconcile_peril_structure(
 
     202 because it is work: every peril's models are scored over the holdout before anything
     can be compared. The refusals a caller can be told about now — a tolerance of zero, a
-    model that is not fitted, a `separate_model` treatment nothing computes yet — are
-    answered before the Job exists, so the answer is a 409 naming the peril rather than a
+    model that is not fitted, a `separate_model` treatment whose models disagree with its
+    layer (FR-189) — are answered before the Job exists, so the answer is a 409 naming the peril rather than a
     failed job twenty seconds later.
     """
     async with database.unit_of_work() as session:
