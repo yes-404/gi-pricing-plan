@@ -116,8 +116,10 @@ async def _environment(database: Database, workspace_id: UUID, label: str) -> tu
     return slug, env_id
 
 
-async def _dataset(database: Database, workspace_id: UUID) -> tuple[str, UUID]:
-    slug = f"scope-ds-{new_uuid7().hex[-8:]}"
+async def _dataset(
+    database: Database, workspace_id: UUID, slug: str | None = None
+) -> tuple[str, UUID]:
+    slug = slug or f"scope-ds-{new_uuid7().hex[-8:]}"
     dataset_id = new_uuid7()
 
     async def seed(session) -> None:  # type: ignore[no-untyped-def]
@@ -508,3 +510,39 @@ async def test_a_deployment_request_with_no_environment_has_no_resource(
     )
 
     await _closed_case(database, workspace_id, request_id, ScopeType.ENVIRONMENT, env_id)
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.parametrize("in_this_workspace", [True, False], ids=["same-slug-here", "only-there"])
+async def test_a_dataset_of_another_workspace_with_the_same_slug_is_never_the_resource(
+    database: Database, workspace_id: UUID, in_this_workspace: bool
+) -> None:
+    """The Dataset a request names is looked up in the request's own workspace only.
+
+    Another workspace holds a Dataset with the slug the request names, and an assignment in
+    this workspace is scoped to that Dataset's id: it counts nowhere here. With the slug also
+    in this workspace, the request's resource is this workspace's Dataset, and an assignment
+    scoped to it decides; with the slug only there, the request has no resource.
+    """
+    slug = f"scope-ds-{new_uuid7().hex[-8:]}"
+    _slug, there = await _dataset(database, new_uuid7(), slug)
+    here = (await _dataset(database, workspace_id, slug))[1] if in_this_workspace else None
+    await _policy(database, workspace_id, [_entry("dataset_version")])
+    request_id = await _request(
+        database, workspace_id, ArtifactRef.parse(f"dataset_version:{slug}@1")
+    )
+
+    if here is None:
+        await _closed_case(database, workspace_id, request_id, ScopeType.DATASET, there)
+        return
+    elsewhere = await _approver(database, workspace_id, "elsewhere")
+    await _grant(
+        database, workspace_id, elsewhere, "deployer", scope_type=ScopeType.DATASET, scope_id=there
+    )
+    await _refused(database, workspace_id, request_id, elsewhere)
+
+    local = await _approver(database, workspace_id, "local")
+    await _grant(
+        database, workspace_id, local, "deployer", scope_type=ScopeType.DATASET, scope_id=here
+    )
+    assert (await _decide(database, workspace_id, request_id, local)).status == "approved"
