@@ -1336,6 +1336,41 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "downgrade as the owner",
     ),
     (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_refuses_a_database_holding_an_emergency_grant_outside_the_bound",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "emergency grant of nine hours, which the upgrade refuses",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_refuses_a_database_holding_an_emergency_grant_with_no_granter",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "emergency grant with no granter, which the upgrade refuses",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_marks_an_existing_row_with_no_granter_as_seeded",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, a row with "
+        "no granter, which the upgrade marks seeded",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_and_downgrade_round_trip",
+        "migration",
+        "creates a scratch database and runs the revision up, down and up, reading its checks and "
+        "grants as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_run_reports_an_assignment_neither_seeded_nor_granted",
+        "migration",
+        "creates a scratch database at the revision and, as the owner, drops the provenance check "
+        "and writes a row it refuses",
+    ),
+    (
         "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
         "test_effective_permissions_leaves_out_a_role_of_a_different_workspace",
         "migration",

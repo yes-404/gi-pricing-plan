@@ -77,10 +77,17 @@ async def _insert_a_role_and_an_assignment(connection: AsyncConnection) -> None:
     await connection.execute(
         text(
             "INSERT INTO role_assignments "
-            "(id, workspace_id, principal_kind, principal_id, role_id, scope_type, break_glass) "
-            "VALUES (:id, :ws, 'user', :principal, :role, 'workspace', false)"
+            "(id, workspace_id, principal_kind, principal_id, role_id, scope_type, break_glass, "
+            "granted_by) "
+            "VALUES (:id, :ws, 'user', :principal, :role, 'workspace', false, :granter)"
         ),
-        {"id": new_uuid7(), "ws": workspace_id, "principal": new_uuid7(), "role": role_id},
+        {
+            "id": new_uuid7(),
+            "ws": workspace_id,
+            "principal": new_uuid7(),
+            "role": role_id,
+            "granter": new_uuid7(),
+        },
     )
 
 
