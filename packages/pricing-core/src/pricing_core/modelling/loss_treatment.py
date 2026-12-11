@@ -268,11 +268,12 @@ class RouteModel(NamedTuple):
 
 
 def route_model_of(
-    ref: str, model_payload: Mapping[str, Any], role: RouteRole | None = None
+    ref: str, model_payload: Mapping[str, Any], *, role: RouteRole | None
 ) -> RouteModel:
     """A stored model payload as a route reads it: its treatment (`loss_treatment_of`), and its
     declared `response` and weight column from the same `spec`. The one reader every caller of
-    `check_loss_treatment_route` shares."""
+    `check_loss_treatment_route` shares. `role` has no default: a caller states `None` itself
+    for a route with no peril, so no peril's route reaches the guard without its roles."""
     spec = model_payload.get("spec", {})
     weight = spec.get("weight") or {}
     response = spec.get("response")

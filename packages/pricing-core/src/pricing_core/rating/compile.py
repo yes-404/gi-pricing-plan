@@ -1386,7 +1386,7 @@ def _refuse_loss_treatment_routes(
             check_loss_treatment_route(
                 f"{structure_ref} peril {peril.peril!r}",
                 peril.large_loss,
-                [route_model_of(ref, payloads[ref], role) for ref, role in components],
+                [route_model_of(ref, payloads[ref], role=role) for ref, role in components],
                 # No reconciliation column is known at compile; slice 6 gives it one.
                 exposure_column=None,
             )

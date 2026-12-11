@@ -708,7 +708,7 @@ def _refuse_loss_treatment_mismatch(
                 f"{structure.slug}@{structure.version} peril {peril.peril!r}",
                 peril.large_loss,
                 [
-                    route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role)
+                    route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role=role)
                     for ref, role in _model_roles(peril)
                 ],
                 method=peril.method,

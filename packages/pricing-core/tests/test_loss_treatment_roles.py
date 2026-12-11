@@ -112,8 +112,8 @@ def test_route_model_of_reads_the_response_and_the_weight_from_the_stored_spec()
             "loss_treatment": {"kind": "none"},
         }
     }
-    assert route_model_of("model:x@1", payload, "excess") == RouteModel(
+    assert route_model_of("model:x@1", payload, role="excess") == RouteModel(
         "model:x@1", LossTreatment(), "excess", "burning_cost", "exposure_years"
     )
-    bare = route_model_of("model:x@1", {"spec": {}})
+    bare = route_model_of("model:x@1", {"spec": {}}, role=None)
     assert (bare.role, bare.response, bare.weight_column) == (None, None, None)
