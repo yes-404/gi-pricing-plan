@@ -290,8 +290,9 @@ async def submit(
     if artifact_ref.type == "deployment":
         # FR-345: a `deployment` request's Environment is its Deployment Request's target, for
         # the policy entry (so the approver count) as for the scope. A column naming another
-        # Environment is refused rather than stored. With no Deployment Request the order
-        # below is unchanged: the policy check, then the resolver's refusal.
+        # Environment is refused rather than stored, and a null one is stored as the target's
+        # slug. With no Deployment Request the order below is unchanged: the policy check,
+        # then the resolver's refusal.
         target = await deployment_target(session, workspace_id, artifact_ref)
         if target is not None:
             if environment is not None and environment != target.slug:
@@ -333,7 +334,9 @@ async def submit(
         workspace_id=workspace_id,
         artifact_ref=str(artifact_ref),
         artifact_type=artifact_ref.type,
-        environment=environment,
+        # A `deployment` request with a Deployment Request stores its target's slug, so a null
+        # `environment` is filled in and the column always equals the target (FR-345).
+        environment=policy_environment,
         submitted_by=submitter.id,
         change_summary=change_summary,
         status=ApprovalStatus.REVIEW.value,

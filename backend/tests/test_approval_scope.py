@@ -175,12 +175,15 @@ async def _policy(
 
 
 def _entry(
-    artifact_type: str, environment: str | None = None, roles: tuple[str, ...] = ("deployer",)
+    artifact_type: str,
+    environment: str | None = None,
+    roles: tuple[str, ...] = ("deployer",),
+    required: int = 1,
 ) -> ApprovalPolicyEntry:
     return ApprovalPolicyEntry(
         artifact_type=artifact_type,
         environment=environment,
-        approvers_required=1,
+        approvers_required=required,
         approver_roles=roles,
     )
 
@@ -573,17 +576,15 @@ async def test_a_deployment_request_is_scoped_by_its_targets_environment_not_its
     database: Database, workspace_id: UUID, stored: str
 ) -> None:
     """The Environment is the one the Deployment Request targets; the request's own
-    `environment` column is not read for scope, whether it names another Environment (a
-    request stored before `submit` refused that) or none. A general policy entry matches
-    either column, so only the scope decides."""
+    `environment` column is not read for scope, whether it names another Environment or none
+    (each a request stored before `submit` refused the first and filled in the second). A
+    general policy entry matches either column, so only the scope decides."""
     env_a = await _environment(database, workspace_id, "a")
     env_b = await _environment(database, workspace_id, "b")
     await _policy(database, workspace_id, [_entry("deployment")])
     ref = await _deployment_request(database, workspace_id, env_a)
-    request_id = (
-        await _stored_request(database, workspace_id, ref, env_b[0])
-        if stored == "other-environment"
-        else await _request(database, workspace_id, ref, None)
+    request_id = await _stored_request(
+        database, workspace_id, ref, env_b[0] if stored == "other-environment" else None
     )
 
     at_b = await _approver(database, workspace_id, "at-b")
@@ -662,6 +663,48 @@ async def test_a_deployment_request_whose_column_names_another_environment_is_re
             .where(ApprovalRequestRow.artifact_ref == str(ref))
         )
     assert stored == 0
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_a_deployment_requests_approver_count_is_its_targets_entrys(
+    database: Database, workspace_id: UUID
+) -> None:
+    """Submitted with no `environment`, a request is held to its target's entry: Environment
+    A's entry asks for two approvers and the general entry for one, so the stored count is
+    two and one approval leaves the request in review."""
+    env_a = await _environment(database, workspace_id, "a")
+    await _policy(
+        database, workspace_id, [_entry("deployment"), _entry("deployment", env_a[0], required=2)]
+    )
+    ref = await _deployment_request(database, workspace_id, env_a)
+    request_id = await _request(database, workspace_id, ref, None)
+    async with database.session() as session:
+        row = await session.get(ApprovalRequestRow, request_id)
+        assert row is not None
+        assert row.approvers_required == 2
+
+    first = await _approver(database, workspace_id, "first")
+    await _grant(database, workspace_id, first, "deployer")
+    assert (await _decide(database, workspace_id, request_id, first)).status == "review"
+
+
+@pytest.mark.req("FR-345")
+async def test_a_deployment_request_submitted_with_no_environment_stores_its_targets_slug(
+    database: Database, workspace_id: UUID
+) -> None:
+    """The stored and the published `environment` of a request submitted with none is the
+    slug of the Environment its Deployment Request targets."""
+    env_a = await _environment(database, workspace_id, "a")
+    await _policy(database, workspace_id, [_entry("deployment")])
+    ref = await _deployment_request(database, workspace_id, env_a)
+    request_id = await _request(database, workspace_id, ref, None)
+
+    async with database.session() as session:
+        row = await session.get(ApprovalRequestRow, request_id)
+        assert row is not None
+        assert row.environment == env_a[0]
+        assert approvals.to_approval_request(row, []).environment == env_a[0]
 
 
 @pytest.mark.req("FR-345")
