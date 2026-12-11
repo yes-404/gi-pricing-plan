@@ -21,11 +21,13 @@ Three rules shape the design:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import RoleAssignmentRow, RoleRow, ServiceAccountRow
@@ -45,11 +47,13 @@ __all__ = [
     "MAX_BREAK_GLASS_HOURS",
     "PermissionDeniedError",
     "ResourceRef",
+    "create_role",
     "effective_permissions",
     "grant_break_glass",
     "grant_role",
     "has_permission",
     "holds_anywhere",
+    "list_roles",
     "require_permission",
     "seed_builtin_roles",
 ]
@@ -318,6 +322,111 @@ async def require_permission(
             session, workspace_id=workspace_id, principal=principal, permission=permission
         )
         raise PermissionDeniedError(permission, resource, held_elsewhere=held_elsewhere)
+
+
+async def list_roles(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    limit: int,
+    count_cap: int,
+    after: UUID | None = None,
+) -> tuple[Sequence[RoleRow], int]:
+    """One page of the workspace's roles in creation order, built-in and custom together (FR-344).
+
+    Ids are UUIDv7 and therefore time-ordered, so one column is both the sort and the cursor;
+    `limit + 1` rows are fetched and the caller drops the extra one. No permission check here:
+    the route's dependency holds `admin:manage_roles`. `limit` and `count_cap` are parameters
+    because the pagination constants live in `app.api.pagination`.
+    """
+    query = (
+        select(RoleRow)
+        .where(RoleRow.workspace_id == workspace_id)
+        .order_by(RoleRow.id)
+        .limit(limit + 1)
+    )
+    if after is not None:
+        query = query.where(RoleRow.id > after)
+    rows = (await session.execute(query)).scalars().all()
+    counted = (
+        select(RoleRow.id).where(RoleRow.workspace_id == workspace_id).limit(count_cap).subquery()
+    )
+    total = int(await session.scalar(select(func.count()).select_from(counted)) or 0)
+    return rows, total
+
+
+async def create_role(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    creator: Principal,
+    slug: str,
+    description: str | None,
+    permissions: Sequence[Permission],
+) -> RoleRow:
+    """Create a custom role in the workspace, with one `role.created` Audit Event (FR-344, FR-348).
+
+    The creator must hold `admin:manage_roles`. It may list any permission of the vocabulary,
+    including one it does not hold (#1843, option (A) as amended): creating a role confers
+    nothing on its creator, because assigning a role is a separate right (`grant_role`). A slug
+    already in use in the workspace is refused, a built-in slug included.
+    """
+    await require_permission(
+        session,
+        workspace_id=workspace_id,
+        principal=creator,
+        permission=Permission.ADMIN_MANAGE_ROLES,
+    )
+    taken = (
+        await session.execute(
+            select(RoleRow.id).where(RoleRow.workspace_id == workspace_id, RoleRow.slug == slug)
+        )
+    ).first() is not None
+    if taken:
+        raise _role_already_exists(slug)
+
+    listed = sorted({permission.value for permission in permissions})
+    role = RoleRow(
+        workspace_id=workspace_id,
+        slug=slug,
+        description=description,
+        permissions=listed,
+        builtin=False,
+    )
+    session.add(role)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # Two concurrent creations of one slug: the unique constraint decides, with the same
+        # answer. Any other integrity failure is not a duplicate and is not renamed as one.
+        if _ROLE_SLUG_CONSTRAINT not in str(exc.orig):
+            raise
+        raise _role_already_exists(slug) from None
+
+    await audit.record(
+        session,
+        workspace_id=workspace_id,
+        actor=creator,
+        source=JobSource.API,
+        action="role.created",
+        entity_ref=f"role:{slug}@1",
+        after={"slug": slug, "permissions": listed, "builtin": False},
+    )
+    return role
+
+
+#: The unique constraint on a role's slug within its workspace (`roles (workspace_id, slug)`).
+_ROLE_SLUG_CONSTRAINT = "uq_roles_workspace_slug"
+
+
+def _role_already_exists(slug: str) -> PlatformError:
+    return PlatformError(
+        "ROLE_ALREADY_EXISTS",
+        "A role with this slug exists",
+        409,
+        f"The workspace already has a role {slug!r}; a role's slug is never reused, built-in "
+        "roles included.",
+    )
 
 
 async def grant_role(
