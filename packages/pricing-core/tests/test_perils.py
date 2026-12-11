@@ -181,6 +181,42 @@ def test_a_separate_model_peril_reconciles_with_its_parts_stated_separately() ->
 
 
 @pytest.mark.req("FR-128")
+@pytest.mark.parametrize(
+    ("base", "excess", "expected"),
+    [
+        # 0.6 + 0.6: each part rounds up to 1, the peril's 1.2 rounds down to 1. A part derived
+        # as the peril less the other part would read 0.
+        (0.6, 0.6, (1, 1, 1)),
+        # A tie on each part: 2.5 to even is 2, 0.5 to even is 0; the peril's 3.0 is 3.
+        (2.5, 0.5, (2, 0, 3)),
+    ],
+)
+def test_each_part_is_rounded_from_its_own_unrounded_quantity(
+    base: float, excess: float, expected: tuple[int, int, int]
+) -> None:
+    """FR-128 as amended 2026-12-11: each part and the peril figure are rounded, half to even,
+    from their own unrounded quantity, so the parts may differ from the peril by one unit."""
+    result = reconcile(
+        assemble_risk_premium(
+            [_ad([1.0], [base], large_loss=_separate(), excess_burning_cost=np.array([excess]))]
+        ),
+        observed=np.array([1.0]),
+        exposure=np.array([1.0]),
+        tolerance=Decimal("10"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+        claim_count=np.array([1.0]),
+        layers={"AD": _separate()},
+    )
+    (peril,) = result.perils
+    got = (
+        peril.base_modelled_burning_cost,
+        peril.excess_modelled_burning_cost,
+        peril.modelled_burning_cost,
+    )
+    assert got == expected
+
+
+@pytest.mark.req("FR-128")
 def test_the_observed_layer_stops_at_the_limit() -> None:
     """With a limit of 300 the 900 claim gives 300 above, and its last 100 is in neither part:
     the structure prices the layer it declares and no more."""
