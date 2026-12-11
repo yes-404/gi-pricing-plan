@@ -415,6 +415,12 @@ def _excess(prediction: PerilPrediction, rows: int) -> npt.NDArray[np.float64]:
             f"peril {prediction.peril}: the excess model and the base part predict different "
             "numbers of rows",
         )
+    if not np.all(np.isfinite(excess)):
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            f"peril {prediction.peril}: the excess model predicts a value that is not finite, "
+            "which is not a cost",
+        )
     if np.any(excess < 0):
         raise ModellingError(
             "PERIL_STRUCTURE_RECONCILIATION_FAILED",

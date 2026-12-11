@@ -142,6 +142,19 @@ def test_a_separate_model_peril_without_its_excess_predictions_is_refused_by_nam
     assert "excess" in str(refused.value)
 
 
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_non_finite_excess_prediction_is_refused_by_name(bad: float) -> None:
+    """A NaN or infinite excess prediction is not a cost. It passes a `< 0` check, so it is
+    refused by name before it can reach the rounding, where it would fail unnamed."""
+    with pytest.raises(ModellingError) as refused:
+        assemble_risk_premium(
+            [_ad([0.1], [20_000.0], large_loss=_separate(), excess_burning_cost=np.array([bad]))]
+        )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    assert "finite" in str(refused.value)
+
+
 @pytest.mark.req("FR-128")
 @pytest.mark.req("FR-190")
 def test_a_separate_model_peril_reconciles_with_its_parts_stated_separately() -> None:
