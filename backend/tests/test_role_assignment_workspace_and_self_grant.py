@@ -54,7 +54,7 @@ from app.db.models import AuditEventRow
 from app.db.session import Database
 from app.main import create_app
 from app.platform import approvals, rbac
-from model_schema import ActorKind, Permission, Principal, new_uuid7
+from model_schema import ActorKind, Permission, Principal, ScopeType, new_uuid7
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -470,17 +470,25 @@ async def test_holds_anywhere_leaves_out_a_role_of_a_different_workspace(
 
 
 @pytest.mark.req("FR-345")
+@pytest.mark.parametrize("resource", ["none", "environment"])
 async def test_the_approval_roles_leave_out_a_role_of_a_different_workspace(
-    scratch_database: str, monkeypatch: pytest.MonkeyPatch
+    scratch_database: str, monkeypatch: pytest.MonkeyPatch, resource: str
 ) -> None:
-    """The control role is listed; the different workspace's role is not."""
+    """The control role is listed; the different workspace's role is not. Both assignments
+    are workspace-wide, so they cover no particular resource and an Environment alike (the
+    resource a `deployment` request's role check passes): only the role's workspace decides."""
     setup = await _at_the_previous_revision_with_a_role_of_a_different_workspace(
         scratch_database, monkeypatch
     )
     workspace, principal, slug, control_slug = setup
+    checked = (
+        rbac.ResourceRef(scope_type=ScopeType.ENVIRONMENT, scope_id=new_uuid7())
+        if resource == "environment"
+        else None
+    )
     roles = await _with_the_application(
         scratch_database,
-        lambda session: approvals._roles_of(session, workspace, _principal(principal)),
+        lambda session: approvals._roles_of(session, workspace, _principal(principal), checked),
     )
     assert slug not in roles, roles
     assert roles == {control_slug}, roles
