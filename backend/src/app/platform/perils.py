@@ -50,6 +50,7 @@ from model_schema import (
     new_uuid7,
 )
 from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError
 
 __all__ = [
@@ -81,7 +82,8 @@ def to_structure(row: PerilStructureRow) -> PerilStructure:
     enforces — a `frequency_severity` peril with both its models, a peril not both modelled
     and excluded — is one a direct `UPDATE` could have broken.
     """
-    return PerilStructure.model_validate(
+    return validated(
+        PerilStructure,
         {
             "id": str(row.id),
             "slug": row.slug,
@@ -91,7 +93,8 @@ def to_structure(row: PerilStructureRow) -> PerilStructure:
             "reconciliation": row.reconciliation,
             "status": row.status,
             "created_at": row.created_at.isoformat(),
-        }
+        },
+        artifact=f"peril_structure:{row.slug}@{row.version}",
     )
 
 
@@ -763,7 +766,9 @@ async def _require_approved_components(
     """
     refs: list[ArtifactRef] = []
     for raw in row.perils:
-        peril = PerilComponent.model_validate(raw)
+        peril = validated(
+            PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
+        )
         refs.extend(_model_refs(peril))
         if peril.large_loss.excess_model is not None:
             refs.append(peril.large_loss.excess_model)

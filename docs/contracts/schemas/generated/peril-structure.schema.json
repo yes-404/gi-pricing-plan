@@ -90,6 +90,8 @@
           "anyOf": [
             {
               "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
               "type": "integer"
             },
             {
@@ -136,6 +138,21 @@
         },
         "kind": {
           "$ref": "#/$defs/LargeLossKind"
+        },
+        "limit_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Minor"
         },
         "loading_factor": {
           "anyOf": [

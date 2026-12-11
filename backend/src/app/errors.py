@@ -26,7 +26,13 @@ from app.observability.logging import get_logger
 from app.observability.trace import current_trace_id
 from model_schema import FieldError, JobErrorLocation, ProblemDetail
 from model_schema.money import DecimalMagnitudeError
-from pricing_core.safe_error import safe_field_path, safe_validation_message
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.safe_error import (
+    CodedError,
+    safe_error_detail,
+    safe_field_path,
+    safe_validation_message,
+)
 
 __all__ = [
     "DATA_ERROR_CODES",
@@ -198,6 +204,17 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "SCORING_FEATURES_MISMATCH",
         "INTERACTION_FEATURE_UNKNOWN",
         "LOSS_TREATMENT_UNIMPLEMENTED",
+        # FR-127 items 3 and 10 (Work #1507, slice 3, 2026-12-04): an `excess` treatment on a
+        # response it has no meaning on, and a burning-cost `excess` whose frame lacks the
+        # claim-count column its average claim is read from.
+        "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
+        "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        # A burning-cost `excess` whose claim-count column holds a null, non-finite, negative or
+        # fractional value (FR-127 item 4, VR-ACT-8): a count the fit cannot read.
+        "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
+        # FR-127 items 2 and 10 (slice 4): a spliced model whose `excess_model` or `exceed_model`
+        # is not fitted, is a splice itself, or is not the excess conditional on exceeding.
+        "SPLICE_EXCESS_MODEL_INVALID",
         "LOSS_TREATMENT_DIRECT_PIN",
         "LOSS_TREATMENT_MISMATCH",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
@@ -362,6 +379,9 @@ RATING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # Bundle compilation (W9-3).
         "RATING_VERSION_UNPINNED",
         "BUNDLE_COMPILE_FAILED",
+        # FR-240 and FR-267 (#1716, #2017): a stored payload of a pinned artifact that no longer
+        # validates, at compile and at load, 409 on every route.
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
         # A deploy into an approval-gated Environment without an approved, unexecuted
         # Deployment Request (FR-267, `RL-1301` A.5; WK-674 Slice 2).
         "DEPLOY_REQUIRES_APPROVAL",
@@ -765,6 +785,17 @@ def unexpected_problem(instance: str | None = None) -> ProblemDetail:
     )
 
 
+async def _handle_coded_error(request: Request, exc: CodedError) -> JSONResponse:
+    """A stored payload that no longer validates is a 409 on every route that reads one (`03`
+    FR-240); any other `CodedError` is re-raised to `TraceMiddleware`, which logs it."""
+    code, separator, detail = safe_error_detail(exc).partition(": ")
+    if separator and code == STORED_PAYLOAD_INVALID:
+        return await _handle_platform_error(
+            request, PlatformError(code, "Stored Artifact Payload Invalid", 409, detail)
+        )
+    raise exc  # `TraceMiddleware` logs it with its trace id and answers the fixed 500
+
+
 async def _handle_unexpected(request: Request, exc: Exception) -> JSONResponse:
     """Backstop for an exception raised outside `TraceMiddleware`'s reach."""
     return problem_response(unexpected_problem(request.url.path))
@@ -807,4 +838,5 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)  # type: ignore[arg-type]
     app.add_exception_handler(DBAPIError, _handle_database_error)  # type: ignore[arg-type]
     app.add_exception_handler(PydanticSerializationError, _handle_serialization_error)  # type: ignore[arg-type]
+    app.add_exception_handler(CodedError, _handle_coded_error)  # type: ignore[arg-type]
     app.add_exception_handler(Exception, _handle_unexpected)

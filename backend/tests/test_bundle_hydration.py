@@ -510,11 +510,25 @@ UNPINNED_ROWS: dict[str, Callable[[], Bundle]] = {
 }
 
 
+def _no_algorithm_payload_bundle() -> Bundle:
+    """A Bundle that passes its hash check and carries no payload for its own algorithm (#2017)."""
+    raw = _clean_raw()
+    del raw["resolved_payloads"][raw["algorithm_ref"]]
+    return Bundle.model_validate(raw)
+
+
+def _malformed_algorithm_payload_bundle() -> Bundle:
+    raw = _clean_raw()
+    raw["resolved_payloads"][raw["algorithm_ref"]] = {"slug": "x", "steps": "SENTINEL-3f9a"}
+    return Bundle.model_validate(raw)
+
+
 #: One row per load-guard code: a Bundle `load_bundle` refuses with it.
 GUARD_ROWS: dict[str, Callable[[], Bundle]] = {
     "CONTROL_FACTOR_IN_RATEABLE_PATH": lambda: _bundle("offender.bundle.json"),
     "MODEL_TERM_UNRESOLVED": _unproducible_bundle,
     "RATING_VERSION_UNPINNED": _offset_source_absent_bundle,
+    "STORED_ARTIFACT_PAYLOAD_INVALID": _no_algorithm_payload_bundle,
 }
 
 
@@ -545,6 +559,34 @@ async def test_every_load_guard_code_is_a_409_and_one_audit_event(
     assert events[0]["after"]["bundle_hash"] == bundle.content_hash
     if code == "MODEL_TERM_UNRESOLVED":
         assert "region_x_yoa[C | 2011]" in events[0]["after"]["refusal"]
+
+
+@pytest.mark.req("FR-240", "FR-243", "FR-267", "NFR-499")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "build", [_no_algorithm_payload_bundle, _malformed_algorithm_payload_bundle],
+    ids=["no-algorithm-payload", "malformed-algorithm-payload"],
+)
+async def test_a_stored_bundle_that_cannot_be_built_is_a_409_refusal_with_one_event_and_no_value(
+    build: Callable[[], Bundle], events: list[dict[str, Any]]
+) -> None:
+    """#2017: after its hash check a stored bundle is built; one that cannot be built is the
+    condition `rating_version.load_refused` records. It answered 500 and wrote no event."""
+    refusal: BaseException | None = None
+    try:
+        await hydrate(
+            build(),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    except BaseException as exc:
+        refusal = exc
+    assert isinstance(refusal, PlatformError), repr(refusal)[:120]
+    assert (refusal.code, refusal.status_code) == ("STORED_ARTIFACT_PAYLOAD_INVALID", 409)
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    assert "SENTINEL-3f9a" not in str(refusal.detail) + str(events[0]["after"]["refusal"])
 
 
 @pytest.mark.req("FR-243")
@@ -787,3 +829,180 @@ async def test_a_revalidation_of_a_row_whose_bundle_has_a_shape_the_row_never_ho
             actor=Principal(kind=ActorKind.USER, id=uuid4(), display="deployer"),
         )
     assert (refused.value.code, refused.value.status_code) == ("BUNDLE_COMPILE_FAILED", 409)
+
+
+@pytest.mark.req("FR-240", "FR-243", "NFR-499")
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "blob",
+    [b'{"graph": "SENTINEL-3f9a"}', b"SENTINEL-3f9a not json"],
+    ids=["not-a-bundle", "not-json"],
+)
+async def test_a_hash_valid_blob_that_is_not_a_bundle_is_a_409_refusal_with_one_event_and_no_value(
+    blob: bytes, events: list[dict[str, Any]]
+) -> None:
+    """The blob passes its digest and does not parse as a Bundle: the owned stored-payload code,
+    409, one `rating_version.load_refused` event, and no stored value in either."""
+    import hashlib
+
+    from app.platform.bundle_hydration import load_stored_bundle
+
+    database = _FakeDatabase()
+    try:
+        await load_stored_bundle(
+            blob,
+            payload_sha256=hashlib.sha256(blob).hexdigest(),
+            recorded="sha256:recorded",
+            slot=BundleSlot(),
+            database=database,  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    except Exception as exc:
+        error = exc
+    else:
+        raise AssertionError("the load raised nothing")
+    assert isinstance(error, PlatformError), f"{type(error).__name__}"
+    assert (error.code, error.status_code) == ("STORED_ARTIFACT_PAYLOAD_INVALID", 409)
+    assert str(REF) in str(error)
+    assert "SENTINEL-3f9a" not in str(error)
+    assert len(events) == 1
+    assert events[0]["action"] == REFUSAL_ACTION
+    assert "SENTINEL-3f9a" not in str(events[0])
+
+
+@pytest.mark.req("FR-240", "FR-243")
+@pytest.mark.asyncio
+async def test_two_versions_with_no_recorded_hash_each_write_their_own_refusal_event(
+    events: list[dict[str, Any]],
+) -> None:
+    """In one workspace the same blob under two Rating Versions with no recorded hash writes two
+    events: an unrecorded content hash is keyed by its reference, never shared across versions."""
+    import hashlib
+
+    from app.platform.bundle_hydration import load_stored_bundle
+
+    blob = b"not a bundle"
+    slot = BundleSlot()
+    workspace_id = uuid4()
+    for version in (1, 2):
+        ref = REF.model_copy(update={"version": version})
+        with pytest.raises(PlatformError):
+            await load_stored_bundle(
+                blob,
+                payload_sha256=hashlib.sha256(blob).hexdigest(),
+                recorded=None,
+                slot=slot,
+                database=_FakeDatabase(),  # type: ignore[arg-type]
+                workspace_id=workspace_id,
+                ref=ref,
+            )
+    assert [e["entity_ref"] for e in events] == [
+        str(REF.model_copy(update={"version": v})) for v in (1, 2)
+    ]
+
+
+@pytest.mark.req("FR-217", "FR-240", "FR-243", "NFR-499")
+@pytest.mark.asyncio
+async def test_a_stored_nested_sub_graph_payload_at_load_is_a_409_with_one_event_and_no_value(
+    events: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`load_bundle` inlines the pinned sub-graph payloads: one that mounts another is a corrupt
+    stored payload, refused with the owned code and one `rating_version.load_refused` event."""
+    from types import SimpleNamespace
+
+    from pricing_core.rating.inline import mounted_fragments
+
+    ref = "sub_graph:cancel@1"
+    sub_ref = ArtifactRef(type="sub_graph", slug="cancel", version=1)
+    mount = SimpleNamespace(ref=sub_ref, mount_point="m")
+
+    def load(_bundle: object) -> None:
+        algorithm = SimpleNamespace(sub_graphs=[mount])
+        pins = SimpleNamespace(sub_graphs=[mount.ref])
+        mounted_fragments(algorithm, pins, {ref: {"sub_graphs": [{"ref": "SENTINEL-3f9a"}]}})  # type: ignore[arg-type]
+
+    monkeypatch.setattr(bundle_hydration, "load_bundle", load)
+    with pytest.raises(PlatformError) as refused:
+        await hydrate(
+            _bundle("clean.bundle.json"),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
+    assert "SENTINEL-3f9a" not in str(refused.value)
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    assert "SENTINEL-3f9a" not in str(events[0])
+
+
+@pytest.mark.req("FR-239", "FR-240", "FR-243", "NFR-499")
+@pytest.mark.asyncio
+async def test_an_invalid_carried_grouping_payload_is_a_409_with_one_event_and_no_value(
+    events: list[dict[str, Any]],
+) -> None:
+    """The ancestry record's read of a carried `grouping:` payload that does not validate is the
+    owned stored-payload refusal: 409, one `rating_version.load_refused` event, no stored value."""
+    raw = json.loads((FIXTURES / "chained-parent-carried.bundle.json").read_text())
+    raw["resolved_payloads"]["grouping:fine@1"] = {"name": "SENTINEL-3f9a"}
+    with pytest.raises(PlatformError) as refused:
+        await hydrate(
+            Bundle.model_validate(raw),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
+    assert "SENTINEL-3f9a" not in str(refused.value)
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    assert "SENTINEL-3f9a" not in str(events[0])
+
+
+_FIT_RESULTS = {
+    "a-string": lambda fit: "SENTINEL-8c41",
+    "a-list": lambda fit: ["SENTINEL-8c41"],
+    "null": lambda fit: None,
+    "an-unknown-model-type": lambda fit: {**fit, "model_type": "SENTINEL-8c41"},
+}
+
+
+def _bundle_with_fit_result(case: str) -> dict[str, Any]:
+    raw = json.loads((FIXTURES / "clean.bundle.json").read_text())
+    key = next(k for k in raw["resolved_payloads"] if k.startswith("model:"))
+    payload = raw["resolved_payloads"][key]
+    fit_result = _FIT_RESULTS[case](payload["fit_result"])
+    raw["resolved_payloads"][key] = {**payload, "fit_result": fit_result}
+    return raw
+
+
+@pytest.mark.req("FR-240", "FR-243", "NFR-499")
+@pytest.mark.parametrize("case", sorted(_FIT_RESULTS))
+@pytest.mark.asyncio
+async def test_a_carried_fit_result_that_cannot_be_read_is_a_409_with_one_event_and_no_value(
+    case: str, events: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fit result that is not an object, is null or names a model type no derivation knows is the
+    owned stored-payload refusal at load: 409, one event, and the stored value in no output."""
+    with caplog.at_level("DEBUG"), pytest.raises(PlatformError) as refused:
+        await hydrate(
+            Bundle.model_validate(_bundle_with_fit_result(case)),
+            slot=BundleSlot(),
+            database=_FakeDatabase(),  # type: ignore[arg-type]
+            workspace_id=uuid4(),
+            ref=REF,
+        )
+    assert (refused.value.code, refused.value.status_code) == (
+        "STORED_ARTIFACT_PAYLOAD_INVALID",
+        409,
+    )
+    assert [e["action"] for e in events] == [REFUSAL_ACTION]
+    outputs = [str(refused.value), str(events[0]), caplog.text]
+    assert all("SENTINEL-8c41" not in text for text in outputs)

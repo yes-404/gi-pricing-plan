@@ -428,3 +428,381 @@ async def test_a_model_offset_whose_source_has_a_model_offset_is_refused_by_vali
     )
     assert problem.subject == chained_ref
     assert "MODEL_OFFSET_REF_INVALID" in problem.message
+
+
+def _excess_spec(response, **treatment):
+    from uuid import uuid4
+
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind, WeightSpec
+
+    return GlmSpec(
+        model_family_slug="excess-validation",
+        dataset_version_id=uuid4(),
+        response_column="amount",
+        response=response,
+        offset=OffsetSpec(kind="none"),
+        weight=(
+            WeightSpec(kind="column", column="exposure")
+            if response is ResponseKind.BURNING_COST else WeightSpec()
+        ),
+        family="gamma",
+        link="log",
+        loss_treatment=LossTreatment(
+            kind="excess", attachment_minor=1000,
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+            **treatment,
+        ),
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("response", "treatment", "columns", "code"),
+    [
+        ("claim_count", {}, set(), "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"),
+        ("conversion", {}, set(), "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"),
+        ("retention", {}, set(), "LOSS_TREATMENT_RESPONSE_UNSUPPORTED"),
+        ("burning_cost", {}, set(), "LOSS_TREATMENT_CLAIM_COUNT_MISSING"),
+        (
+            "burning_cost", {"claim_count_column": "n"}, {"amount", "exposure"},
+            "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+        ),
+    ],
+)
+def test_validation_reports_an_excess_refusal_with_its_code_and_no_value(
+    response, treatment, columns, code
+) -> None:
+    """FR-127 item 10: the refusals the fit raises are reported before a Job exists, each with its
+    code in the message (a problem has no field for one), naming the field and never a value."""
+    from model_schema import ResponseKind
+
+    problems = spec_service._loss_treatment_problems(
+        _excess_spec(ResponseKind(response), **treatment), columns
+    )
+    assert [p.message.split(":")[0] for p in problems] == [code]
+    assert "1000" not in problems[0].message
+
+
+@pytest.mark.req("FR-127")
+def test_validation_accepts_an_excess_spec_whose_column_and_response_are_sound() -> None:
+    from model_schema import ResponseKind
+
+    sound = _excess_spec(ResponseKind.BURNING_COST, claim_count_column="n")
+    assert spec_service._loss_treatment_problems(sound, {"amount", "n"}) == []
+    assert spec_service._loss_treatment_problems(
+        _excess_spec(ResponseKind.CLAIM_SEVERITY), {"amount"}
+    ) == []
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    "code", ["LOSS_TREATMENT_RESPONSE_UNSUPPORTED", "LOSS_TREATMENT_CLAIM_COUNT_MISSING"]
+)
+def test_the_codes_the_excess_fit_raises_are_registered_and_make_a_platform_error(code) -> None:
+    """A code a fit raises reaches the Job through `PlatformError(code, ...)`, which refuses an
+    unregistered one: without this the Job stores the generic `JOB_HANDLER_FAILED`."""
+    from app.errors import MODELLING_ERROR_CODES
+
+    assert code in MODELLING_ERROR_CODES
+    assert PlatformError(code, "title", 409, "detail").code == code
+
+
+# -- spliced (slice 4): the references a splice composes with ---------------------------------
+
+
+def _splice_spec(point: int = 500, response="claim_severity"):
+    from uuid import uuid4
+
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind
+
+    return GlmSpec(
+        model_family_slug="spliced-lower",
+        dataset_version_id=uuid4(),
+        response_column="amount",
+        response=ResponseKind(response),
+        offset=OffsetSpec(kind="none"),
+        family="gamma",
+        link="log",
+        loss_treatment=LossTreatment(
+            kind="spliced", attachment_minor=point, excess_model="model:upper@1",
+            exceed_model="model:exceed@1",
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+        ),
+    )
+
+
+def _upper_spec(
+    *, response="claim_severity", limit=None, attachment=500, offset=None, kind="excess",
+    family="gamma", link="log",
+):
+    from uuid import uuid4
+
+    from model_schema import BlobRef, GlmSpec, LossTreatment, OffsetSpec, ResponseKind, WeightSpec
+
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    treatment = (
+        LossTreatment(
+            kind="excess", attachment_minor=attachment, limit_minor=limit, evidence_blob=evidence,
+            claim_count_column="n" if response == "burning_cost" else None,
+        )
+        if kind == "excess"
+        else LossTreatment(kind="none")
+    )
+    return GlmSpec(
+        model_family_slug="upper",
+        dataset_version_id=uuid4(),
+        response_column="amount",
+        response=ResponseKind(response),
+        offset=offset or OffsetSpec(kind="none"),
+        weight=(
+            WeightSpec(kind="column", column="exposure")
+            if response == "burning_cost" else WeightSpec()
+        ),
+        family=family,
+        link=link,
+        loss_treatment=treatment,
+    )
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("upper", "needle"),
+    [
+        (dict(response="burning_cost"), "not a severity"),
+        (dict(limit=300), "with a limit"),
+        (dict(kind="none"), "does not carry an `excess`"),
+        (dict(attachment=501), "not the splice point"),
+    ],
+)
+def test_an_upper_model_that_is_not_the_excess_conditional_on_exceeding_is_refused(
+    upper, needle
+) -> None:
+    """Rows 3, 4 and 5 of the refusals (and the two beside them), by cause, in the one rule that
+    validation and the fit both read. Each message names the field and the cause, never a value."""
+    why = model_service.splice_refusals(
+        _splice_spec(), field="excess_model", ref_spec=_upper_spec(**upper), fitted=True,
+        own_ref=None, ref="model:upper@1",
+    )
+    assert why is not None
+    assert needle in why
+    assert "500" not in why
+    assert "501" not in why
+    assert "300" not in why
+
+
+@pytest.mark.req("FR-127")
+def test_an_upper_model_with_a_model_offset_is_refused() -> None:
+    from model_schema import OffsetSpec
+
+    offset = OffsetSpec(kind="model", offset_model_ref="model:base@1")
+    why = model_service.splice_refusals(
+        _splice_spec(), field="excess_model", ref_spec=_upper_spec(offset=offset), fitted=True,
+        own_ref=None, ref="model:upper@1",
+    )
+    assert why is not None
+    assert "model offset" in why
+
+
+@pytest.mark.req("FR-127")
+def test_a_sound_upper_model_and_a_binomial_logit_exceed_model_are_accepted() -> None:
+    spec = _splice_spec()
+    assert model_service.splice_refusals(
+        spec, field="excess_model", ref_spec=_upper_spec(), fitted=True, own_ref=None,
+        ref="model:upper@1",
+    ) is None
+    assert model_service.splice_refusals(
+        spec, field="exceed_model",
+        ref_spec=_upper_spec(kind="none", family="binomial", link="logit"), fitted=True,
+        own_ref=None, ref="model:exceed@1",
+    ) is None
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize(
+    ("family", "link"), [("gamma", "log"), ("binomial", "log"), ("binomial", "identity")]
+)
+def test_an_exceed_model_that_is_not_a_binomial_with_a_logit_link_is_refused(
+    family, link
+) -> None:
+    """Item 2: the probability of exceeding is binomial with FR-111's logit link. Any other fitted
+    model would be read as a probability by the combination and would not be one."""
+    why = model_service.splice_refusals(
+        _splice_spec(), field="exceed_model",
+        ref_spec=_upper_spec(kind="none", family=family, link=link), fitted=True, own_ref=None,
+        ref="model:exceed@1",
+    )
+    assert why is not None
+    assert "`exceed_model`" in why
+    assert "binomial" in why
+    assert "logit" in why
+    assert "500" not in why
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("field", ["excess_model", "exceed_model"])
+def test_a_reference_that_is_not_fitted_or_is_the_model_itself_or_is_a_splice_is_refused(
+    field,
+) -> None:
+    spec = _splice_spec()
+    not_fitted = model_service.splice_refusals(
+        spec, field=field, ref_spec=_upper_spec(), fitted=False, own_ref=None, ref="model:x@1"
+    )
+    assert not_fitted is not None
+    assert "not fitted" in not_fitted
+    itself = model_service.splice_refusals(
+        spec, field=field, ref_spec=_upper_spec(), fitted=True, own_ref="model:x@1",
+        ref="model:x@1",
+    )
+    assert itself is not None
+    assert "being fitted" in itself
+    deeper = model_service.splice_refusals(
+        spec, field=field, ref_spec=spec, fitted=True, own_ref=None, ref="model:y@1"
+    )
+    assert deeper is not None
+    assert "one level" in deeper
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("response", ["burning_cost", "claim_count", "conversion", "retention"])
+def test_validation_refuses_a_splice_on_a_response_that_is_not_a_severity(response) -> None:
+    problems = spec_service._loss_treatment_problems(_splice_spec(response=response), set())
+    assert [p.message.split(":")[0] for p in problems] == ["LOSS_TREATMENT_RESPONSE_UNSUPPORTED"]
+
+
+@pytest.mark.req("FR-127")
+def test_the_splice_code_is_registered_and_makes_a_platform_error() -> None:
+    from app.errors import MODELLING_ERROR_CODES
+
+    assert "SPLICE_EXCESS_MODEL_INVALID" in MODELLING_ERROR_CODES
+    assert PlatformError("SPLICE_EXCESS_MODEL_INVALID", "t", 409, "d").code == (
+        "SPLICE_EXCESS_MODEL_INVALID"
+    )
+
+
+@pytest.mark.req("FR-127")
+def test_a_backtest_of_a_spliced_model_is_refused_by_name_until_it_is_built() -> None:
+    """Its fit is the lower part alone, so scoring it would price every row at the lower mean:
+    refused with the registered unbuilt code, whose message names the treatment and no value."""
+    from app.platform.backtests import refuse_unbuilt_backtest
+
+    with pytest.raises(PlatformError) as refused:
+        refuse_unbuilt_backtest(_splice_spec())
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    assert refused.value.status_code == 409
+    assert "spliced" in refused.value.detail
+    assert "500" not in refused.value.detail
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("kind", ["none", "excess"])
+def test_a_backtest_of_a_model_that_is_not_spliced_is_not_refused_by_that_rule(kind) -> None:
+    from app.platform.backtests import refuse_unbuilt_backtest
+
+    refuse_unbuilt_backtest(_upper_spec(kind=kind))
+
+
+@pytest.mark.req("FR-127", "FR-240", "NFR-499")
+async def test_a_splice_whose_referenced_model_stored_spec_no_longer_validates_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The splice's referenced model is read through the stored-payload helper (FR-240): a stored
+    spec that no longer validates answers the owned code naming the model, never a stored value."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from pricing_core.safe_error import CodedError
+
+    sentinel = "SENTINEL-1507"
+
+    async def _stored_row(_session, *, workspace_id, slug, version):
+        return SimpleNamespace(
+            model_family_slug=slug, version=version, spec={"family": sentinel}, fit_result={}
+        )
+
+    monkeypatch.setattr(model_service, "load_model", _stored_row)
+    with pytest.raises(CodedError) as refused:
+        await model_service.resolve_splice_models(
+            None,  # type: ignore[arg-type]
+            workspace_id=uuid4(), spec=_splice_spec(),
+        )
+    text = str(refused.value)
+    assert text.startswith("STORED_ARTIFACT_PAYLOAD_INVALID: ")
+    assert "model:upper@1" in text
+    assert sentinel not in text
+
+
+@pytest.mark.req("FR-127", "FR-240", "NFR-499")
+def test_a_stored_burning_cost_excess_spec_without_a_weight_is_a_stored_payload_refusal() -> None:
+    """The composition of #1507's weight rule and FR-240: a stored row that rule now refuses is read
+    through the stored-payload helper, so the fit, the backtest and scoring answer the owned code
+    naming the model, never the stored value. The same spec with its weight reads back."""
+    from types import SimpleNamespace
+
+    from app.platform.model_rows import model_spec_of
+    from model_schema import ResponseKind
+    from pricing_core.safe_error import CodedError
+
+    sound = _excess_spec(ResponseKind.BURNING_COST, claim_count_column="claims").model_dump(
+        mode="json"
+    )
+    sentinel = "SENTINEL-1507-W"
+    sound["response_column"] = sentinel
+    read = model_spec_of(SimpleNamespace(model_family_slug="xs", version=2, spec=sound))
+    assert read.weight.kind == "column"
+    stored = {**sound, "weight": {"kind": "none"}}
+    with pytest.raises(CodedError) as refused:
+        model_spec_of(SimpleNamespace(model_family_slug="xs", version=2, spec=stored))
+    text = str(refused.value)
+    assert text.startswith("STORED_ARTIFACT_PAYLOAD_INVALID: ")
+    assert "model:xs@2" in text
+    assert sentinel not in text
+
+
+@pytest.mark.req("FR-127", "FR-240", "NFR-499")
+async def test_a_fit_job_over_a_stored_burning_cost_excess_spec_without_a_weight_records_the_code(
+    database, blob_store, workspace_id
+) -> None:
+    """Through the real fit Job: a stored spec the weight rule now refuses, written past the API by
+    a raw UPDATE, fails the Job with the owned stored-payload code naming the model (FR-240), never
+    `JOB_HANDLER_FAILED` and never the stored value (NFR-499)."""
+    from sqlalchemy import update
+
+    from app.db.models import JobRow, ModelRow
+    from app.platform import jobs as job_service
+    from app.worker.tasks import execute_job
+    from model_schema import MODEL_SPEC_ADAPTER, JobKind, JobStatus, ResponseKind
+
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(database, blob_store, workspace_id, actor, dataset_id)
+    async with database.unit_of_work() as session:
+        row, _ = await model_service.reserve_model(
+            session, workspace_id=workspace_id, actor=actor, spec=_spec(version_id, ())
+        )
+        model_id, slug, version = row.id, row.model_family_slug, row.version
+    sentinel = "SENTINEL-1507-JOB"
+    sound = _excess_spec(ResponseKind.BURNING_COST, claim_count_column="claims").model_dump(
+        mode="json"
+    )
+    sound.update(
+        model_family_slug=slug, dataset_version_id=str(version_id), response_column=sentinel
+    )
+    MODEL_SPEC_ADAPTER.validate_python(sound)  # the control: with its weight, the spec validates
+    stored = {**sound, "weight": {"kind": "none"}}
+    async with database.unit_of_work() as session:
+        await session.execute(update(ModelRow).where(ModelRow.id == model_id).values(spec=stored))
+        job = await job_service.submit(
+            session, JobKind.MODEL_FIT,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(model_id)},
+            actor, workspace_id=workspace_id,
+        )
+
+    assert await execute_job(database, job.id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job.id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "STORED_ARTIFACT_PAYLOAD_INVALID"
+    assert f"model:{slug}@{version}" in job_row.error["message"]
+    assert sentinel not in job_row.error["message"]

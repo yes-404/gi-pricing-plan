@@ -466,9 +466,11 @@ async def test_the_port_map_is_checked_against_the_pinned_versions_ports(
 
 
 @pytest.mark.req("FR-217")
-async def test_dp4_a_pinned_payload_that_mounts_another_is_refused_by_cause() -> None:
+async def test_dp4_a_stored_payload_that_mounts_another_is_a_corrupt_stored_payload() -> None:
+    """The API refuses to save a nested mount (422 `VALIDATION_FAILED` on the request path), so a
+    stored payload that holds one is corrupt: the owned code, at compile and at load."""
     nested = _fragment_payload(sub_graphs=[{"ref": NCD5, "mount_point": "m_inner"}])
-    with pytest.raises(ValueError, match="VALIDATION_FAILED"):
+    with pytest.raises(ValueError, match="STORED_ARTIFACT_PAYLOAD_INVALID"):
         await compile_bundle(_mounted_version(), _mounted_resolver(fragments={NCD: nested}))
 
 

@@ -34,7 +34,7 @@ from pricing_core.modelling.bandings import check_fit_bandings
 from pricing_core.modelling.errors import FactorResolutionError
 from pricing_core.modelling.factors import resolve_factors
 from pricing_core.modelling.groupings import check_fit_groupings
-from pricing_core.modelling.loss_treatment import apply_loss_treatment
+from pricing_core.modelling.loss_treatment import treated_response
 from pricing_core.modelling.weights import require_usable_weights
 from pricing_core.progress import NullProgress, ProgressCallback
 
@@ -121,7 +121,8 @@ def fit_ebm(
     report.check_cancelled()
     # FR-111: weight-0 rows are absent from the fit; an unusable weight is refused before
     # `interpret` sees it.
-    data = require_usable_weights(data, spec, EbmFitError).data
+    kept = require_usable_weights(data, spec, EbmFitError)
+    data = kept.data
     # FR-100 over the rows fitted (after the weight-0 exclusion): empty refused, thin recorded.
     banding_warnings = check_fit_bandings(data, factors, bandings)
     grouping_unmapped = check_fit_groupings(data, factors, groupings)
@@ -212,9 +213,7 @@ def fit_ebm(
         if spec.weight.kind == "column"
         else None
     )
-    y = apply_loss_treatment(
-        data[spec.response_column].cast(pl.Float64).to_numpy(), spec.loss_treatment, EbmFitError
-    )
+    y = treated_response(data, spec, EbmFitError)
     x = np.column_stack(columns)
 
     # The fitting stack is a call-site import: `07` NFR-535 keeps the scoring path
@@ -294,5 +293,9 @@ def fit_ebm(
         fit_seconds=time.monotonic() - start,
         library_versions={"interpret": importlib.metadata.version("interpret-core")},
         banding_warnings=banding_warnings,
+        rows_excluded_at_or_below_attachment=kept.excluded_at_or_below_attachment,
+        rows_with_multiple_claims=kept.multi_claim_rows,
+        rows_excluded_above_splice_point=kept.excluded_above_splice_point,
+        non_integer_amount_rows=kept.non_integer_amount_rows,
         grouping_unmapped=grouping_unmapped,
     )

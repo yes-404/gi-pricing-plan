@@ -34,9 +34,8 @@ from app.db.models import (
 )
 from app.errors import PlatformError
 from app.platform import approvals, audit, datasets, rbac, transformations, validation_rules
+from app.platform.model_rows import fit_result_of, model_spec_of
 from model_schema import (
-    FIT_RESULT_ADAPTER,
-    MODEL_SPEC_ADAPTER,
     VALID_MODEL_TRANSITIONS,
     ApprovalStatus,
     ArtifactRef,
@@ -63,10 +62,12 @@ from model_schema import (
     ObjectiveTemplate,
     Permission,
     Principal,
+    ResponseKind,
 )
 from pricing_core.data.expressions import ExpressionError, GrammarProfile, parse_expression
 from pricing_core.modelling import is_certainly_numeric, normalised_expression
 from pricing_core.modelling.factors import FactorResolutionError
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import safe_error_detail
 
 __all__ = [
@@ -155,7 +156,12 @@ __all__ = [
 #: addresses the model it approximates is part of what the surrogate is — two surrogates
 #: of the same family at different versions are different models — and every `v10:` digest
 #: is now stale and findable with `LIKE 'v10:%'`.
-SPEC_HASH_VERSION: Final = 11
+#: `LossTreatment` gained the parameters of `spliced` and `excess` — `attachment_minor`,
+#: `limit_minor`, `claim_count_column`, `excess_model`, `exceed_model` — and moved it `v11`
+#: to `v12` (2026-12-04, FR-127/206, Work #1507): one bump for every new field, none later
+#: (the answers on issue #1507, D6). Every spec dump now carries them, so every `v11:` digest
+#: is stale and findable with `LIKE 'v11:%'`; a referenced model enters by its reference string.
+SPEC_HASH_VERSION: Final = 12
 
 
 def spec_hash(spec: ModelSpec) -> str:
@@ -190,8 +196,11 @@ def spec_hash_is_current(digest: str) -> bool:
 
 
 def to_factor(row: FactorRow) -> Factor:
-    return Factor.model_validate({**row.body, "id": row.id, "version": row.version,
-                                  "dataset_id": row.dataset_id})
+    return validated(
+        Factor,
+        {**row.body, "id": row.id, "version": row.version, "dataset_id": row.dataset_id},
+        artifact=f"factor:{row.slug}@{row.version}",
+    )
 
 
 def to_model(row: ModelRow, *, flags: tuple[ModelFlag, ...] = ()) -> Model:
@@ -208,11 +217,9 @@ def to_model(row: ModelRow, *, flags: tuple[ModelFlag, ...] = ()) -> Model:
         model_family_slug=row.model_family_slug,
         version=row.version,
         status=ModelStatus(row.status),
-        spec=MODEL_SPEC_ADAPTER.validate_python(row.spec),
+        spec=model_spec_of(row),
         spec_hash=row.spec_hash,
-        fit_result=FIT_RESULT_ADAPTER.validate_python(row.fit_result)
-        if row.fit_result
-        else None,
+        fit_result=fit_result_of(row) if row.fit_result else None,
         diagnostics_id=row.diagnostics_id,
         dataset_version_id=row.dataset_version_id,
         parent_model_id=row.parent_model_id,
@@ -675,7 +682,7 @@ async def load_interval_models(
 
 def _bound_alpha(row: ModelRow) -> float:
     """The alpha a stored bound declares, for ordering. Raises if the row is not a bound."""
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+    spec = model_spec_of(row)
     if not isinstance(spec, GbmSpec) or spec.interval_for is None:
         raise PlatformError(
             "MODEL_INTERVAL_PAIR_INVALID",
@@ -723,7 +730,7 @@ async def _refuse_mismatched_interval_model(
             "in this workspace.",
         )
 
-    central_spec = MODEL_SPEC_ADAPTER.validate_python(central.spec)
+    central_spec = model_spec_of(central)
     mismatches = [
         field
         for field, mine, theirs in (
@@ -805,7 +812,7 @@ async def _refuse_mismatched_approximation(
             "the model's own predictions, and a model at `draft` has none.",
         )
 
-    source_spec = MODEL_SPEC_ADAPTER.validate_python(source.spec)
+    source_spec = model_spec_of(source)
     if source_spec.model_type == "glm":
         raise PlatformError(
             "MODEL_APPROXIMATION_INVALID",
@@ -1121,8 +1128,8 @@ async def resolve_offset_model(
             409,
             f"{ref} is not fitted, and the offset is its linear predictor (FR-116).",
         )
-    ref_spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
-    ref_fit = FIT_RESULT_ADAPTER.validate_python(row.fit_result)
+    ref_spec = model_spec_of(row)
+    ref_fit = fit_result_of(row)
     if not isinstance(ref_spec, GlmSpec) or not isinstance(ref_fit, GlmFitResult):
         raise PlatformError(
             "MODEL_OFFSET_REF_INVALID",
@@ -1170,6 +1177,138 @@ async def resolve_offset_model(
     return OffsetModelSource(
         spec=ref_spec, fit=ref_fit, factors=factors, bandings=bandings, groupings=groupings
     )
+
+
+def splice_refusals(
+    spec: ModelSpec,
+    *,
+    field: str,
+    ref_spec: ModelSpec | None,
+    fitted: bool,
+    own_ref: str | None,
+    ref: str,
+) -> str | None:
+    """Why the model `ref` cannot be a splice's `field` (FR-127 item 2), or `None` if it can.
+
+    Pure, so that validation (which has the stored spec and no job) and the fit read one rule.
+    The text names the field and the cause and never a value. `excess_model` is the upper model:
+    an `excess` model on a severity response, the splice's own attachment, no limit, no model
+    offset. `exceed_model` is the probability of exceeding: a fitted binomial GLM with a logit
+    link (FR-111) that is not itself a splice; the event it was fitted on is the caller's column,
+    which the stored spec does not declare, so only the family and the link are checked. Either
+    reference being a splice is a second level, which version 1 does not build.
+    """
+    treatment = spec.loss_treatment
+    if own_ref is not None and ref == own_ref:
+        return f"`{field}` names the model being fitted: a splice cannot be its own part."
+    if ref_spec is None or not fitted:
+        return f"`{field}` names a model that is not fitted."
+    if ref_spec.loss_treatment.kind == "spliced":
+        return (
+            f"`{field}` names a spliced model: one level of reference only, a splice of a splice "
+            "is not built."
+        )
+    if field == "exceed_model":
+        is_binomial_logit = (
+            isinstance(ref_spec, GlmSpec)
+            and ref_spec.family == "binomial"
+            and ref_spec.link == "logit"
+        )
+        if not is_binomial_logit:
+            return (
+                "`exceed_model` names a model that is not a binomial GLM with a logit link: the "
+                "probability of exceeding is read as a probability."
+            )
+        return None
+    upper = ref_spec.loss_treatment
+    if upper.kind != "excess":
+        return "`excess_model` names a model that does not carry an `excess` loss treatment."
+    if ref_spec.response is not ResponseKind.CLAIM_SEVERITY:
+        return (
+            "`excess_model` names an `excess` model on a response that is not a severity: the "
+            "upper part of a splice is the excess conditional on exceeding."
+        )
+    if upper.limit_minor is not None:
+        return "`excess_model` names an `excess` model with a limit: the upper part has none."
+    if ref_spec.offset.kind == "model":
+        return (
+            "`excess_model` names a model with a model offset: one level of reference only."
+        )
+    if upper.attachment_minor != treatment.attachment_minor:
+        return "`excess_model` names an `excess` model whose attachment is not the splice point."
+    return None
+
+
+def refuse_unbuilt_spliced_scoring(spec: ModelSpec, *, action: str) -> None:
+    """A `spliced` model is not scored on its own until its composition is built (FR-127 item 2).
+
+    Its fit is the lower part alone; scored as a model it would price every row at the lower
+    part's mean, the splice's other two models never entering, which is a wrong number and not a
+    missing one. It is refused by name rather than scored (FR-207): the part that composes the
+    three models is Work #1507's slices 5 and 6. `action` is the verb the refusal names, so one
+    rule serves every route that scores a model by itself: the backtest and `/predict`.
+    """
+    if spec.loss_treatment.kind == "spliced":
+        raise PlatformError(
+            "LOSS_TREATMENT_UNIMPLEMENTED",
+            f"A spliced model cannot be {action} yet",
+            409,
+            "This model declares a `spliced` loss treatment. Its fit is the lower part only, "
+            "and the combination with its excess and exceed models, which scoring has to apply, "
+            "is declared and not yet built (FR-127 item 2, FR-207). Scoring the lower part "
+            "alone would under-state the mean by the whole excess layer.",
+        )
+
+
+async def resolve_splice_models(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    spec: ModelSpec,
+    own_ref: str | None = None,
+) -> None:
+    """Refuse a `spliced` spec whose `excess_model` or `exceed_model` cannot be one (FR-127 item 2).
+
+    Every refusal is `SPLICE_EXCESS_MODEL_INVALID`, its detail naming the field and the cause.
+    The one place the rule is read from storage: validation and the fit both call it, as
+    `resolve_offset_model` is called for an offset. Nothing here resolves for scoring: a spliced
+    model scored by itself (`/predict`, a backtest) is refused by `refuse_unbuilt_spliced_scoring`,
+    and a direct pin at compile by FR-127 item 5. `own_ref` is the model being fitted, where
+    there is one, so that a self-reference is named as such.
+    """
+    treatment = spec.loss_treatment
+    if treatment.kind != "spliced":
+        return
+    for field, ref in (
+        ("excess_model", str(treatment.excess_model)),
+        ("exceed_model", str(treatment.exceed_model)),
+    ):
+        parsed = ArtifactRef.model_validate(ref)
+        row: ModelRow | None = None
+        if parsed.type == "model":
+            try:
+                row = await load_model(
+                    session, workspace_id=workspace_id, slug=parsed.slug, version=parsed.version
+                )
+            except PlatformError as exc:
+                if exc.code != "NOT_FOUND":
+                    raise
+        if parsed.type != "model":
+            why: str | None = f"`{field}` names something that is not a model."
+        else:
+            ref_spec = model_spec_of(row) if row is not None else None
+            why = splice_refusals(
+                spec, field=field, ref_spec=ref_spec,
+                fitted=row is not None and row.fit_result is not None,
+                own_ref=own_ref, ref=ref,
+            )
+        if why is not None:
+            raise PlatformError(
+                "SPLICE_EXCESS_MODEL_INVALID",
+                f"The spliced model's {field} cannot be used",
+                409,
+                f"{why} (FR-127 item 2)",
+            )
 
 
 def fit_payload(row: ModelRow) -> dict[str, Any]:

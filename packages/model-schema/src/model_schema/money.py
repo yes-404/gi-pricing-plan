@@ -34,7 +34,7 @@ prose is one nobody notices breaking. Two design choices carry the weight:
 from __future__ import annotations
 
 from decimal import Context, Decimal, Inexact, InvalidOperation
-from typing import Annotated, Any
+from typing import Annotated, Any, Final
 
 from pydantic import BeforeValidator, Field, GetJsonSchemaHandler, PlainSerializer, Strict
 from pydantic.json_schema import JsonSchemaValue
@@ -100,6 +100,12 @@ class _DecimalStringPattern:
 #: Use `DecimalStr` for a new field; this type exists for contract fields published as the
 #: bare-`Decimal` shape.
 SchemaDecimal = Annotated[Decimal, _DecimalStringPattern()]
+
+#: The largest integer a float64 holds exactly (`2**53 - 1`). A loss-treatment threshold is
+#: compared with a response as a float, so a threshold above this would compare unequal to
+#: itself at the boundary (`02` FR-127, 2026-12-04). One constant, here, beside the money
+#: types; `rating/compile.py`'s FR-273 self-check keeps its own literal.
+MONEY_MINOR_FLOAT_EXACT_MAX: Final = 2**53 - 1
 
 #: An amount in minor units (pence/cents). Strict: a float is a validation error.
 MoneyMinor = Annotated[

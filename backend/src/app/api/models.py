@@ -76,8 +76,8 @@ from app.platform import regression_runs as regression_runs_service
 from app.platform import transformations as transform_service
 from app.platform import transparency as transparency_service
 from app.platform.blobs import BlobStore, to_ref
+from app.platform.model_rows import model_spec_of
 from model_schema import (
-    MODEL_SPEC_ADAPTER,
     ArtifactRef,
     BacktestRead,
     Banding,
@@ -964,7 +964,7 @@ async def run_backtest(
             model_id=model_id,
             dataset_version_id=body.dataset_version_id,
         )
-        spec = MODEL_SPEC_ADAPTER.validate_python(model.spec)
+        spec = model_spec_of(model)
         backtest_service.refuse_missing_columns(
             model=model,
             spec=spec,

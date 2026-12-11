@@ -207,6 +207,26 @@
           "type": ["integer", "null"], "minimum": 0, "default": null,
           "description": "Rows FR-111's weight-0 exclusion removed from this partition before any metric was computed (SL-1675, 2026-10-12). null = the artifact predates the rule; 0 = the rule ran and removed nothing. Optional: a stored Diagnostics written before this field must still validate."
         },
+        "rows_excluded_at_or_below_attachment": {
+          "type": ["integer", "null"], "minimum": 0, "default": null,
+          "description": "FR-127 item 3 (Work #1507, 2026-12-04): under an `excess` treatment on a severity response, the rows left out of this partition because their average claim is at or below the attachment. null on every other fit and on every artifact written before that date."
+        },
+        "rows_with_multiple_claims": {
+          "type": ["integer", "null"], "minimum": 0, "default": null,
+          "description": "FR-127 item 4 (Work #1507, 2026-12-04): under an `excess` treatment, the measured rows whose claim count exceeds 1, whose layer is the layer of their average claim. null elsewhere and before that date."
+        },
+        "rows_excluded_above_splice_point": {
+          "type": ["integer", "null"], "minimum": 0, "default": null,
+          "description": "FR-127 item 2 (Work #1507, 2026-12-04): under a `spliced` treatment, the rows left out of the lower part's fit because their average claim is above the splice point. null on every other fit and before that date."
+        },
+        "non_integer_amount_rows": {
+          "type": ["integer", "null"], "minimum": 0, "default": null,
+          "description": "FR-127 item 3 (Work #1507, 2026-12-04): under an `excess` treatment on a burning-cost response, the fitted rows whose response times exposure is further than 1e-6 from an integer of minor units, rounded to one and counted. null elsewhere and before that date."
+        },
+        "loss_treatment": {
+          "oneOf": [{"$ref": "model-spec.schema.json#/$defs/LossTreatment"}, {"type": "null"}],
+          "description": "FR-127 item 7 (Work #1507, 2026-12-04): the treatment, with its parameters, that the response these metrics read was put through. null where the metrics read the response as recorded."
+        },
         "ae_overall": {"type": "number", "minimum": 0},
         "ae_by_factor": {"type": "array", "items": {"$ref": "#/$defs/AeCell"}},
         "lift": {"type": "array", "items": {"$ref": "#/$defs/LiftBin"}},

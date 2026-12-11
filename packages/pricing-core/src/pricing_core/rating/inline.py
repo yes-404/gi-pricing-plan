@@ -44,6 +44,7 @@ from model_schema.rating import (
     SubGraphRef,
 )
 from model_schema.sub_graphs import SubGraph
+from pricing_core.rating.stored_payload import stored_payload, validated
 from pricing_core.rating.vocabulary import rename_tokens
 from pricing_core.safe_error import CodedError
 
@@ -194,8 +195,9 @@ def mounted_fragments(
 
     Refuses a mount whose ref is not a `sub_graph`, or is not among the Rating Version's pins at
     that exact version (`RL-1309` G1, `RATING_VERSION_UNPINNED`), or whose payload is not a valid
-    Sub-graph Version (`VALIDATION_FAILED`: this is also how a payload that mounts another, which
-    the shape has no field for, is refused, `RL-1309` DP-4). `compile_bundle` calls it on the
+    Sub-graph Version (`STORED_ARTIFACT_PAYLOAD_INVALID` when absent or malformed; a stored payload
+    that mounts another is malformed, since the API refuses to save one: the depth rule of `RL-1309`
+    DP-4 answers `VALIDATION_FAILED` on the request path only). `compile_bundle` calls it on the
     resolver's payloads and `load_bundle` on the bundle's, so both read the same fragment.
     """
     pinned = {str(ref) for ref in pins.sub_graphs}
@@ -215,14 +217,7 @@ def mounted_fragments(
             )
         if key in fragments:
             continue
-        try:
-            fragments[key] = SubGraph.model_validate(payloads[key])
-        except (KeyError, ValidationError):
-            _raise_named(
-                "VALIDATION_FAILED",
-                f"{mount.ref} is not a valid Sub-graph Version: its shape holds no sub-graphs "
-                "of its own, so depth is 1 (FR-217, RL-1309 DP-4)",
-            )
+        fragments[key] = validated(SubGraph, stored_payload(payloads, key), artifact=key)
     return fragments
 
 

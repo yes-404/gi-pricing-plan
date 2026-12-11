@@ -57,12 +57,17 @@ def _headers(principal_id: UUID, workspace_id: UUID) -> dict[str, str]:
     return {DEV_PRINCIPAL_HEADER: str(principal_id), "Workspace-Id": str(workspace_id)}
 
 
+# 13 digits: a hyphenated uuid holds no run of digits longer than 12,
+# so no id the tests draw can contain it.
+ROW_COUNT_SENTINEL = 9_876_543_210_123
+
+
 def _profile(version_id: UUID) -> Profile:
     return Profile(
         id=uuid4(),
         dataset_version_id=version_id,
         computed_at=datetime.now(UTC),
-        row_count=4321,
+        row_count=ROW_COUNT_SENTINEL,
         columns=(),
         one_ways=(),
     )
@@ -308,7 +313,7 @@ async def test_the_worker_treats_a_reference_that_no_longer_exists_as_absent(
     text = warnings[0].getMessage()
     assert str(gone) in text
     assert str(workspace_id) in text
-    assert "4321" not in text  # a profile's row count: no value is logged
+    assert str(ROW_COUNT_SENTINEL) not in text  # a profile's row count: no value is logged
     assert "row_count" not in text
 
 
@@ -323,7 +328,7 @@ async def test_the_worker_treats_a_reference_in_another_workspace_as_absent(
     assert len(warnings) == 1
     text = warnings[0].getMessage()
     assert str(world.version["z"]) in text
-    assert "4321" not in text
+    assert str(ROW_COUNT_SENTINEL) not in text
     assert "row_count" not in text
 
 
@@ -416,7 +421,7 @@ async def test_a_validation_job_uses_another_datasets_version_whoever_submitted_
     assert len(seen) == 1
     assert seen[0] is not None, "the stored reference was treated as absent"
     assert seen[0].dataset_version_id == world.version["y"]
-    assert seen[0].row_count == 4321
+    assert seen[0].row_count == ROW_COUNT_SENTINEL
 
 
 def _load_script() -> Any:

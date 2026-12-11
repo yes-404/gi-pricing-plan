@@ -3,7 +3,7 @@
 FR-111's severity population changed on this branch (unknown amounts are excluded and
 counted). That is only safe without a `spec_hash` bump if no fit that succeeded before can
 now give a different result. This pins the converse: a null-free severity book, weight-0
-rows included, gives the coefficients and the `spec_hash` main gave.
+rows included, gives the coefficients and the `spec_hash` main gave (re-versioned).
 
 The golden was computed once on a detached worktree of main 055b5e6b (`git worktree add
 --detach .claude/worktrees/dp2-main-055b5e6b 055b5e6b`, `uv sync --all-packages --frozen`),
@@ -52,8 +52,11 @@ SPEC = GlmSpec(
     link="log",
 )
 
-#: Main 055b5e6b's values as `repr(float)` strings; compared within 4 ulp (see the docstring).
-MAIN_SPEC_HASH = "v11:sha256:08feb14f38e3ffe0fa066eb4250518a7916c1bfcddbf86bfd71a7055914eec01"
+#: The estimates are main 055b5e6b's values as `repr(float)` strings, compared within 4 ulp (see the
+#: docstring). `MAIN_SPEC_HASH` is the `v12:` digest of `SPEC`, read DB-free from this tree with the
+#: locked environment: `from backend.tests.test_severity_population_golden import SPEC`, then
+#: `from app.platform.modelling import spec_hash`, then `print(spec_hash(SPEC))`.
+MAIN_SPEC_HASH = "v12:sha256:44c7cc1bca6882563a324a3078223d9143a1b2099e91f667296e1d32cdd6ed17"
 MAIN_ESTIMATES = ["7.276352218695058", "-0.37636314579832136"]
 
 

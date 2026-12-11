@@ -30,8 +30,9 @@ from app.db.models import BacktestRow, DatasetSplitRow, DatasetVersionRow, Model
 from app.errors import PlatformError
 from app.platform import audit, rbac
 from app.platform import datasets as dataset_service
+from app.platform import modelling as model_service
+from app.platform.model_rows import model_spec_of
 from model_schema import (
-    MODEL_SPEC_ADAPTER,
     SCOREABLE_MODEL_STATUSES,
     Backtest,
     BacktestSummary,
@@ -49,6 +50,7 @@ __all__ = [
     "load_backtest",
     "record_backtest",
     "refuse_missing_columns",
+    "refuse_unbuilt_backtest",
     "request_backtest",
     "to_backtest",
     "version_ref",
@@ -70,6 +72,11 @@ async def version_ref(
         session, workspace_id=workspace_id, dataset_id=version.dataset_id
     )
     return f"dataset_version:{dataset.slug}@{version.version}"
+
+
+def refuse_unbuilt_backtest(spec: Any) -> None:
+    """A `spliced` model is not backtested until its scoring is built (FR-127 items 2 and 10)."""
+    model_service.refuse_unbuilt_spliced_scoring(spec, action="backtested")
 
 
 async def request_backtest(
@@ -114,7 +121,8 @@ async def request_backtest(
     version = await dataset_service.load_version(
         session, workspace_id=workspace_id, version_id=dataset_version_id
     )
-    spec = MODEL_SPEC_ADAPTER.validate_python(model.spec)
+    spec = model_spec_of(model)
+    refuse_unbuilt_backtest(spec)
     await _refuse_the_data_it_learned_on(
         session, workspace_id=workspace_id, model=model, spec=spec, version=version
     )

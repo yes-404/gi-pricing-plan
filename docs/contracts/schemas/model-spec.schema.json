@@ -236,7 +236,27 @@
         "kind": {"enum": ["none", "capped", "spliced", "excess"]},
         "cap_minor": {"type": ["integer", "null"], "minimum": 0},
         "restoration_loading": {"type": ["number", "null"], "exclusiveMinimum": 0},
-        "evidence_blob": {"oneOf": [{"$ref": "common/blob-ref.schema.json"}, {"type": "null"}]}
+        "evidence_blob": {"oneOf": [{"$ref": "common/blob-ref.schema.json"}, {"type": "null"}]},
+        "attachment_minor": {
+          "type": ["integer", "null"], "exclusiveMinimum": 0, "maximum": 9007199254740991,
+          "description": "FR-127 (2026-12-04): the attachment of `excess`, or the splice point of `spliced`; integer minor units, greater than 0, at most 2**53 - 1."
+        },
+        "limit_minor": {
+          "type": ["integer", "null"], "exclusiveMinimum": 0, "maximum": 9007199254740991,
+          "description": "`excess` only: the width of the layer; attachment_minor + limit_minor is at most 2**53 - 1."
+        },
+        "claim_count_column": {
+          "type": ["string", "null"], "minLength": 1,
+          "description": "`excess` on a burning-cost response only: the column holding each row's claim count."
+        },
+        "excess_model": {
+          "oneOf": [{"$ref": "common/artifact-ref.schema.json"}, {"type": "null"}],
+          "description": "`spliced` only: the upper model, an `excess` model with the same attachment."
+        },
+        "exceed_model": {
+          "oneOf": [{"$ref": "common/artifact-ref.schema.json"}, {"type": "null"}],
+          "description": "`spliced` only: the model of the probability of exceeding the splice point."
+        }
       }
     }
   }
