@@ -17,7 +17,7 @@ dependencies = [
     # `boto3` for botocore, `kombu[redis]` for redis, `fastapi` for starlette, `scipy` for numpy
     # and `pydantic` for pydantic-core.
     "botocore>=1.44.16",
-    "redis>=4.5.2,!=4.5.5,!=5.0.2,<6.5",
+    "redis>=4.5.2,!=4.5.5,!=5.0.2,<8.3",
     "starlette>=1.6.0",
     "numpy>=2.0",
     "pydantic-core>=2.50.5",
