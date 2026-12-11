@@ -382,3 +382,49 @@ def test_the_app_registers_no_route_for_role_assignments_or_break_glass(
     paths = set(cast(Any, client.app).openapi()["paths"])
     assert not {p for p in paths if "role-assignments" in p or "break-glass" in p}
     assert "/api/v1/roles" in paths
+
+
+def _refused_fields(response: Any) -> list[str]:
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "VALIDATION_FAILED", response.text
+    return [error["field"] for error in response.json()["errors"]]
+
+
+@pytest.mark.req("FR-343")
+@pytest.mark.req("FR-344")
+@pytest.mark.parametrize("write", ["deployment:promote", "admin:manage_settings"])
+def test_a_role_with_an_environment_write_and_no_settings_read_is_a_422(
+    client: TestClient, admin: dict[str, str], workspace_id: UUID, write: str
+) -> None:
+    """**Negative.** The route answers the writer's refusal as a 422 naming `permissions`, and
+    stores nothing."""
+    slug = _slug()
+    response = _create(client, admin, slug, permissions=[write])
+    assert _refused_fields(response) == ["permissions"]
+    assert _roles_named(workspace_id, slug) == 0
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.parametrize("permission", ["admin:break_glass", "score:execute", "score:batch"])
+def test_a_role_listing_the_emergency_or_a_scoring_permission_is_a_422(
+    client: TestClient, admin: dict[str, str], workspace_id: UUID, permission: str
+) -> None:
+    """**Negative.** A custom role may not list `admin:break_glass`, `score:execute` or
+    `score:batch`: 422 naming `permissions`, and nothing is stored."""
+    slug = _slug()
+    response = _create(client, admin, slug, permissions=[permission, "settings:read"])
+    assert _refused_fields(response) == ["permissions"]
+    assert _roles_named(workspace_id, slug) == 0
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.parametrize(
+    "slug", ["approver\n", chr(0x0430) + "pprover_x"], ids=["trailing_newline", "cyrillic_a"]
+)
+def test_a_slug_with_a_trailing_newline_or_a_look_alike_letter_is_a_422(
+    client: TestClient, admin: dict[str, str], workspace_id: UUID, slug: str
+) -> None:
+    """**Negative.** Neither is a slug: 422, and nothing is stored."""
+    response = _create(client, admin, slug)
+    assert response.status_code == 422, response.text
+    assert _roles_named(workspace_id, slug) == 0

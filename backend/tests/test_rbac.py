@@ -3,7 +3,10 @@ FR-349)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+from pathlib import Path
+from uuid import UUID
 
 import pytest
 from backend.tests.conftest_db import seed_as_owner
@@ -945,3 +948,276 @@ async def test_two_concurrent_creations_of_one_slug_store_one_role_and_refuse_th
     assert (refused.value.status_code, refused.value.code) == (409, DUPLICATE_ROLE_CODE)
     roles, events = await _roles_and_events(database, workspace_id, slug)
     assert (len(roles), len(events)) == (1, 1)
+
+
+# -- what a custom role may list, and its slug (the decisions of 2026-12-11) --------------------
+
+
+async def _refused_creation(
+    database: Database, workspace_id, creator: Principal, slug: str, *permissions: Permission
+) -> PlatformError:
+    with pytest.raises(PlatformError) as refused:
+        await _create_role(database, workspace_id, creator, slug, *permissions)
+    return refused.value
+
+
+def _fields(error: PlatformError) -> list[str]:
+    return [field_error.field for field_error in error.errors]
+
+
+@pytest.mark.req("FR-343")
+@pytest.mark.req("FR-344")
+@pytest.mark.parametrize(
+    "write", [Permission.DEPLOYMENT_PROMOTE, Permission.ADMIN_MANAGE_SETTINGS], ids=str
+)
+async def test_a_role_with_an_environment_write_and_no_settings_read_is_refused(
+    database: Database, workspace_id, write: Permission
+) -> None:
+    """**Negative.** An Environment route answers "not found" before it checks the permission,
+    which is sound only while every role that can write to an Environment can also list them
+    (FR-343). A role that would break that is refused with 422 naming `permissions`, and nothing
+    is stored; the same role with `settings:read` is the control."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"env_writer_{new_uuid7().hex[-6:]}"
+    error = await _refused_creation(database, workspace_id, admin, slug, write)
+    assert (error.status_code, error.code, _fields(error)) == (
+        422,
+        "VALIDATION_FAILED",
+        ["permissions"],
+    )
+    assert await _roles_and_events(database, workspace_id, slug) == ([], [])
+    await _create_role(database, workspace_id, admin, slug, write, Permission.SETTINGS_READ)
+    roles, events = await _roles_and_events(database, workspace_id, slug)
+    assert (len(roles), len(events)) == (1, 1)
+
+
+def _environment_checks() -> tuple[set[str], list[str]]:
+    """Every permission checked with an Environment as its resource in the application's source,
+    and every mention of `ScopeType.ENVIRONMENT` that is not inside such a check."""
+    root = Path(rbac.__file__).resolve().parents[1]
+    checked: set[str] = set()
+    stray: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        inside: set[int] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+            if "permission" not in keywords:
+                continue
+            scoped = [
+                inner
+                for inner in ast.walk(node)
+                if isinstance(inner, ast.Attribute) and inner.attr == "ENVIRONMENT"
+            ]
+            if not scoped:
+                continue
+            inside.update(id(inner) for inner in scoped)
+            permission = keywords["permission"]
+            assert isinstance(permission, ast.Attribute), f"{path}:{node.lineno}"
+            checked.add(permission.attr)
+        stray += [
+            f"{path.name}:{node.lineno}"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and node.attr == "ENVIRONMENT"
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "ScopeType"
+            and id(node) not in inside
+        ]
+    return checked, stray
+
+
+@pytest.mark.req("FR-343")
+def test_every_environment_check_uses_a_permission_in_the_environment_set() -> None:
+    """The set the writer refuses by is the set the routes check: every permission check that
+    passes an Environment resource names a permission in `ENVIRONMENT_SCOPED_WRITES`, and the set
+    holds no other. An Environment resource built anywhere else is a failure too, because this
+    test could not see the permission it is checked with."""
+    checked, stray = _environment_checks()
+    assert stray == []
+    assert checked, "no Environment-scoped permission check was found"
+    assert {Permission[name] for name in checked} == set(rbac.ENVIRONMENT_SCOPED_WRITES)
+
+
+@pytest.mark.req("FR-343")
+@pytest.mark.parametrize("slug", sorted(BUILTIN_ROLES))
+def test_every_built_in_role_holding_an_environment_write_holds_settings_read(slug: str) -> None:
+    permissions = BUILTIN_ROLES[slug]
+    if permissions & rbac.ENVIRONMENT_SCOPED_WRITES:
+        assert Permission.SETTINGS_READ in permissions
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-347")
+@pytest.mark.req("FR-349")
+@pytest.mark.parametrize(
+    "permission",
+    [Permission.ADMIN_BREAK_GLASS, Permission.SCORE_EXECUTE, Permission.SCORE_BATCH],
+    ids=str,
+)
+async def test_a_custom_role_cannot_list_the_emergency_or_scoring_permissions(
+    database: Database, workspace_id, permission: Permission
+) -> None:
+    """**Negative.** The emergency grant has its own rules, and no built-in role holds the scoring
+    permissions (FR-347): a custom role listing one of them is refused with 422 naming
+    `permissions`, beside every permission a valid role would hold, and nothing is stored."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"held_back_{new_uuid7().hex[-6:]}"
+    error = await _refused_creation(
+        database, workspace_id, admin, slug, permission, Permission.SETTINGS_READ
+    )
+    assert (error.status_code, error.code, _fields(error)) == (
+        422,
+        "VALIDATION_FAILED",
+        ["permissions"],
+    )
+    assert await _roles_and_events(database, workspace_id, slug) == ([], [])
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-349")
+@pytest.mark.production_seed
+async def test_the_seed_writes_the_built_in_admin_with_the_emergency_permission(
+    owner_database: Database, workspace_id
+) -> None:
+    """The refusal is the writer's, not the seed's: the built-in Admin still holds
+    `admin:break_glass` (FR-349), and the seed writes it."""
+    async with owner_database.unit_of_work() as session:
+        created = await rbac.seed_builtin_roles(session, workspace_id)
+    admin = next(role for role in created if role.slug == "admin")
+    assert Permission.ADMIN_BREAK_GLASS.value in admin.permissions
+
+
+async def _a_role_manager_in_an_unseeded_workspace(workspace_id) -> Principal:
+    """A holder of `admin:manage_roles` in a workspace where no built-in role was seeded."""
+    manager = _user()
+
+    async def seed(session: AsyncSession) -> None:
+        role = RoleRow(
+            workspace_id=workspace_id,
+            slug=f"role_manager_{new_uuid7().hex[-6:]}",
+            description=None,
+            permissions=[Permission.ADMIN_MANAGE_ROLES.value],
+            builtin=False,
+        )
+        session.add(role)
+        await session.flush()
+        session.add(
+            RoleAssignmentRow(
+                workspace_id=workspace_id,
+                principal_kind="user",
+                principal_id=manager.id,
+                role_id=role.id,
+                scope_type="workspace",
+            )
+        )
+
+    await seed_as_owner(seed)
+    return manager
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.parametrize("slug", sorted(BUILTIN_ROLES))
+async def test_a_built_in_slug_is_reserved_by_name_in_an_unseeded_workspace(
+    database: Database, workspace_id, slug: str
+) -> None:
+    """**Negative.** A built-in slug is refused because of its name, not because a seeded row
+    holds it: in a workspace whose built-in roles were never seeded it is still the 409."""
+    manager = await _a_role_manager_in_an_unseeded_workspace(workspace_id)
+    error = await _refused_creation(database, workspace_id, manager, slug, Permission.MODEL_READ)
+    assert (error.status_code, error.code) == (409, DUPLICATE_ROLE_CODE)
+    assert await _roles_and_events(database, workspace_id, slug) == ([], [])
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.production_seed
+async def test_the_seed_stops_on_a_custom_role_holding_a_built_in_slug(
+    owner_database: Database, workspace_id
+) -> None:
+    """**Negative.** A custom row holding a built-in slug would stand in for the built-in role; the
+    seed refuses to go on rather than skip it as already present."""
+    async with owner_database.unit_of_work() as session:
+        session.add(
+            RoleRow(
+                workspace_id=workspace_id,
+                slug="approver",
+                description="not the built-in",
+                permissions=[Permission.MODEL_READ.value],
+                builtin=False,
+            )
+        )
+    with pytest.raises(rbac.BuiltinSlugTakenError, match="approver"):
+        async with owner_database.unit_of_work() as session:
+            await rbac.seed_builtin_roles(session, workspace_id)
+
+
+@pytest.mark.req("FR-344")
+async def test_the_same_slug_in_another_workspace_is_created(
+    database: Database, workspace_id
+) -> None:
+    """The slug check reads this workspace only: a slug taken in another workspace is free here.
+    A check without the workspace condition would refuse it, and answer whether a slug exists
+    in a workspace the caller cannot see."""
+    admin = _user()
+    elsewhere = new_uuid7()
+    await _assign(database, workspace_id, admin, "admin")
+    await _assign(database, elsewhere, admin, "admin")
+    slug = f"shared_slug_{new_uuid7().hex[-6:]}"
+    await _create_role(database, elsewhere, admin, slug, Permission.MODEL_READ)
+    await _create_role(database, workspace_id, admin, slug, Permission.MODEL_READ)
+    roles, events = await _roles_and_events(database, workspace_id, slug)
+    assert (len(roles), len(events)) == (1, 1)
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.parametrize(
+    "slug",
+    ["approver\n", chr(0x0430) + "pprover_x", "Upper_case", "a", "with space"],
+    ids=["trailing_newline", "cyrillic_a", "upper_case", "too_short", "space"],
+)
+async def test_the_writer_refuses_a_slug_outside_the_pattern(
+    database: Database, workspace_id, slug: str
+) -> None:
+    """**Negative.** The writer checks the slug itself, with a full match: a trailing newline that
+    a `$` anchor lets through, and a Cyrillic letter that looks like a Latin one, are refused with
+    422 naming `slug`, whoever calls it."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    error = await _refused_creation(database, workspace_id, admin, slug, Permission.MODEL_READ)
+    assert (error.status_code, error.code, _fields(error)) == (422, "VALIDATION_FAILED", ["slug"])
+    assert await _roles_and_events(database, workspace_id, slug) == ([], [])
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-348")
+async def test_the_event_names_its_creator_and_the_description(
+    database: Database, workspace_id
+) -> None:
+    """A role is never edited, so its event is the only record of it: the event's actor is the
+    creator, and `after` holds the description beside the slug and the permissions."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"described_{new_uuid7().hex[-6:]}"
+    await _create_role(database, workspace_id, admin, slug, Permission.MODEL_READ)
+    _roles, (event,) = await _roles_and_events(database, workspace_id, slug)
+    assert UUID(str(event.actor["id"])) == admin.id
+    assert (event.after or {}).get("description") == "a custom role"
+
+
+@pytest.mark.req("FR-344")
+async def test_a_permission_listed_twice_is_stored_once(database: Database, workspace_id) -> None:
+    """A role is a set of permissions: a permission listed twice is stored once, and so is its
+    event's list."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"twice_{new_uuid7().hex[-6:]}"
+    await _create_role(
+        database, workspace_id, admin, slug, Permission.MODEL_READ, Permission.MODEL_READ
+    )
+    (role,), (event,) = await _roles_and_events(database, workspace_id, slug)
+    assert role.permissions == ["model:read"]
+    assert (event.after or {}).get("permissions") == ["model:read"]

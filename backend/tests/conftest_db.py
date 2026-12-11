@@ -999,6 +999,20 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "(grant_role, grant_break_glass, ensure_member, ...) as the owner",
     ),
     (
+        "backend/tests/test_rbac.py::"
+        "test_the_seed_writes_the_built_in_admin_with_the_emergency_permission",
+        "DP-22",
+        "runs a production function with no application caller "
+        "(grant_role, grant_break_glass, ensure_member, ...) as the owner",
+    ),
+    (
+        "backend/tests/test_rbac.py::"
+        "test_the_seed_stops_on_a_custom_role_holding_a_built_in_slug",
+        "DP-22",
+        "runs a production function with no application caller "
+        "(grant_role, grant_break_glass, ensure_member, ...) as the owner",
+    ),
+    (
         "backend/tests/test_workspace_members.py::"
         "test_a_realm_login_resolves_to_the_seeded_principal",
         "DP-22",
