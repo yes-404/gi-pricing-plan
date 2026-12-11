@@ -31,6 +31,7 @@ from app.db.models import (
     ApprovalRequestRow,
     AuditEventRow,
     DatasetRow,
+    DeploymentRequestRow,
     EnvironmentRow,
     RoleAssignmentRow,
     RoleRow,
@@ -133,6 +134,31 @@ async def _dataset(
 
     await seed_as_owner(seed)
     return slug, dataset_id
+
+
+async def _deployment_request(
+    database: Database, workspace_id: UUID, environment: tuple[str, UUID]
+) -> ArtifactRef:
+    """The Deployment Request `deployment:<slug>@1`, in review, targeting `environment`."""
+    slug, environment_id = environment
+
+    async def seed(session) -> None:  # type: ignore[no-untyped-def]
+        session.add(
+            DeploymentRequestRow(
+                workspace_id=workspace_id,
+                slug=slug,
+                version=1,
+                environment_id=environment_id,
+                rating_version_ref="rating_version:scope-case@1",
+                status="review",
+                evidence={},
+                change_summary="FR-345 scope table.",
+                submitted_by=new_uuid7(),
+            )
+        )
+
+    await seed_as_owner(seed)
+    return ArtifactRef.parse(f"deployment:{slug}@1")
 
 
 async def _policy(
@@ -250,10 +276,10 @@ async def _two_environments(
         database, workspace_id, [_entry("deployment", env_a[0]), _entry("deployment", env_b[0])]
     )
     request_a = await _request(
-        database, workspace_id, ArtifactRef.parse(f"deployment:{env_a[0]}@1"), env_a[0]
+        database, workspace_id, await _deployment_request(database, workspace_id, env_a), env_a[0]
     )
     request_b = await _request(
-        database, workspace_id, ArtifactRef.parse(f"deployment:{env_b[0]}@1"), env_b[0]
+        database, workspace_id, await _deployment_request(database, workspace_id, env_b), env_b[0]
     )
     return env_a, env_b, request_a, request_b
 
@@ -505,6 +531,63 @@ async def _closed_case(
     wide = await _approver(database, workspace_id, "wide")
     await _grant(database, workspace_id, wide, "deployer")
     assert (await _decide(database, workspace_id, request_id, wide)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+@pytest.mark.parametrize("stored", ["other-environment", "none"])
+async def test_a_deployment_request_is_scoped_by_its_targets_environment_not_its_column(
+    database: Database, workspace_id: UUID, stored: str
+) -> None:
+    """The Environment is the one the Deployment Request targets; the request's own
+    `environment` column is not read for scope, whether it names another Environment or none.
+    A general policy entry matches either column, so only the scope decides."""
+    env_a = await _environment(database, workspace_id, "a")
+    env_b = await _environment(database, workspace_id, "b")
+    await _policy(database, workspace_id, [_entry("deployment")])
+    request_id = await _request(
+        database,
+        workspace_id,
+        await _deployment_request(database, workspace_id, env_a),
+        env_b[0] if stored == "other-environment" else None,
+    )
+
+    at_b = await _approver(database, workspace_id, "at-b")
+    await _grant(
+        database,
+        workspace_id,
+        at_b,
+        "deployer",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_b[1],
+    )
+    await _refused(database, workspace_id, request_id, at_b)
+
+    at_a = await _approver(database, workspace_id, "at-a")
+    await _grant(
+        database,
+        workspace_id,
+        at_a,
+        "deployer",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_a[1],
+    )
+    assert (await _decide(database, workspace_id, request_id, at_a)).status == "approved"
+
+
+@pytest.mark.req("FR-345")
+async def test_a_deployment_request_whose_reference_names_no_deployment_request_has_no_resource(
+    database: Database, workspace_id: UUID
+) -> None:
+    """The column names a real Environment, but the reference names no Deployment Request in
+    this workspace: there is no resource, so only a workspace-wide assignment decides."""
+    env_a = await _environment(database, workspace_id, "a")
+    await _policy(database, workspace_id, [_entry("deployment", env_a[0])])
+    request_id = await _request(
+        database, workspace_id, ArtifactRef.parse(f"deployment:{env_a[0]}@1"), env_a[0]
+    )
+
+    await _closed_case(database, workspace_id, request_id, ScopeType.ENVIRONMENT, env_a[1])
 
 
 @pytest.mark.req("FR-345")

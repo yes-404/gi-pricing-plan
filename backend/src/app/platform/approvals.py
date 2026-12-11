@@ -38,7 +38,7 @@ from app.db.models import (
     ApprovalRequestRow,
     AuditEventRow,
     DatasetRow,
-    EnvironmentRow,
+    DeploymentRequestRow,
     RoleAssignmentRow,
     RoleRow,
 )
@@ -669,16 +669,24 @@ async def approval_resource(
 ) -> rbac.ResourceRef | None:
     """The resource a request is about, for the scope of a role assignment (FR-345).
 
-    A `deployment` request is about the Environment it names, and a `dataset_version` request
-    about the Dataset the version belongs to. Every other approvable type has no scope kind
-    that identifies it, so it has no resource and only a workspace-wide assignment covers it
-    (`rbac._covers`: a scoped assignment covers nothing when there is no resource). A resource
-    that cannot be found has none either, so the check stays closed.
+    A `deployment` request is about the Environment its Deployment Request targets, read from
+    the Deployment Request row its reference names in this workspace: the request's own
+    `environment` column is not read here, so a column that disagrees with the target cannot
+    move the scope. A `dataset_version` request is about the Dataset the version belongs to.
+    Every other approvable type has no scope kind that identifies it, so it has no resource and
+    only a workspace-wide assignment covers it (`rbac._covers`: a scoped assignment covers
+    nothing when there is no resource). A resource that cannot be found has none either, so
+    the check stays closed.
     """
-    if row.artifact_type == "deployment" and row.environment is not None:
+    if row.artifact_type == "deployment":
+        ref = ArtifactRef.parse(row.artifact_ref)
         environment_id = (
             await session.execute(
-                select(EnvironmentRow.id).where(EnvironmentRow.slug == row.environment)
+                select(DeploymentRequestRow.environment_id).where(
+                    DeploymentRequestRow.workspace_id == workspace_id,
+                    DeploymentRequestRow.slug == ref.slug,
+                    DeploymentRequestRow.version == ref.version,
+                )
             )
         ).scalar_one_or_none()
         if environment_id is None:
