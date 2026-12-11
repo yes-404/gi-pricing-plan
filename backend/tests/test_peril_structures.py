@@ -296,6 +296,7 @@ async def _reconciled_through_the_job(database, blob_store, workspace_id, actor,
         reserved = await service.request_reconciliation(
             session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,
@@ -439,6 +440,7 @@ async def test_a_separate_model_layer_that_differs_from_its_excess_model_is_refu
             await service.request_reconciliation(
                 session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
                 tolerance=Decimal("0.02"),
+                exposure_column="exposure_years",
             )
     assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
     detail = refused.value.detail or ""
@@ -462,6 +464,7 @@ async def test_a_zero_tolerance_is_refused(database, blob_store, workspace_id) -
                 actor=actor,
                 structure_id=row.id,
                 tolerance=Decimal("0"),
+                exposure_column="exposure_years",
             )
     assert refused.value.code == "VALIDATION_FAILED"
 
@@ -515,6 +518,7 @@ async def test_perils_on_different_holdouts_are_refused_and_both_are_named(
                 actor=actor,
                 structure_id=row.id,
                 tolerance=Decimal("0.02"),
+                exposure_column="exposure_years",
             )
     assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
     detail = refused.value.detail or ""
@@ -662,6 +666,7 @@ async def test_the_reconcile_job_runs_and_persists_its_verdict(
             actor=actor,
             structure_id=structure_id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,
@@ -738,6 +743,7 @@ async def test_a_failing_reconciliation_is_recorded_and_blocks_review(
             actor=actor,
             structure_id=structure_id,
             tolerance=Decimal("0.02"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,
@@ -799,6 +805,7 @@ async def test_a_reconciled_structure_reaches_review_with_an_approval_request(
             actor=actor,
             structure_id=structure_id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,
@@ -970,6 +977,7 @@ async def test_reconciling_a_structure_whose_model_carries_a_model_offset_is_ref
             actor=actor,
             structure_id=structure_id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         submitted = await job_service.submit(
             session,

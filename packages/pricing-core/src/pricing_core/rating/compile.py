@@ -65,7 +65,12 @@ from pricing_core.modelling.factors import (
     required_model_inputs,
 )
 from pricing_core.modelling.groupings import grouping_ancestors
-from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
+from pricing_core.modelling.loss_treatment import (
+    RouteRole,
+    check_loss_treatment_route,
+    loss_treatment_of,
+    route_model_of,
+)
 from pricing_core.rating.authored import authored_expression_fields
 from pricing_core.rating.inline import inline_mounts, mounted_fragments, selected_purposes
 from pricing_core.rating.ladder import RUNG_ORDER, output_steps_by_name, rung_output_name
@@ -1370,15 +1375,16 @@ def _refuse_loss_treatment_routes(
             PerilStructure, stored_payload(payloads, structure_ref), artifact=structure_ref
         )
         for peril in structure.perils:
-            components = [
-                str(ref)
-                for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model)
-                if ref is not None
-            ]
+            roles: tuple[tuple[ArtifactRef | None, RouteRole], ...] = (
+                (peril.frequency_model, "frequency"),
+                (peril.severity_model, "severity"),
+                (peril.burning_cost_model, "burning_cost"),
+            )
+            components = [(str(ref), role) for ref, role in roles if ref is not None]
             check_loss_treatment_route(
                 f"{structure_ref} peril {peril.peril!r}",
                 peril.large_loss,
-                [(ref, loss_treatment_of(payloads[ref])) for ref in components],
+                [route_model_of(ref, payloads[ref], role) for ref, role in components],
             )
 
 

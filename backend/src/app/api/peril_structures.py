@@ -280,6 +280,7 @@ async def reconcile_peril_structure(
             actor=caller.principal,
             structure_id=structure_id,
             tolerance=body.tolerance,
+            exposure_column=body.exposure_column,
         )
         job = await job_service.submit(
             session,

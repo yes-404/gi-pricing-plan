@@ -48,7 +48,11 @@ from model_schema import (
     Reconciliation,
     new_uuid7,
 )
-from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
+from pricing_core.modelling.loss_treatment import (
+    RouteRole,
+    check_loss_treatment_route,
+    route_model_of,
+)
 from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError
 
@@ -171,6 +175,7 @@ async def request_reconciliation(
     actor: Principal,
     structure_id: UUID,
     tolerance: Decimal,
+    exposure_column: str,
 ) -> PerilStructureRow:
     """Validate a reconciliation request and return the structure (FR-190).
 
@@ -217,7 +222,7 @@ async def request_reconciliation(
     resolved = await _resolve_models(
         session, workspace_id=workspace_id, perils=list(structure.perils)
     )
-    _refuse_loss_treatment_mismatch(structure, resolved)
+    _refuse_loss_treatment_mismatch(structure, resolved, exposure_column=exposure_column)
     _refuse_unshared_holdout(list(resolved.values()))
     return row
 
@@ -687,7 +692,7 @@ def _refuse_unshared_holdout(rows: list[ModelRow]) -> None:
 
 
 def _refuse_loss_treatment_mismatch(
-    structure: PerilStructure, resolved: dict[str, ModelRow]
+    structure: PerilStructure, resolved: dict[str, ModelRow], *, exposure_column: str
 ) -> None:
     """FR-127, FR-189 (ADR-2179): each peril's `large_loss` states its models' own treatment.
 
@@ -701,10 +706,11 @@ def _refuse_loss_treatment_mismatch(
                 f"{structure.slug}@{structure.version} peril {peril.peril!r}",
                 peril.large_loss,
                 [
-                    (str(ref), loss_treatment_of({"spec": resolved[str(ref)].spec}))
-                    for ref in _model_refs(peril)
+                    route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role)
+                    for ref, role in _model_roles(peril)
                 ],
                 method=peril.method,
+                exposure_column=exposure_column,
             )
         except CodedError as exc:
             # By class, through the allow-list: the code and the message `CodedError` carries
@@ -726,16 +732,19 @@ def _model_refs(peril: PerilComponent) -> list[ArtifactRef]:
     and at reconcile, held to the shared holdout, checked by the loss-treatment guard and
     required to be approved, like every other component.
     """
-    return [
-        ref
-        for ref in (
-            peril.frequency_model,
-            peril.severity_model,
-            peril.burning_cost_model,
-            peril.large_loss.excess_model,
-        )
-        if ref is not None
-    ]
+    return [ref for ref, _ in _model_roles(peril)]
+
+
+def _model_roles(peril: PerilComponent) -> list[tuple[ArtifactRef, RouteRole]]:
+    """`_model_refs` with each model's role in the peril, which the loss-treatment guard reads
+    (FR-189, decided 2026-12-11 on #1507)."""
+    roles: tuple[tuple[ArtifactRef | None, RouteRole], ...] = (
+        (peril.frequency_model, "frequency"),
+        (peril.severity_model, "severity"),
+        (peril.burning_cost_model, "burning_cost"),
+        (peril.large_loss.excess_model, "excess"),
+    )
+    return [(ref, role) for ref, role in roles if ref is not None]
 
 
 def _target_status(request_status: ApprovalStatus) -> PerilStructureStatus | None:

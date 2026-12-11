@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -26,10 +26,12 @@ from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
     "ROUTE_CODES",
+    "RouteModel",
     "apply_loss_treatment",
     "check_loss_treatment_route",
     "loss_treatment_of",
     "recovered_amounts",
+    "route_model_of",
     "treated_response",
 ]
 
@@ -244,6 +246,45 @@ def loss_treatment_of(model_payload: Mapping[str, Any]) -> LossTreatment:
         ) from None
 
 
+#: What a model is to the one peril whose route reaches it (`PerilComponent`'s model fields).
+RouteRole = Literal["frequency", "severity", "burning_cost", "excess"]
+
+
+class RouteModel(NamedTuple):
+    """One model a route reaches, as `check_loss_treatment_route` reads it.
+
+    `ref` and `treatment` are what every route carries. Where the route is one peril's, the
+    caller also states the model's `role` in that peril, its declared `response` and the column
+    it declares as its weight (`None` where it declares none): FR-189's `separate_model` arm
+    reads them (decided 2026-12-11 on #1507). A route with no peril (a direct pin, an offset)
+    has no role; a `(ref, treatment)` pair is read as a `RouteModel` with no role.
+    """
+
+    ref: str
+    treatment: LossTreatment
+    role: RouteRole | None = None
+    response: str | None = None
+    weight_column: str | None = None
+
+
+def route_model_of(
+    ref: str, model_payload: Mapping[str, Any], role: RouteRole | None = None
+) -> RouteModel:
+    """A stored model payload as a route reads it: its treatment (`loss_treatment_of`), and its
+    declared `response` and weight column from the same `spec`. The one reader every caller of
+    `check_loss_treatment_route` shares."""
+    spec = model_payload.get("spec", {})
+    weight = spec.get("weight") or {}
+    response = spec.get("response")
+    return RouteModel(
+        ref,
+        loss_treatment_of(model_payload),
+        role,
+        None if response is None else str(response),
+        str(weight["column"]) if weight.get("kind") == "column" and weight.get("column") else None,
+    )
+
+
 def _same_loading(model: float | None, structure: Decimal | None) -> bool:
     """FR-127: the model's loading, in its shortest decimal form, equals the structure's.
 
@@ -272,9 +313,10 @@ def _mismatch(where: str, refs: str, field: str) -> CodedError:
 def check_loss_treatment_route(
     where: str,
     large_loss: LargeLossTreatment | None,
-    models: Sequence[tuple[str, LossTreatment]],
+    models: Sequence[tuple[str, LossTreatment] | RouteModel],
     *,
     method: PerilMethod | None = None,
+    exposure_column: str | None = None,
 ) -> None:
     """FR-127, FR-189: one declaration of a loss treatment prices, and both must agree.
 
@@ -286,9 +328,11 @@ def check_loss_treatment_route(
     `LOSS_TREATMENT_MISMATCH`, naming the field and never a value (NFR-499). A later kind
     adds an arm to the `match`, not a second guard (ADR-2179). `method` is the peril's, where
     the route is one peril's: a `separate_model` peril on the `burning_cost` method is refused
-    naming `method` (FR-189, decided 2026-12-11 on #1507).
+    naming `method` (FR-189, decided 2026-12-11 on #1507). `exposure_column` is the column a
+    reconciliation divides by, where the route is checked for one; compile has none.
     """
-    treated = [(ref, t) for ref, t in models if t.kind != "none"]
+    routed = [m if isinstance(m, RouteModel) else RouteModel(*m) for m in models]
+    treated = [(m.ref, m.treatment) for m in routed if m.treatment.kind != "none"]
     if large_loss is None:
         if treated:
             ref, t = treated[0]
@@ -299,7 +343,7 @@ def check_loss_treatment_route(
                 "Structure that states the same treatment (FR-127, FR-240)",
             )
         return
-    all_refs = ", ".join(ref for ref, _ in models) or "(none)"
+    all_refs = ", ".join(m.ref for m in routed) or "(none)"
     match large_loss.kind:
         case LargeLossKind.NONE | LargeLossKind.FLAT_LOADING:
             if treated:
@@ -319,7 +363,7 @@ def check_loss_treatment_route(
                 # A burning-cost base capped at the attachment caps the row's cost, not each
                 # claim, so base plus a per-claim excess layer is not the loss.
                 raise _mismatch(where, all_refs, "method")
-            _check_separate_model(where, large_loss, models)
+            _check_separate_model(where, large_loss, routed, exposure_column)
         case _:
             # A kind added to the enum and not to this `match` is refused, never priced as if
             # it were `none`: the guard fails closed.
@@ -329,7 +373,8 @@ def check_loss_treatment_route(
 def _check_separate_model(
     where: str,
     large_loss: LargeLossTreatment,
-    models: Sequence[tuple[str, LossTreatment]],
+    models: Sequence[RouteModel],
+    exposure_column: str | None,
 ) -> None:
     """FR-189's `separate_model` arm: one guard for the base stop and the layer (D10).
 
@@ -342,17 +387,17 @@ def _check_separate_model(
     refused, because nothing on it was checked against the layer.
     """
     excess_ref = str(large_loss.excess_model)
-    excess = [t for ref, t in models if ref == excess_ref]
+    excess = [m for m in models if m.ref == excess_ref]
     if not excess:
         raise _mismatch(where, excess_ref, "excess_model")
-    layer = excess[0]
+    layer = excess[0].treatment
     if layer.kind != "excess":
         raise _mismatch(where, excess_ref, "kind")
     if layer.attachment_minor != large_loss.attachment_minor:
         raise _mismatch(where, excess_ref, "attachment_minor")
     if layer.limit_minor != large_loss.limit_minor:
         raise _mismatch(where, excess_ref, "limit_minor")
-    base = [(ref, t) for ref, t in models if ref != excess_ref]
+    base = [(m.ref, m.treatment) for m in models if m.ref != excess_ref]
     stopped = [(ref, t) for ref, t in base if t.kind != "none"]
     if len(stopped) != 1:
         raise _mismatch(where, ", ".join(ref for ref, _ in base) or "(none)", "kind")

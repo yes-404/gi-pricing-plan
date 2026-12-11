@@ -116,6 +116,7 @@ async def _reconciled(
             actor=actor,
             structure_id=structure_id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,
