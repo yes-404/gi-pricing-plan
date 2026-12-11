@@ -86,8 +86,8 @@ async def _insert_role(connection: AsyncConnection, workspace_id: UUID) -> UUID:
     role_id = new_uuid7()
     await connection.execute(
         text(
-            "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
+            "INSERT INTO roles (id, workspace_id, slug, permissions) "
+            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
         ),
         {
             "id": role_id,
@@ -224,8 +224,8 @@ async def test_a_self_emergency_grant_through_grant_break_glass_is_accepted_and_
             role_id = new_uuid7()
             await connection.execute(
                 text(
-                    "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
+                    "INSERT INTO roles (id, workspace_id, slug, permissions) "
+                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
                 ),
                 {
                     "id": role_id,
@@ -385,8 +385,8 @@ async def _at_the_previous_revision_with_a_role_of_a_different_workspace(
             role_id = new_uuid7()
             await connection.execute(
                 text(
-                    "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
+                    "INSERT INTO roles (id, workspace_id, slug, permissions) "
+                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
                 ),
                 {
                     "id": role_id,

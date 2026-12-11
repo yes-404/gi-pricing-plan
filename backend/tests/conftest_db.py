@@ -1351,6 +1351,13 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_refuses_a_database_holding_a_role_whose_slug_breaks_the_pattern",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, a role "
+        "whose slug breaks the pattern, which the upgrade refuses",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
         "test_the_upgrade_marks_an_existing_row_with_no_granter_as_seeded",
         "migration",
         "creates a scratch database at the previous revision and writes, as the owner, a row with "

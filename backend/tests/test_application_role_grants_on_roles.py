@@ -64,8 +64,8 @@ async def _insert_a_role_and_an_assignment(connection: AsyncConnection) -> None:
     role_id, workspace_id = new_uuid7(), new_uuid7()
     await connection.execute(
         text(
-            "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
+            "INSERT INTO roles (id, workspace_id, slug, permissions) "
+            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
         ),
         {
             "id": role_id,

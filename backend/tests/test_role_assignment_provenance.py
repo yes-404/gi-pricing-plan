@@ -5,7 +5,8 @@ database holds four things:
 
 - the application's own role cannot supply `created_at` on `role_assignments` or `roles`: it
   holds `INSERT` on named columns only, so the database sets the time of every row it writes;
-- it cannot set `seeded` either, and holds no `UPDATE` on either table;
+- it cannot set `seeded` either, nor a role's `builtin`, and holds no `UPDATE` on either table;
+- a role's slug matches the slug pattern (`ck_roles_slug_pattern`);
 - every assignment has a granter, or is a seeded row, and a seeded row is never an emergency
   grant (`ck_role_assignments_seeded_or_granted`);
 - an emergency grant expires after it is created and at most `MAX_BREAK_GLASS_HOURS` after
@@ -62,6 +63,7 @@ LOGIN_ROLE = "gip_app_login"
 
 PROVENANCE_CHECK = "ck_role_assignments_seeded_or_granted"
 BOUND_CHECK = "ck_role_assignments_break_glass_within_eight_hours"
+SLUG_CHECK = "ck_roles_slug_pattern"
 
 #: The columns the application's role holds no `UPDATE` on (the acceptance's addition (ii)).
 NO_UPDATE = (
@@ -77,6 +79,7 @@ NO_INSERT = (
     ("role_assignments", "seeded"),
     ("role_assignments", "created_at"),
     ("roles", "created_at"),
+    ("roles", "builtin"),
 )
 
 
@@ -115,12 +118,17 @@ async def _insert_role(
     *,
     slug: str | None = None,
     created_at: bool = False,
+    builtin: bool | None = None,
 ) -> UUID:
+    """A role naming `id, workspace_id, slug, permissions`, and `created_at` or `builtin` only
+    when asked: the application's insert names neither, and the database fills both."""
     role_id = new_uuid7()
-    columns = "id, workspace_id, slug, permissions, builtin" + (
-        ", created_at" if created_at else ""
-    )
-    values = ":id, :ws, :slug, CAST(:perms AS jsonb), false" + (", now()" if created_at else "")
+    columns = "id, workspace_id, slug, permissions"
+    values = ":id, :ws, :slug, CAST(:perms AS jsonb)"
+    if created_at:
+        columns, values = f"{columns}, created_at", f"{values}, now()"
+    if builtin is not None:
+        columns, values = f"{columns}, builtin", f"{values}, :builtin"
     await connection.execute(
         text(f"INSERT INTO roles ({columns}) VALUES ({values})"),
         {
@@ -128,6 +136,7 @@ async def _insert_role(
             "ws": workspace_id,
             "slug": slug or f"provenance_{secrets.token_hex(4)}",
             "perms": json.dumps([permission.value]),
+            **({} if builtin is None else {"builtin": builtin}),
         },
     )
     return role_id
@@ -413,6 +422,42 @@ async def test_the_application_cannot_update_the_provenance_columns(database: Da
     }
 
 
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-348")
+@pytest.mark.parametrize("builtin", [True, False], ids=["true", "false"])
+async def test_the_application_cannot_write_builtin(database: Database, builtin: bool) -> None:
+    """T-G7. On the application's connection, a role naming `builtin` is refused with `42501`,
+    `true` or `false`: the application cannot write a built-in role (#1494 comment 7634429136,
+    point 2)."""
+
+    async def work(connection: AsyncConnection) -> str | None:
+        return await _refused(
+            connection, lambda c: _insert_role(c, new_uuid7(), builtin=builtin)
+        )
+
+    assert await _as_the_application(database, work) == "42501"
+
+
+@pytest.mark.req("FR-344")
+async def test_a_role_naming_neither_builtin_nor_created_at_is_accepted_and_is_not_built_in(
+    database: Database,
+) -> None:
+    """T-G8. The application's role insert names neither column; the database makes it a custom
+    role (`builtin` defaults to `false`) and sets its time."""
+
+    async def work(connection: AsyncConnection) -> tuple[bool, bool]:
+        role_id = await _insert_role(connection, new_uuid7())
+        row = (
+            await connection.execute(
+                text("SELECT builtin, created_at = now() FROM roles WHERE id = :id"),
+                {"id": role_id},
+            )
+        ).one()
+        return bool(row[0]), bool(row[1])
+
+    assert await _as_the_application(database, work) == (False, True)
+
+
 # --- the provenance check and the bound (proof 2) ----------------------------------------------
 
 
@@ -591,27 +636,40 @@ async def test_each_check_and_its_upgrade_count_are_one_expression() -> None:
     The stored definition is compared with the constant as PostgreSQL normalises it: the
     constant is added to a temporary copy of the table and both definitions are read back."""
     migration = _migration()
-    constants = {PROVENANCE_CHECK: migration.PROVENANCE, BOUND_CHECK: migration.BOUND}
+    constants = {
+        PROVENANCE_CHECK: ("role_assignments", migration.PROVENANCE),
+        BOUND_CHECK: ("role_assignments", migration.BOUND),
+        SLUG_CHECK: ("roles", migration.SLUG),
+    }
 
     async def read(session: AsyncSession) -> dict[str, tuple[str, str]]:
-        await session.execute(
-            text("CREATE TEMPORARY TABLE probe (LIKE role_assignments) ON COMMIT DROP")
-        )
-        found = {}
-        for name, expression in constants.items():
+        for table in ("role_assignments", "roles"):
             await session.execute(
-                text(f"ALTER TABLE probe ADD CONSTRAINT probe_{name[:40]} CHECK ({expression})")
+                text(f"CREATE TEMPORARY TABLE probe_{table} (LIKE {table}) ON COMMIT DROP")
+            )
+        found = {}
+        for name, (table, expression) in constants.items():
+            await session.execute(
+                text(
+                    f"ALTER TABLE probe_{table} ADD CONSTRAINT probe_{name[:40]} "
+                    f"CHECK ({expression})"
+                )
             )
             stored, probed = (
                 await session.execute(
                     text(
                         "SELECT "
                         "(SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-                        " WHERE conname = :name AND conrelid = 'role_assignments'::regclass), "
+                        " WHERE conname = :name AND conrelid = CAST(:table AS regclass)), "
                         "(SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-                        " WHERE conname = :probe AND conrelid = 'probe'::regclass)"
+                        " WHERE conname = :probe AND conrelid = CAST(:probe_table AS regclass))"
                     ),
-                    {"name": name, "probe": f"probe_{name[:40]}"},
+                    {
+                        "name": name,
+                        "table": table,
+                        "probe": f"probe_{name[:40]}",
+                        "probe_table": f"probe_{table}",
+                    },
                 )
             ).one()
             found[name] = (stored, probed)
@@ -627,6 +685,7 @@ async def test_each_check_and_its_upgrade_count_are_one_expression() -> None:
         + migration.PROVENANCE.replace("seeded", migration.SEEDED_BY_BACKFILL)
         + ")",
         f"SELECT count(*) FROM role_assignments WHERE NOT ({migration.BOUND})",
+        f"SELECT count(*) FROM roles WHERE NOT ({migration.SLUG})",
     ]
     assert migration.PROVENANCE.count("seeded") == 1
 
@@ -699,7 +758,7 @@ async def _state(scratch: str) -> dict[str, Any]:
             (
                 await connection.execute(
                     text("SELECT conname FROM pg_constraint WHERE conname = ANY(:names)"),
-                    {"names": [PROVENANCE_CHECK, BOUND_CHECK]},
+                    {"names": [PROVENANCE_CHECK, BOUND_CHECK, SLUG_CHECK]},
                 )
             ).scalars()
         )
@@ -732,7 +791,26 @@ async def _state(scratch: str) -> dict[str, Any]:
                     {"role": APP_ROLE, "table": table},
                 )
             ).scalar_one()
-        return {"checks": checks, "seeded": bool(seeded), "rights": rights}
+        rights["roles.builtin INSERT"] = (
+            await connection.execute(
+                text("SELECT has_column_privilege(:role, 'roles', 'builtin', 'INSERT')"),
+                {"role": APP_ROLE},
+            )
+        ).scalar_one()
+        builtin_default = (
+            await connection.execute(
+                text(
+                    "SELECT column_default FROM information_schema.columns "
+                    "WHERE table_name = 'roles' AND column_name = 'builtin'"
+                )
+            )
+        ).scalar_one()
+        return {
+            "checks": checks,
+            "seeded": bool(seeded),
+            "builtin_default": builtin_default,
+            "rights": rights,
+        }
 
     state: dict[str, Any] = await _as_the_owner(scratch, read)
     return state
@@ -741,7 +819,9 @@ async def _state(scratch: str) -> dict[str, Any]:
 _BEFORE = {
     "checks": set(),
     "seeded": False,
+    "builtin_default": None,
     "rights": {
+        "roles.builtin INSERT": True,
         "roles INSERT": True,
         "roles UPDATE": False,
         "roles.id INSERT": True,
@@ -753,9 +833,11 @@ _BEFORE = {
     },
 }
 _AFTER = {
-    "checks": {PROVENANCE_CHECK, BOUND_CHECK},
+    "checks": {PROVENANCE_CHECK, BOUND_CHECK, SLUG_CHECK},
     "seeded": True,
+    "builtin_default": "false",
     "rights": {
+        "roles.builtin INSERT": False,
         "roles INSERT": False,
         "roles UPDATE": False,
         "roles.id INSERT": True,
@@ -775,7 +857,8 @@ async def _at_the_previous_revision_with(scratch: str, **columns: Any) -> UUID:
 
     async def write(connection: AsyncConnection) -> UUID:
         workspace = new_uuid7()
-        role_id = await _insert_role(connection, workspace)
+        # The previous revision gives `builtin` no server default: the owner names it.
+        role_id = await _insert_role(connection, workspace, builtin=False)
         return await _insert_assignment(
             connection, workspace_id=workspace, role_id=role_id, **columns
         )
@@ -861,7 +944,7 @@ async def test_the_upgrade_marks_an_existing_row_with_no_granter_as_seeded(
 
     async def write(connection: AsyncConnection) -> UUID:
         workspace = new_uuid7()
-        role_id = await _insert_role(connection, workspace)
+        role_id = await _insert_role(connection, workspace, builtin=False)
         return await _insert_assignment(
             connection, workspace_id=workspace, role_id=role_id, granted_by=new_uuid7()
         )
@@ -1064,3 +1147,58 @@ async def test_the_run_reports_an_assignment_neither_seeded_nor_granted(
     finally:
         await scratch.dispose()
     assert ("RA2", f"role_assignment:{assignment_id}") in _assignment_rules(report)
+
+
+# --- the slug's pattern (#1494 comment 7634429136, point 2) ------------------------------------
+
+
+@pytest.mark.req("FR-344")
+async def test_the_database_refuses_a_role_whose_slug_breaks_the_pattern() -> None:
+    """T-C1. As the owner, who holds every column: a slug with a trailing newline, an upper-case
+    letter, or a single letter is refused by the slug check (`23514`); the built-in slugs are the
+    control, and are accepted."""
+    bad = ["approver\n", "A_upper", "a"]
+
+    async def seed(session: AsyncSession) -> list[str | None]:
+        workspace = new_uuid7()
+        outcomes: list[str | None] = []
+        for slug in [*bad, "approver", "pricing_actuary"]:
+            try:
+                async with session.begin_nested():
+                    await _insert_role(session, workspace, slug=slug, builtin=False)
+            except DBAPIError as exc:
+                outcomes.append(_sqlstate(exc))
+            else:
+                outcomes.append(None)
+        return outcomes
+
+    assert await seed_as_owner(seed) == ["23514", "23514", "23514", None, None]
+
+
+@pytest.mark.req("FR-344")
+async def test_the_upgrade_refuses_a_database_holding_a_role_whose_slug_breaks_the_pattern(
+    scratch_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T-U5. At the previous revision the owner writes a role whose slug breaks the pattern. The
+    upgrade fails naming the slug rule and its count, names nothing of the row, and changes
+    nothing."""
+    monkeypatch.setenv("GIP_MIGRATION_DATABASE_URL", scratch_database)
+    await _alembic(command.upgrade, _alembic_config(), PREVIOUS_REVISION)
+
+    async def write(connection: AsyncConnection) -> UUID:
+        return await _insert_role(connection, new_uuid7(), slug="Not A Slug", builtin=False)
+
+    role_id = await _as_the_owner(scratch_database, write)
+    message = await _upgrade_refused(scratch_database)
+    rule = (
+        "rule 'a role's slug is a lower-case letter, then 1 to 62 lower-case letters, digits or "
+        "underscores'"
+    )
+    assert f"{rule}: 1 existing row(s) do not hold" in message, message
+    assert "Not A Slug" not in message, message
+    assert str(role_id) not in message, message
+    assert (
+        await _scalar(scratch_database, "SELECT version_num FROM alembic_version")
+        == PREVIOUS_REVISION
+    )
+    assert await _state(scratch_database) == _BEFORE

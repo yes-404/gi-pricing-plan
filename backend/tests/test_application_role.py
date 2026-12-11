@@ -436,7 +436,7 @@ EXPECTED_GRANTS: dict[str, tuple[set[str], dict[str, set[str]]]] = {
         "break_glass",
         "revoked_at",
     ),
-    "roles": _i("id", "workspace_id", "slug", "description", "permissions", "builtin"),
+    "roles": _i("id", "workspace_id", "slug", "description", "permissions"),
     "routing_rules": _A,
     "scoring_traces": ({"SELECT", "INSERT", "DELETE"}, {}),
     "service_accounts": _A,
