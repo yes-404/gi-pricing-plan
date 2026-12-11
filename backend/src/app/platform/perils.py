@@ -704,6 +704,7 @@ def _refuse_loss_treatment_mismatch(
                     (str(ref), loss_treatment_of({"spec": resolved[str(ref)].spec}))
                     for ref in _model_refs(peril)
                 ],
+                method=peril.method,
             )
         except CodedError as exc:
             # By class, through the allow-list: the code and the message `CodedError` carries

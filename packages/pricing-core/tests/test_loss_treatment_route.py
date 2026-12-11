@@ -757,3 +757,33 @@ def test_a_separate_model_route_that_does_not_reach_its_excess_model_is_a_mismat
     message = _mismatch_of(_agreeing()[:2])
     assert _EXCESS_REF in message
     assert "(excess_model differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_peril_on_the_burning_cost_method_is_a_mismatch() -> None:
+    """Decided 2026-12-11 (#1507): a burning-cost base `capped` at the attachment caps the ROW's
+    cost, not each claim, so it does not pair with an excess layer cut per claim. One row of two
+    claims averaging 100 000, attachment 60 000: base 60 000 plus excess 80 000 is 140 000, the
+    loss 200 000. Refused naming `method`, before anything else is compared."""
+    from model_schema import PerilMethod
+
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1", _separate(),
+            [("model:bc@1", _treatment(1.0, cap=_ATTACH)), (_EXCESS_REF, _excess())],
+            method=PerilMethod.BURNING_COST,
+        )
+    message = str(caught.value)
+    assert "(method differs)" in message
+    assert str(_ATTACH) not in message
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_peril_on_the_frequency_severity_method_is_not_refused_for_it() -> None:
+    from model_schema import PerilMethod
+
+    check_loss_treatment_route(
+        "peril 'AD' of peril_structure:p@1", _separate(), _agreeing(),
+        method=PerilMethod.FREQUENCY_SEVERITY,
+    )

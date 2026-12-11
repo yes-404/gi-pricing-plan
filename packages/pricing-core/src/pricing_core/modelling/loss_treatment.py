@@ -21,7 +21,7 @@ import polars as pl
 from pydantic import ValidationError
 
 from model_schema import LossTreatment, ModelSpecCommon, ResponseKind
-from model_schema.perils import LargeLossKind, LargeLossTreatment
+from model_schema.perils import LargeLossKind, LargeLossTreatment, PerilMethod
 from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
@@ -273,6 +273,8 @@ def check_loss_treatment_route(
     where: str,
     large_loss: LargeLossTreatment | None,
     models: Sequence[tuple[str, LossTreatment]],
+    *,
+    method: PerilMethod | None = None,
 ) -> None:
     """FR-127, FR-189: one declaration of a loss treatment prices, and both must agree.
 
@@ -282,7 +284,9 @@ def check_loss_treatment_route(
     a GLM offset): a model with a treatment is refused there, `LOSS_TREATMENT_DIRECT_PIN`.
     Under a structure the kind, `cap_minor` and the loading must be the same, else
     `LOSS_TREATMENT_MISMATCH`, naming the field and never a value (NFR-499). A later kind
-    adds an arm to the `match`, not a second guard (ADR-2179).
+    adds an arm to the `match`, not a second guard (ADR-2179). `method` is the peril's, where
+    the route is one peril's: a `separate_model` peril on the `burning_cost` method is refused
+    naming `method` (FR-189, decided 2026-12-11 on #1507).
     """
     treated = [(ref, t) for ref, t in models if t.kind != "none"]
     if large_loss is None:
@@ -311,6 +315,10 @@ def check_loss_treatment_route(
             if not _same_loading(t.restoration_loading, large_loss.restoration_loading):
                 raise _mismatch(where, ref, "restoration_loading")
         case LargeLossKind.SEPARATE_MODEL:
+            if method is PerilMethod.BURNING_COST:
+                # A burning-cost base capped at the attachment caps the row's cost, not each
+                # claim, so base plus a per-claim excess layer is not the loss.
+                raise _mismatch(where, all_refs, "method")
             _check_separate_model(where, large_loss, models)
         case _:
             # A kind added to the enum and not to this `match` is refused, never priced as if
