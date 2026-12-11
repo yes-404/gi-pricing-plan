@@ -82,18 +82,24 @@ def _sqlstate(refused: DBAPIError) -> str | None:
     )
 
 
-async def _insert_role(connection: AsyncConnection, workspace_id: UUID) -> UUID:
+async def _insert_role(
+    connection: AsyncConnection, workspace_id: UUID, *, builtin: bool | None = None
+) -> UUID:
+    """`builtin` is named only when given: at head the application holds no INSERT on it and
+    the database fills it; at a revision before 7ab12bb34b7d it has no default, so it is named."""
     role_id = new_uuid7()
+    columns = "id, workspace_id, slug, permissions"
+    values = ":id, :ws, :slug, CAST(:perms AS jsonb)"
+    if builtin is not None:
+        columns, values = f"{columns}, builtin", f"{values}, :builtin"
     await connection.execute(
-        text(
-            "INSERT INTO roles (id, workspace_id, slug, permissions) "
-            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
-        ),
+        text(f"INSERT INTO roles ({columns}) VALUES ({values})"),
         {
             "id": role_id,
             "ws": workspace_id,
             "slug": f"workspace_check_{secrets.token_hex(4)}",
             "perms": json.dumps([_PERMISSION.value]),
+            **({} if builtin is None else {"builtin": builtin}),
         },
     )
     return role_id
@@ -385,8 +391,8 @@ async def _at_the_previous_revision_with_a_role_of_a_different_workspace(
             role_id = new_uuid7()
             await connection.execute(
                 text(
-                    "INSERT INTO roles (id, workspace_id, slug, permissions) "
-                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
+                    "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
+                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
                 ),
                 {
                     "id": role_id,
@@ -529,7 +535,7 @@ async def test_the_upgrade_refuses_a_database_holding_a_row_either_rule_refuses(
     principals = (new_uuid7(), new_uuid7())
 
     async def write(connection: AsyncConnection) -> list[UUID]:
-        role_id = await _insert_role(connection, role_workspace)
+        role_id = await _insert_role(connection, role_workspace, builtin=False)
         first = await _insert_assignment(
             connection,
             workspace_id=other_workspace,
@@ -588,7 +594,7 @@ async def test_the_upgrade_accepts_a_database_holding_a_self_emergency_grant(
     workspace, principal = new_uuid7(), new_uuid7()
 
     async def write(connection: AsyncConnection) -> None:
-        role_id = await _insert_role(connection, workspace)
+        role_id = await _insert_role(connection, workspace, builtin=False)
         await _insert_assignment(
             connection,
             workspace_id=workspace,
