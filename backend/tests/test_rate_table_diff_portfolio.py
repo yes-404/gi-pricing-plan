@@ -632,7 +632,7 @@ async def _rating_only_caller(database: Database, workspace_id: UUID) -> dict[st
 
     async def seed(session: AsyncSession) -> None:
         role = RoleRow(
-            workspace_id=workspace_id, slug=f"rating-only-{uuid4().hex[:6]}",
+            workspace_id=workspace_id, slug=f"rating_only_{uuid4().hex[:6]}",
             description="rating:read only", permissions=["rating:read"], builtin=False,
         )
         session.add(role)

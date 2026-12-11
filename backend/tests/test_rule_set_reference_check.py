@@ -259,7 +259,7 @@ async def test_a_reference_whose_dataset_the_caller_holds_other_read_permissions
         ).scalar_one()
         other_reads = RoleRow(
             workspace_id=workspace_id,
-            slug="other-reads",
+            slug="other_reads",
             permissions=["model:read", "rating:read", "audit:read", "job:read", "settings:read"],
         )
         session.add(other_reads)
