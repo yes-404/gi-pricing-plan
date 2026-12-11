@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 from backend.tests.conftest_db import seed_as_owner
-from sqlalchemy import event, select
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditEventRow, RoleAssignmentRow, RoleRow, ServiceAccountRow
@@ -1221,3 +1221,37 @@ async def test_a_permission_listed_twice_is_stored_once(database: Database, work
     (role,), (event,) = await _roles_and_events(database, workspace_id, slug)
     assert role.permissions == ["model:read"]
     assert (event.after or {}).get("permissions") == ["model:read"]
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-348")
+async def test_a_role_is_created_on_the_applications_own_connection(
+    database: Database, workspace_id
+) -> None:
+    """The creation runs where production runs it: as the login role with the application's role
+    in force, never as the owner. What the database lets the application write is decided on this
+    connection, so a column the writer names and the application may not insert is refused here
+    and nowhere else."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"as_the_app_{new_uuid7().hex[-6:]}"
+    async with database.unit_of_work() as session:
+        identity = (
+            await session.execute(
+                text(
+                    "SELECT current_user, session_user, pg_has_role(current_user, 'gip_app', "
+                    "'USAGE')"
+                )
+            )
+        ).one()
+        assert tuple(identity) == ("gip_app_login", "gip_app_login", True)
+        await rbac.create_role(
+            session,
+            workspace_id=workspace_id,
+            creator=admin,
+            slug=slug,
+            description=None,
+            permissions=[Permission.MODEL_READ],
+        )
+    roles, events = await _roles_and_events(database, workspace_id, slug)
+    assert (len(roles), len(events)) == (1, 1)
