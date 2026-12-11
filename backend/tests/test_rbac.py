@@ -3,9 +3,11 @@ FR-349)."""
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from backend.tests.conftest_db import seed_as_owner
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditEventRow, RoleAssignmentRow, RoleRow, ServiceAccountRow
@@ -731,3 +733,215 @@ def test_no_builtin_role_holds_custom_objective_author() -> None:
     without a decision behind it, so an Admin grants it explicitly."""
     for slug, permissions in BUILTIN_ROLES.items():
         assert Permission.CUSTOM_OBJECTIVE_AUTHOR not in permissions, slug
+
+
+# -- creating a role (FR-344, FR-348) ---------------------------------------------------
+
+
+class _RollbackError(Exception):
+    """Raised inside a unit of work to show the role and its event leave together."""
+
+
+async def _create_role(
+    database: Database, workspace_id, creator: Principal, slug: str, *permissions: Permission
+) -> None:
+    async with database.unit_of_work() as session:
+        await rbac.create_role(
+            session,
+            workspace_id=workspace_id,
+            creator=creator,
+            slug=slug,
+            description="a custom role",
+            permissions=list(permissions),
+        )
+
+
+async def _roles_and_events(
+    database: Database, workspace_id, slug: str
+) -> tuple[list[RoleRow], list[AuditEventRow]]:
+    async with database.session() as session:
+        roles = (
+            await session.execute(
+                select(RoleRow).where(RoleRow.workspace_id == workspace_id, RoleRow.slug == slug)
+            )
+        ).scalars().all()
+        events = (
+            await session.execute(
+                select(AuditEventRow).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "role.created",
+                    AuditEventRow.entity_ref == f"role:{slug}@1",
+                )
+            )
+        ).scalars().all()
+    return list(roles), list(events)
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-348")
+@pytest.mark.parametrize("leg", ["commit", "rollback"])
+async def test_creating_a_role_writes_its_event_in_its_transaction(
+    database: Database, workspace_id, leg: str
+) -> None:
+    """One `role.created` event with the slug and the permissions on commit; no role and no event
+    when the unit of work raises after the call."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"claims_reviewer_{new_uuid7().hex[-6:]}"
+
+    if leg == "rollback":
+        with pytest.raises(_RollbackError):  # noqa: PT012
+            async with database.unit_of_work() as session:
+                await rbac.create_role(
+                    session,
+                    workspace_id=workspace_id,
+                    creator=admin,
+                    slug=slug,
+                    description=None,
+                    permissions=[Permission.DATASET_READ],
+                )
+                raise _RollbackError
+        assert await _roles_and_events(database, workspace_id, slug) == ([], [])
+        return
+
+    await _create_role(
+        database, workspace_id, admin, slug, Permission.MODEL_READ, Permission.DATASET_READ
+    )
+    roles, events = await _roles_and_events(database, workspace_id, slug)
+    (role,) = roles
+    (event,) = events
+    assert role.builtin is False
+    assert role.permissions == sorted(["dataset:read", "model:read"])
+    assert (event.after or {}).get("slug") == slug
+    assert (event.after or {}).get("permissions") == sorted(["dataset:read", "model:read"])
+
+
+@pytest.mark.req("FR-344")
+async def test_a_custom_role_confers_exactly_its_permissions_once_assigned(
+    database: Database, workspace_id
+) -> None:
+    """Control: the role goes through the existing `grant_role`, and what the grantee holds is what
+    the role lists, nothing more."""
+    admin, grantee = _user(), _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"data_reader_{new_uuid7().hex[-6:]}"
+    await _create_role(database, workspace_id, admin, slug, Permission.DATASET_READ)
+    async with database.unit_of_work() as session:
+        await rbac.grant_role(
+            session,
+            workspace_id=workspace_id,
+            granter=admin,
+            principal_kind="user",
+            principal_id=grantee.id,
+            role_slug=slug,
+        )
+    async with database.session() as session:
+        held = await rbac.effective_permissions(
+            session, workspace_id=workspace_id, principal=grantee
+        )
+    assert held == frozenset({Permission.DATASET_READ})
+
+
+@pytest.mark.req("FR-344")
+async def test_creating_a_role_leaves_the_built_in_roles_as_they_were(
+    database: Database, workspace_id
+) -> None:
+    """Control: the built-in rows are the same before and after a creation."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+
+    async def builtin_rows() -> dict[str, list[str]]:
+        async with database.session() as session:
+            rows = (
+                await session.execute(
+                    select(RoleRow).where(
+                        RoleRow.workspace_id == workspace_id, RoleRow.builtin.is_(True)
+                    )
+                )
+            ).scalars().all()
+        return {row.slug: list(row.permissions) for row in rows}
+
+    before = await builtin_rows()
+    await _create_role(
+        database, workspace_id, admin, f"extra_{new_uuid7().hex[-6:]}", Permission.MODEL_READ
+    )
+    assert before
+    assert await builtin_rows() == before
+
+
+@pytest.mark.req("FR-344")
+@pytest.mark.req("FR-343")
+async def test_creating_a_role_without_manage_roles_is_refused_and_stores_nothing(
+    database: Database, workspace_id
+) -> None:
+    """The permission is checked first, so a caller without it learns nothing about the slug."""
+    caller = _user()
+    await _assign(database, workspace_id, caller, "analyst")
+    slug = f"never_stored_{new_uuid7().hex[-6:]}"
+    with pytest.raises(PermissionDeniedError):
+        await _create_role(database, workspace_id, caller, slug, Permission.MODEL_READ)
+    assert await _roles_and_events(database, workspace_id, slug) == ([], [])
+
+
+#: The code a duplicate role slug answers with (FR-344; the catalogue names each "already" refusal).
+DUPLICATE_ROLE_CODE = "ROLE_ALREADY_EXISTS"
+
+
+@pytest.mark.req("FR-344")
+async def test_creating_a_role_never_writes_its_created_at(
+    database: Database, workspace_id
+) -> None:
+    """The server owns a role's time: the INSERT `create_role` sends names no `created_at`."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    statements: list[str] = []
+
+    def capture(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        if statement.lstrip().upper().startswith("INSERT INTO ROLES"):
+            statements.append(statement)
+
+    engine = database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        await _create_role(
+            database, workspace_id, admin, f"timed_{new_uuid7().hex[-6:]}", Permission.MODEL_READ
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    (insert,) = statements
+    # Only the column list counts: a `RETURNING` clause may read the server's value back.
+    columns = insert.split(")", 1)[0]
+    assert "INSERT INTO roles (" in insert
+    assert "created_at" not in columns
+
+
+@pytest.mark.req("FR-344")
+async def test_two_concurrent_creations_of_one_slug_store_one_role_and_refuse_the_other(
+    database: Database, workspace_id
+) -> None:
+    """The second creation reads the slug as free, then waits on the first's unique-index entry;
+    when the first commits it is refused with the duplicate's 409, not a database error."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    slug = f"raced_{new_uuid7().hex[-6:]}"
+
+    async def second() -> None:
+        await _create_role(database, workspace_id, admin, slug, Permission.MODEL_READ)
+
+    async with database.unit_of_work() as session:
+        await rbac.create_role(
+            session,
+            workspace_id=workspace_id,
+            creator=admin,
+            slug=slug,
+            description=None,
+            permissions=[Permission.MODEL_READ],
+        )
+        waiting = asyncio.create_task(second())
+        await asyncio.sleep(0.5)
+        assert not waiting.done(), "the second creation did not wait on the first's row"
+    with pytest.raises(PlatformError) as refused:
+        await waiting
+    assert (refused.value.status_code, refused.value.code) == (409, DUPLICATE_ROLE_CODE)
+    roles, events = await _roles_and_events(database, workspace_id, slug)
+    assert (len(roles), len(events)) == (1, 1)
