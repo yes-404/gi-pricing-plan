@@ -468,6 +468,7 @@ def _check(model_loading: float, structure_loading: str, cap: int = 10000) -> No
         "peril 'AD' of peril_structure:p@1",
         large_loss("capped", cap, structure_loading),
         [("model:m@1", _treatment(model_loading))],
+        exposure_column=None,
     )
 
 
@@ -507,7 +508,10 @@ def test_loadings_that_differ_as_decimals_are_a_mismatch(
 @pytest.mark.req("FR-127")
 def test_a_model_loading_below_one_is_priced_by_no_route() -> None:
     with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: "):
-        check_loss_treatment_route("step 's'", None, [("model:m@1", _treatment(0.9))])
+        check_loss_treatment_route(
+            "step 's'", None, [("model:m@1", _treatment(0.9))],
+            exposure_column=None,
+        )
 
 
 # --- the arms of the guard, one test per arm (each fails under the arm's own mutation) --------
@@ -528,6 +532,7 @@ def test_a_flat_loading_structure_over_untreated_models_is_accepted() -> None:
             "peril 'AD' of peril_structure:p@1",
             _flat_loading(),
             [("model:a@1", LossTreatment()), ("model:b@1", LossTreatment())],
+            exposure_column=None,
         )
     except CodedError as exc:
         refusal = str(exc)
@@ -542,6 +547,7 @@ def test_a_flat_loading_structure_over_a_treated_model_is_a_mismatch() -> None:
             "peril 'AD' of peril_structure:p@1",
             _flat_loading(),
             [("model:a@1", _treatment(1.15)), ("model:b@1", LossTreatment())],
+            exposure_column=None,
         )
     assert "(kind differs)" in str(caught.value)
     assert "model:a@1" in str(caught.value)
@@ -556,6 +562,7 @@ def test_a_capped_structure_over_two_treated_models_is_a_mismatch() -> None:
             "peril 'AD' of peril_structure:p@1",
             large_loss("capped", 10000, "1.15"),
             [("model:a@1", _treatment(1.15)), ("model:b@1", _treatment(1.15))],
+            exposure_column=None,
         )
     assert "model:a@1" in str(caught.value)
     assert "model:b@1" in str(caught.value)
@@ -575,6 +582,7 @@ def test_a_large_loss_kind_the_guard_does_not_know_is_refused_not_priced() -> No
             "peril 'AD' of peril_structure:p@1",
             unknown,  # type: ignore[arg-type]
             [("model:a@1", LossTreatment())],
+            exposure_column=None,
         )
     assert "(kind differs)" in str(caught.value)
 
@@ -660,7 +668,10 @@ def _excess(attachment: int = _ATTACH, limit: int | None = None) -> LossTreatmen
 def _separate_check(
     models: list[tuple[str, LossTreatment]], limit: int | None = None
 ) -> None:
-    check_loss_treatment_route("peril 'AD' of peril_structure:p@1", _separate(limit), models)
+    check_loss_treatment_route(
+        "peril 'AD' of peril_structure:p@1", _separate(limit), models,
+        exposure_column=None,
+    )
 
 
 def _agreeing(
@@ -773,6 +784,7 @@ def test_a_separate_model_peril_on_the_burning_cost_method_is_a_mismatch() -> No
             "peril 'AD' of peril_structure:p@1", _separate(),
             [("model:bc@1", _treatment(1.0, cap=_ATTACH)), (_EXCESS_REF, _excess())],
             method=PerilMethod.BURNING_COST,
+            exposure_column=None,
         )
     message = str(caught.value)
     assert "(method differs)" in message
@@ -793,6 +805,7 @@ def test_the_method_is_compared_before_any_other_field() -> None:
                 (_EXCESS_REF, _excess(attachment=_ATTACH + 1)),
             ],
             method=PerilMethod.BURNING_COST,
+            exposure_column=None,
         )
     message = str(caught.value)
     assert "(method differs)" in message
@@ -806,4 +819,5 @@ def test_a_separate_model_peril_on_the_frequency_severity_method_is_not_refused_
     check_loss_treatment_route(
         "peril 'AD' of peril_structure:p@1", _separate(), _agreeing(),
         method=PerilMethod.FREQUENCY_SEVERITY,
+        exposure_column=None,
     )

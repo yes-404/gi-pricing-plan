@@ -1366,7 +1366,9 @@ def _refuse_loss_treatment_routes(
         if step.model_ref is not None:
             ref = str(step.model_ref)
             check_loss_treatment_route(
-                f"step {step.step_id!r}", None, [(ref, loss_treatment_of(payloads[ref]))]
+                f"step {step.step_id!r}", None, [(ref, loss_treatment_of(payloads[ref]))],
+                # A route with no structure: the weight rule does not arise.
+                exposure_column=None,
             )
             continue
         assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
@@ -1385,6 +1387,8 @@ def _refuse_loss_treatment_routes(
                 f"{structure_ref} peril {peril.peril!r}",
                 peril.large_loss,
                 [route_model_of(ref, payloads[ref], role) for ref, role in components],
+                # No reconciliation column is known at compile; slice 6 gives it one.
+                exposure_column=None,
             )
 
 
@@ -1397,7 +1401,9 @@ def _refuse_offset_loss_treatment(payloads: Mapping[str, Any]) -> None:
         if source is None:
             continue
         check_loss_treatment_route(
-            f"{consumer} (offset)", None, [(str(source), loss_treatment_of(payloads[str(source)]))]
+            f"{consumer} (offset)", None, [(str(source), loss_treatment_of(payloads[str(source)]))],
+            # A route with no structure: the weight rule does not arise.
+            exposure_column=None,
         )
 
 

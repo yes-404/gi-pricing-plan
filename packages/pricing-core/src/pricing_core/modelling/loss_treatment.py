@@ -316,7 +316,7 @@ def check_loss_treatment_route(
     models: Sequence[tuple[str, LossTreatment] | RouteModel],
     *,
     method: PerilMethod | None = None,
-    exposure_column: str | None = None,
+    exposure_column: str | None,
 ) -> None:
     """FR-127, FR-189: one declaration of a loss treatment prices, and both must agree.
 
@@ -329,7 +329,9 @@ def check_loss_treatment_route(
     adds an arm to the `match`, not a second guard (ADR-2179). `method` is the peril's, where
     the route is one peril's: a `separate_model` peril on the `burning_cost` method is refused
     naming `method` (FR-189, decided 2026-12-11 on #1507). `exposure_column` is the column a
-    reconciliation divides by, where the route is checked for one; compile has none.
+    reconciliation divides by, where the route is checked for one. It has no default: a caller
+    states `None` itself where no such column is known (compile, a route with no structure), and
+    the weight rule is then not applied, so no caller skips that rule by leaving the argument out.
     """
     routed = [m if isinstance(m, RouteModel) else RouteModel(*m) for m in models]
     treated = [(m.ref, m.treatment) for m in routed if m.treatment.kind != "none"]

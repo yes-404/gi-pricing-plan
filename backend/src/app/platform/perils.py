@@ -692,13 +692,15 @@ def _refuse_unshared_holdout(rows: list[ModelRow]) -> None:
 
 
 def _refuse_loss_treatment_mismatch(
-    structure: PerilStructure, resolved: dict[str, ModelRow], *, exposure_column: str
+    structure: PerilStructure, resolved: dict[str, ModelRow], *, exposure_column: str | None
 ) -> None:
     """FR-127, FR-189 (ADR-2179): each peril's `large_loss` states its models' own treatment.
 
     The one guard is `pricing_core.modelling.loss_treatment.check_loss_treatment_route`, the same
     function bundle compile calls; this maps its refusal to the 409 of a reconciliation request.
     The message names the peril, the models and the field that differs, never a value.
+    `exposure_column` has no default: `request_reconciliation` passes the request's column; `None`
+    means no reconciliation column is known, and the guard then does not apply its weight rule.
     """
     for peril in structure.perils:
         try:
