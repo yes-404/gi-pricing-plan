@@ -9,15 +9,16 @@ tree: 818fff71cf566631c23979905b5363f7ea83e6e3
 supersedes: []
 superseded_by: ~
 corrected_by: []
-relates: [FR-348, FR-349, FR-2163, ADR-2162, ADR-2169]   # ids only — the FR-/NFR-/ADR- this decision touches
+relates: [FR-344, FR-348, FR-349, FR-2163, ADR-2162, ADR-2169]   # ids only — the FR-/NFR-/ADR- this decision touches
 ---
 
 # ADR-2196 — The database holds who granted a role assignment and when, and bounds an emergency grant
 
-- **Status:** Draft (front matter `draft`). Supersedes nothing.
+- **Status:** Draft (front matter `draft`). Supersedes nothing. **This record narrows decision 1 of ADR-2169.** ADR-2169's file is not edited: its decision still holds in what it allows, and this record allows less.
 - **Deciders:** the maintainer.
 - **Decision issue:** [#2075](https://github.com/yes-404/gi-pricing-plan/issues/2075), within Work #1494 (WK-676).
 - **Decision:** [comment of 2026-12-11](https://github.com/yes-404/gi-pricing-plan/issues/2075#issuecomment-7632382715): B1, B2 and D for provenance, and a database bound on an emergency grant's expiry. Option C is held.
+- **Also:** point 2 of the maintainer's decisions on custom roles, [#1494 comment of 2026-12-11](https://github.com/yes-404/gi-pricing-plan/issues/1494#issuecomment-7634429136): the application cannot write `roles.builtin`, and the database checks a role's slug.
 - **Enacted by:** the pull request that adds this record and the revision `7ab12bb34b7d`.
 
 ## Context
@@ -49,12 +50,18 @@ The options considered, from #2075:
 
 ## Decision
 
-1. **The application's role inserts on named columns.** On `role_assignments` and `roles` it
-   loses the table-level `INSERT` and holds `INSERT` on every column except `created_at`, and,
-   on `role_assignments`, except `seeded`. It holds no `UPDATE` on either table. The column lists
-   are literal in the revision, so a later column is a deliberate grant. This narrows ADR-2169's
-   grant to columns; ADR-2169's point that the role holds nothing beyond `SELECT` and `INSERT`
-   stands.
+1. **The application's role inserts on named columns (narrows decision 1 of ADR-2169).**
+   ADR-2169 decision 1 reads: "The application's own database role holds `INSERT`, and no other
+   privilege, on `roles` and `role_assignments`. No `UPDATE`, no `DELETE`, no column grant, no
+   `TRUNCATE`, no `REFERENCES` and no `TRIGGER`." This record narrows that `INSERT` to named
+   columns: on `role_assignments` and `roles` the role loses the table-level `INSERT` and holds
+   `INSERT` on every column except `created_at`, on `role_assignments` except `seeded`, and on
+   `roles` except `builtin`. `roles.builtin` gains a server default of `false`, so every role the
+   application writes is a custom role; the seed, as the owner, writes the built-in roles. The
+   column grant is the only change; everything else in decision 1, and decisions 2 to 4 of
+   ADR-2169, stands. The role still holds no `UPDATE` on either table, and this revision states
+   that revocation. The column lists are literal in the revision, so a later column is a
+   deliberate grant.
 2. **A seeded row is marked, and every other row has a granter.** `seeded boolean NOT NULL
    DEFAULT false`. The check is `(seeded AND NOT break_glass) OR granted_by IS NOT NULL`: a
    seeded row is never an emergency grant. The upgrade marks the existing rows that have no
@@ -64,7 +71,7 @@ The options considered, from #2075:
    `expires_at` in the insert, as `now()` plus the hours asked for, so both columns read one
    clock. A test holds the database's 8 equal to `MAX_BREAK_GLASS_HOURS`.
 4. **The upgrade refuses a database it cannot make hold.** It first counts the existing rows each
-   check would refuse, from the same expression the check is made of. If either count is above
+   check would refuse, from the same expression the check is made of. If any count is above
    zero it raises, naming the rule and the count and nothing of any row, and changes nothing.
 5. **The reconciliation covers role assignments** (extending ADR-2162). **RA1**: an assignment
    that is not seeded has a matching grant event. An event carrying `assignment_id` matches that
@@ -74,6 +81,11 @@ The options considered, from #2075:
    sequence of its own, and ADR-2162 places legacy by sequence only. Either is a mismatch, exit 1.
 6. **The grant events carry the assignment's id** (`after.assignment_id`), on
    `role_assignment.granted` and `break_glass.granted`.
+7. **The database checks a role's slug.** `ck_roles_slug_pattern` is `slug ~
+   '^[a-z][a-z0-9_]{1,62}$'`: a lower-case letter, then 1 to 62 lower-case letters, digits or
+   underscores, matched whole. The application checks the same rule before it writes; the
+   database refuses a row that reaches it anyway, and the upgrade counts the existing rows
+   that break it, as in point 4.
 
 ## Consequences
 
