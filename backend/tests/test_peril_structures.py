@@ -385,6 +385,8 @@ async def test_the_excess_part_is_the_excess_models_rate_times_each_rows_exposur
     assert modelled is not None
     assert observed is not None
     assert observed > 0
+    # Printed so a run with -rA records the figures the ratio is read from, not only a pass.
+    print(f"excess modelled {modelled} observed above {observed} ratio {modelled / observed}")
     assert abs(modelled / observed - 1) < 0.10, (modelled, observed)
 
 
