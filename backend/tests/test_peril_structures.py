@@ -388,6 +388,37 @@ async def test_the_excess_part_is_the_excess_models_rate_times_each_rows_exposur
     assert abs(modelled / observed - 1) < 0.10, (modelled, observed)
 
 
+@pytest.mark.req("FR-188")
+@pytest.mark.req("FR-189")
+async def test_a_structure_whose_excess_model_is_not_fitted_is_refused_at_create(
+    database, blob_store, workspace_id
+) -> None:
+    """FR-189's dated line (b) of 2026-12-11: the excess model is resolved with the structure's
+    other models, so an unfitted one is refused at create as any other component is, naming it,
+    before a reconciliation can be asked for."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    async with database.unit_of_work() as session:
+        row, _ = await model_service.reserve_model(
+            session,
+            workspace_id=workspace_id,
+            actor=actor,
+            spec=_spec(version_id, (area,), split_ref=split),
+        )
+        unfitted = f"model:{row.model_family_slug}@{row.version}"
+    layer = LargeLossTreatment.model_validate(
+        {**peril.large_loss.model_dump(mode="json"), "excess_model": unfitted}
+    )
+    with pytest.raises(PlatformError) as refused:
+        await _structure(
+            database, workspace_id, actor, [peril.model_copy(update={"large_loss": layer})]
+        )
+    assert refused.value.code == "MODEL_NOT_FITTED"
+    assert unfitted in (refused.value.detail or "")
+
+
 @pytest.mark.req("FR-189")
 async def test_a_separate_model_layer_that_differs_from_its_excess_model_is_refused(
     database, blob_store, workspace_id
