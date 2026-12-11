@@ -100,14 +100,20 @@
         },
         "perils": {
           "type": "array", "minItems": 1,
-          "description": "FR-128's per-peril breakdown: each peril's contribution to the modelled total, beside the large-loss treatment that produced it. The total is checked to be the sum of these figures — a total that is not the sum is a third number nobody can source.",
+          "description": "FR-128's per-peril breakdown: each peril's contribution to the modelled total, beside the large-loss treatment that produced it. The total is checked to be the sum of these figures — a total that is not the sum is a third number nobody can source. A `separate_model` peril also states its base and excess parts (each rounded from its own unrounded mean, so not forced to sum to the peril figure), its attachment and limit, and the observed experience cut at that layer, absent where the observed column is not that peril's alone (FR-128, FR-189; Work #1507 slice 5). Every other kind states none of these.",
           "items": {
             "type": "object",
             "required": ["peril", "large_loss_kind", "modelled_burning_cost"],
             "properties": {
               "peril": {"$ref": "#/$defs/PerilCode"},
               "large_loss_kind": {"enum": ["none", "capped", "separate_model", "flat_loading"]},
-              "modelled_burning_cost": {"$ref": "common/money.schema.json#/$defs/MoneyMinor"}
+              "modelled_burning_cost": {"$ref": "common/money.schema.json#/$defs/MoneyMinor"},
+              "base_modelled_burning_cost": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+              "excess_modelled_burning_cost": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+              "attachment_minor": {"oneOf": [{"type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991}, {"type": "null"}]},
+              "limit_minor": {"oneOf": [{"type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991}, {"type": "null"}]},
+              "observed_below_attachment": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+              "observed_above_attachment": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
             }
           }
         },

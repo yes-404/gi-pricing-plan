@@ -311,12 +311,45 @@ def check_loss_treatment_route(
             if not _same_loading(t.restoration_loading, large_loss.restoration_loading):
                 raise _mismatch(where, ref, "restoration_loading")
         case LargeLossKind.SEPARATE_MODEL:
-            raise _refuse(
-                "LOSS_TREATMENT_UNIMPLEMENTED",
-                f"{where} uses a `separate_model` large-loss treatment, which no scorer "
-                "applies yet (FR-189, FR-240)",
-            )
+            _check_separate_model(where, large_loss, models)
         case _:
             # A kind added to the enum and not to this `match` is refused, never priced as if
             # it were `none`: the guard fails closed.
             raise _mismatch(where, all_refs, "kind")
+
+
+def _check_separate_model(
+    where: str,
+    large_loss: LargeLossTreatment,
+    models: Sequence[tuple[str, LossTreatment]],
+) -> None:
+    """FR-189's `separate_model` arm: one guard for the base stop and the layer (D10).
+
+    The excess model is the one `large_loss.excess_model` names, and its own treatment must be
+    `excess` with the structure's `attachment_minor` and `limit_minor` (both absent, or equal).
+    Of the other models, exactly one carries a treatment, and it is `capped` at the attachment:
+    the base part is fitted on a response stopped where the layer starts, so base plus excess
+    counts no loss twice and leaves none out. Its restoration loading is not read: the excess
+    model replaces the restoration. A route whose models do not include the excess model is
+    refused, because nothing on it was checked against the layer.
+    """
+    excess_ref = str(large_loss.excess_model)
+    excess = [t for ref, t in models if ref == excess_ref]
+    if not excess:
+        raise _mismatch(where, excess_ref, "excess_model")
+    layer = excess[0]
+    if layer.kind != "excess":
+        raise _mismatch(where, excess_ref, "kind")
+    if layer.attachment_minor != large_loss.attachment_minor:
+        raise _mismatch(where, excess_ref, "attachment_minor")
+    if layer.limit_minor != large_loss.limit_minor:
+        raise _mismatch(where, excess_ref, "limit_minor")
+    base = [(ref, t) for ref, t in models if ref != excess_ref]
+    stopped = [(ref, t) for ref, t in base if t.kind != "none"]
+    if len(stopped) != 1:
+        raise _mismatch(where, ", ".join(ref for ref, _ in base) or "(none)", "kind")
+    ref, stop = stopped[0]
+    if stop.kind != "capped":
+        raise _mismatch(where, ref, "kind")
+    if stop.cap_minor != large_loss.attachment_minor:
+        raise _mismatch(where, ref, "cap_minor")

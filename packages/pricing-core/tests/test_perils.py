@@ -93,21 +93,126 @@ def test_a_flat_loading_multiplies_the_peril() -> None:
     assert assembled["peril_WINDSCREEN"].to_list() == [1_050.0]
 
 
-@pytest.mark.req("FR-189")
-def test_separate_model_refuses_by_name() -> None:
-    """The one treatment this slice does not compute. It needs an excess-layer model's own
-    predictions, and reconciling as though it were `none` would under-state the premium by
-    the excess layer — silently, which is the failure the refusal exists to prevent."""
-    separate = LargeLossTreatment(
+def _separate(limit: int | None = None) -> LargeLossTreatment:
+    return LargeLossTreatment(
         kind=LargeLossKind.SEPARATE_MODEL,
-        excess_model="model:motor-tpbi-excess@2",
-        attachment_minor=100_000_000,
+        excess_model="model:motor-ad-excess@1",
+        attachment_minor=500,
+        limit_minor=limit,
         evidence_blob=EVIDENCE,
     )
+
+
+# The four-row example frozen in the plan of Work #1507 (slice 5, D10 (c)(ii)): 4 claims over
+# exposure 7/2, base severity 400, excess burning cost 400 over the book, attachment 500. The
+# predictions are stubs, so the arithmetic is the hand table's: base 1600, excess 400, peril
+# 2000 in total, which is 457, 114 and 571 per unit of exposure, each rounded from its own
+# unrounded quantity. The observed rows (one claim of 300, one of 900, two averaging 400, a
+# half-year with none) cut at 500 into 1600 below and 400 above.
+_EXPOSURE = np.array([1.0, 1.0, 1.0, 0.5])
+_CLAIMS = np.array([1.0, 1.0, 2.0, 0.0])
+_OBSERVED = np.array([300.0, 900.0, 800.0, 0.0])
+
+
+def _four_row_separate(limit: int | None = None) -> PerilPrediction:
+    return _ad(
+        [8 / 7, 8 / 7, 8 / 7, 4 / 7],
+        [400.0, 400.0, 400.0, 400.0],
+        large_loss=_separate(limit),
+        excess_burning_cost=np.array([800 / 7, 800 / 7, 800 / 7, 400 / 7]),
+    )
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_peril_is_its_base_plus_its_excess_model() -> None:
+    assembled = assemble_risk_premium([_four_row_separate()])
+    assert float(assembled["peril_AD"].sum()) == pytest.approx(2000.0, abs=1e-9)
+    assert float(assembled["base_AD"].sum()) == pytest.approx(1600.0, abs=1e-9)
+    assert float(assembled["excess_AD"].sum()) == pytest.approx(400.0, abs=1e-9)
+    assert float(assembled["risk_premium"].sum()) == pytest.approx(2000.0, abs=1e-9)
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_peril_without_its_excess_predictions_is_refused_by_name() -> None:
+    """Without the excess model's own predictions the peril would price at its base alone,
+    under-stating it by the whole layer: refused, never assembled as though it were `none`."""
     with pytest.raises(ModellingError) as refused:
-        assemble_risk_premium([_ad([0.1], [20_000.0], large_loss=separate)])
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
-    assert "separate_model" in str(refused.value)
+        assemble_risk_premium([_ad([0.1], [20_000.0], large_loss=_separate())])
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    assert "excess" in str(refused.value)
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.req("FR-190")
+def test_a_separate_model_peril_reconciles_with_its_parts_stated_separately() -> None:
+    result = reconcile(
+        assemble_risk_premium([_four_row_separate()]),
+        observed=_OBSERVED,
+        exposure=_EXPOSURE,
+        tolerance=Decimal("0.05"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+        claim_count=_CLAIMS,
+        layers={"AD": _separate()},
+    )
+    (peril,) = result.perils
+    assert peril.large_loss_kind is LargeLossKind.SEPARATE_MODEL
+    assert peril.modelled_burning_cost == 571
+    assert peril.base_modelled_burning_cost == 457
+    assert peril.excess_modelled_burning_cost == 114
+    assert peril.attachment_minor == 500
+    assert peril.limit_minor is None
+    assert peril.observed_below_attachment == 457
+    assert peril.observed_above_attachment == 114
+    assert result.modelled_burning_cost == 571
+    assert result.observed_burning_cost == 571
+
+
+@pytest.mark.req("FR-128")
+def test_the_observed_layer_stops_at_the_limit() -> None:
+    """With a limit of 300 the 900 claim gives 300 above, and its last 100 is in neither part:
+    the structure prices the layer it declares and no more."""
+    result = reconcile(
+        assemble_risk_premium([_four_row_separate(limit=300)]),
+        observed=_OBSERVED,
+        exposure=_EXPOSURE,
+        tolerance=Decimal("0.5"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+        claim_count=_CLAIMS,
+        layers={"AD": _separate(limit=300)},
+    )
+    (peril,) = result.perils
+    assert peril.limit_minor == 300
+    assert peril.observed_below_attachment == 457  # 1600 / 3.5
+    assert peril.observed_above_attachment == 86  # 300 / 3.5 = 85.71...
+
+
+@pytest.mark.req("FR-128")
+def test_a_separate_model_peril_without_its_layer_is_refused_by_name() -> None:
+    with pytest.raises(ModellingError) as refused:
+        reconcile(
+            assemble_risk_premium([_four_row_separate()]),
+            observed=_OBSERVED,
+            exposure=_EXPOSURE,
+            tolerance=Decimal("0.05"),
+            treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+            claim_count=_CLAIMS,
+        )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+
+
+@pytest.mark.req("FR-128")
+def test_untreated_and_capped_perils_carry_no_parts() -> None:
+    result = reconcile(
+        assemble_risk_premium([_windscreen([100.0, 300.0])]),
+        observed=np.array([120.0, 280.0]),
+        exposure=np.array([1.0, 1.0]),
+        tolerance=Decimal("0.02"),
+        treatments={"WINDSCREEN": LargeLossKind.NONE},
+    )
+    (peril,) = result.perils
+    assert (peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost) == (None, None)
+    assert (peril.attachment_minor, peril.limit_minor) == (None, None)
+    assert (peril.observed_below_attachment, peril.observed_above_attachment) == (None, None)
 
 
 @pytest.mark.req("FR-188")

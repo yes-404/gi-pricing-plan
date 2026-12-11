@@ -707,12 +707,16 @@ def _burning_excess_glm(factor: Factor) -> GlmSpec:
     )
 
 
-def _the_kept_rows_read_finite(data: pl.DataFrame, spec: ModelSpecCommon) -> None:
-    from pricing_core.modelling.loss_treatment import treated_response
+def _the_zero_exposure_row_is_dropped(data: pl.DataFrame, spec: ModelSpecCommon) -> None:
+    """The row with weight 0 is not among the rows the fit reads.
 
+    No finite check on the treated response here (#2081): the frame writes the zero-exposure
+    row's response as 0, so that response is finite with or without the filter and such a check
+    could not fail. What shows the fit reads only finite rows is the fit itself, run with
+    `RuntimeWarning` as an error."""
     kept = require_usable_weights(data, spec, GlmFitError).data
     assert kept.height == data.height - 1
-    assert np.isfinite(treated_response(kept, spec, GlmFitError)).all()
+    assert (kept["exposure"] > 0).all()
 
 
 @pytest.mark.req("FR-127")
@@ -725,7 +729,7 @@ def test_a_glm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> N
     spec = _burning_excess_glm(factor)
     fit = fit_glm(data, spec, [factor])
     assert np.isfinite(fit.result.coefficients[0].estimate)
-    _the_kept_rows_read_finite(data, spec)
+    _the_zero_exposure_row_is_dropped(data, spec)
 
 
 @pytest.mark.req("FR-127")
@@ -747,7 +751,7 @@ def test_a_gbm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> N
         loss_treatment=_excess(1_000, None, "n"), factors=(factor.id,),
     )
     fit_gbm(data, spec, [factor], holdout=_frame_with_a_zero_exposure_row(3))
-    _the_kept_rows_read_finite(data, spec)
+    _the_zero_exposure_row_is_dropped(data, spec)
 
 
 @pytest.mark.req("FR-127")
@@ -765,7 +769,7 @@ def test_an_ebm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> 
         loss_treatment=_excess(1_000, None, "n"), factors=(factor.id,),
     )
     fit_ebm(data, spec, [factor])
-    _the_kept_rows_read_finite(data, spec)
+    _the_zero_exposure_row_is_dropped(data, spec)
 
 
 @pytest.mark.req("FR-127")

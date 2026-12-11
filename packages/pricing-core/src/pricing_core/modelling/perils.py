@@ -19,9 +19,10 @@ amended with the same date.
 which carries a `dataset_version_id`, a `part` and a `computed_at` only the platform can
 supply — `compute_diagnostics`/`DiagnosticsResult` set that precedent.
 
-**Three of FR-189's four treatments are computed here.** `separate_model` is refused by
-name with `LOSS_TREATMENT_UNIMPLEMENTED`: it needs an excess-layer model's own predictions,
-and treating it as `none` would under-state the premium by exactly the excess layer, in
+**All four of FR-189's treatments are computed here.** `separate_model` (Work #1507 slice 5)
+takes the excess model's own predictions as `PerilPrediction.excess_burning_cost`; the peril's
+figure is the base part plus the excess part, and a peril without them is refused by name,
+because treating it as `none` would under-state the premium by exactly the excess layer, in
 silence. `flat_loading` and `capped` are both a multiplication — different provenance, same
 arithmetic — so refusing one and computing the other would be an arbitrary line.
 
@@ -54,6 +55,12 @@ __all__ = [
 
 #: The column holding the summed premium. Named once, because the platform reads it back.
 RISK_PREMIUM_COLUMN = "risk_premium"
+#: Column prefixes of the assembled frame. A peril's cost is `peril_<code>`; a `separate_model`
+#: peril also carries its two parts as `base_<code>` and `excess_<code>`, which are not summed
+#: into the risk premium a second time (FR-188: the peril column already holds their sum).
+PERIL_PREFIX = "peril_"
+BASE_PREFIX = "base_"
+EXCESS_PREFIX = "excess_"
 
 _NO_TREATMENT = LargeLossTreatment(kind=LargeLossKind.NONE)
 
@@ -74,6 +81,10 @@ class PerilPrediction:
     severity: npt.NDArray[np.float64] | None = None
     burning_cost: npt.NDArray[np.float64] | None = None
     large_loss: LargeLossTreatment = field(default=_NO_TREATMENT)
+    #: `separate_model` only: the excess model's own expected cost of the layer for each row's
+    #: exposure, added to the base part (FR-189, D10). The base part is `frequency * severity`
+    #: or `burning_cost`, fitted on a response stopped at the attachment.
+    excess_burning_cost: npt.NDArray[np.float64] | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,16 @@ class ReconciledPerilResult:
     peril: str
     large_loss_kind: LargeLossKind
     modelled_burning_cost: int
+    #: `separate_model` only (FR-128, D8 (a)): the two parts, each rounded from its own
+    #: unrounded mean, with the layer they were cut at. The observed figures are the holdout's
+    #: cut at the same layer, by the average claim; absent where the observed column is not
+    #: this peril's alone (a structure of more than one peril).
+    base_modelled_burning_cost: int | None = None
+    excess_modelled_burning_cost: int | None = None
+    attachment_minor: int | None = None
+    limit_minor: int | None = None
+    observed_below_attachment: int | None = None
+    observed_above_attachment: int | None = None
 
 
 @dataclass(frozen=True)
@@ -130,9 +151,15 @@ def assemble_risk_premium(
         )
 
     columns: dict[str, npt.NDArray[np.float64]] = {}
+    parts: dict[str, npt.NDArray[np.float64]] = {}
     rows: int | None = None
     for prediction in predictions:
         cost = _restore(_cost(prediction), prediction)
+        if prediction.large_loss.kind is LargeLossKind.SEPARATE_MODEL:
+            excess = _excess(prediction, cost.size)
+            parts[f"{BASE_PREFIX}{prediction.peril}"] = cost
+            parts[f"{EXCESS_PREFIX}{prediction.peril}"] = excess
+            cost = cost + excess
         if rows is None:
             rows = cost.size
         elif cost.size != rows:
@@ -148,10 +175,10 @@ def assemble_risk_premium(
                 f"peril {prediction.peril} predicts a negative cost. A negative expected "
                 "cost is not a risk premium, and summed with positives it disappears",
             )
-        columns[f"peril_{prediction.peril}"] = cost
+        columns[f"{PERIL_PREFIX}{prediction.peril}"] = cost
 
     total = np.sum(np.stack(list(columns.values())), axis=0)
-    return pl.DataFrame({**columns, RISK_PREMIUM_COLUMN: total})
+    return pl.DataFrame({**columns, RISK_PREMIUM_COLUMN: total, **parts})
 
 
 def reconcile(
@@ -162,6 +189,7 @@ def reconcile(
     tolerance: Decimal,
     treatments: Mapping[str, LargeLossKind],
     claim_count: npt.NDArray[np.float64] | None = None,
+    layers: Mapping[str, LargeLossTreatment] | None = None,
 ) -> ReconciliationResult:
     """FR-190 — modelled against observed burning cost, within a declared tolerance.
 
@@ -181,6 +209,17 @@ def reconcile(
     Dropping those rows instead would remove claimants from both sides and bias observed over
     predicted low. The imputed row count and the imputed share of observed loss are returned.
     Without `claim_count` an unknown amount is refused, not guessed.
+
+    **A `separate_model` peril** (FR-189, D10) is its base part plus its excess model's own
+    cost, and its breakdown states the two parts separately with the layer beside them (FR-128,
+    D8 (a)). `layers` carries that peril's `LargeLossTreatment`, which states the layer; it is
+    required for every such peril, since the attachment beside the figures is a claim about how
+    they were produced. Each part is rounded from its own unrounded mean, as the peril figure is
+    from its own; the parts are not forced to sum to the peril figure. The observed experience is
+    cut at the same layer by the row's average claim (D8 (i)): below is `count · min(s, a)`,
+    above `count · min(max(s - a, 0), L)`, and a row with no claim is below in full. It is
+    computed only when the structure has this one peril: the observed column is the whole
+    structure's, and on a book of several perils it is not this peril's experience.
     """
     if tolerance <= 0:
         raise ModellingError(
@@ -212,10 +251,9 @@ def reconcile(
         )
 
     perils: list[ReconciledPerilResult] = []
-    for column in assembled.columns:
-        if column == RISK_PREMIUM_COLUMN:
-            continue
-        peril = column.removeprefix("peril_")
+    peril_columns = [c for c in assembled.columns if c.startswith(PERIL_PREFIX)]
+    for column in peril_columns:
+        peril = column.removeprefix(PERIL_PREFIX)
         if peril not in treatments:
             raise ModellingError(
                 "PERIL_STRUCTURE_RECONCILIATION_FAILED",
@@ -224,11 +262,19 @@ def reconcile(
                 "claim about how the number was produced",
             )
         modelled = float(assembled[column].sum()) / exposure_total
+        layer: dict[str, int | None] = {}
+        if treatments[peril] is LargeLossKind.SEPARATE_MODEL:
+            layer = _layer_breakdown(
+                peril, assembled, exposure_total, (layers or {}).get(peril),
+                observed=observed if len(peril_columns) == 1 else None,
+                claim_count=claim_count,
+            )
         perils.append(
             ReconciledPerilResult(
                 peril=peril,
                 large_loss_kind=treatments[peril],
                 modelled_burning_cost=_to_minor(modelled),
+                **layer,
             )
         )
 
@@ -335,13 +381,10 @@ def _restore(
             assert treatment.loading_factor is not None  # contract invariant
             return cost * float(treatment.loading_factor)
         case LargeLossKind.SEPARATE_MODEL:
-            raise ModellingError(
-                "LOSS_TREATMENT_UNIMPLEMENTED",
-                f"peril {prediction.peril}: the 'separate_model' large-loss treatment is "
-                "declared by FR-189 and computed by nothing yet — it needs the "
-                "excess-layer model's own predictions. Reconciling it as though it were "
-                "'none' would under-state the premium by exactly the excess layer",
-            )
+            # The base part is fitted on a response stopped at the attachment and is not
+            # restored: the excess model's own cost replaces the restoration (D10), and
+            # `assemble_risk_premium` adds it.
+            return cost
 
 
 def _to_minor(amount: float) -> int:
@@ -352,3 +395,81 @@ def _to_minor(amount: float) -> int:
     rounding, stated here rather than inherited from whatever `round()` does.
     """
     return int(Decimal(repr(amount)).quantize(Decimal(1), rounding=ROUND_HALF_EVEN))
+
+
+def _excess(prediction: PerilPrediction, rows: int) -> npt.NDArray[np.float64]:
+    """A `separate_model` peril's excess predictions, refused by name if absent or unusable."""
+    if prediction.excess_burning_cost is None:
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            f"peril {prediction.peril}: a separate_model peril needs its excess model's "
+            "predictions. Without them it would price at its base part alone and under-state "
+            "the premium by the whole layer (FR-189)",
+        )
+    excess = np.asarray(prediction.excess_burning_cost, dtype=np.float64)
+    if excess.size != rows:
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            f"peril {prediction.peril}: the excess model and the base part predict different "
+            "numbers of rows",
+        )
+    if np.any(excess < 0):
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            f"peril {prediction.peril}: the excess model predicts a negative cost",
+        )
+    return excess
+
+
+def _layer_breakdown(
+    peril: str,
+    assembled: pl.DataFrame,
+    exposure_total: float,
+    layer: LargeLossTreatment | None,
+    *,
+    observed: npt.NDArray[np.float64] | None,
+    claim_count: npt.NDArray[np.float64] | None,
+) -> dict[str, int | None]:
+    """FR-128's per-part statement of one `separate_model` peril (D8)."""
+    if layer is None or layer.kind is not LargeLossKind.SEPARATE_MODEL:
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            f"peril {peril}: no separate_model layer supplied. FR-128 states the attachment "
+            "and the limit beside the two parts; a figure without them is unsourced",
+        )
+    base_column, excess_column = f"{BASE_PREFIX}{peril}", f"{EXCESS_PREFIX}{peril}"
+    if base_column not in assembled.columns or excess_column not in assembled.columns:
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            f"peril {peril}: the assembled frame carries no base and excess parts",
+        )
+    assert layer.attachment_minor is not None  # contract invariant of the kind
+    below: int | None = None
+    above: int | None = None
+    if observed is not None and claim_count is not None:
+        attachment = float(layer.attachment_minor)
+        top = float("inf") if layer.limit_minor is None else float(layer.limit_minor)
+        has_claims = claim_count > 0
+        average = np.divide(observed, claim_count, out=np.zeros_like(observed),
+                            where=has_claims)
+        below_rows = np.where(has_claims, claim_count * np.minimum(average, attachment),
+                              observed)
+        above_rows = np.where(
+            has_claims,
+            claim_count * np.minimum(np.maximum(average - attachment, 0.0), top),
+            0.0,
+        )
+        below = _to_minor(float(np.sum(below_rows)) / exposure_total)
+        above = _to_minor(float(np.sum(above_rows)) / exposure_total)
+    return {
+        "base_modelled_burning_cost": _to_minor(
+            float(assembled[base_column].sum()) / exposure_total
+        ),
+        "excess_modelled_burning_cost": _to_minor(
+            float(assembled[excess_column].sum()) / exposure_total
+        ),
+        "attachment_minor": layer.attachment_minor,
+        "limit_minor": layer.limit_minor,
+        "observed_below_attachment": below,
+        "observed_above_attachment": above,
+    }

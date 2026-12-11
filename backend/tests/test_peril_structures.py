@@ -4,7 +4,7 @@
 only the platform can be wrong about:
 
 * **the refusals happen before a Job is queued** — an unfitted model, a `separate_model`
-  treatment nothing computes yet, perils modelled on different holdouts. `request_comparison`
+  layer that differs from its models, perils modelled on different holdouts. `request_comparison`
   set the precedent and the reason;
 * **a reconciled composition cannot be edited**, at the privilege layer rather than only in
   the service. The reconciliation measured *that* set of models;
@@ -59,6 +59,8 @@ from model_schema import (
     PerilMethod,
     PerilStructureStatus,
     Principal,
+    ResponseKind,
+    WeightSpec,
 )
 
 
@@ -203,38 +205,138 @@ async def test_a_structure_citing_a_model_that_does_not_resolve_is_refused(
     assert "no-such-family@3" in (refused.value.detail or "")
 
 
-@pytest.mark.req("FR-189")
-async def test_separate_model_is_refused_before_a_job_exists(
-    database, blob_store, workspace_id
-) -> None:
-    """FR-189 declares four treatments and this slice computes three. The caller is
-    told now, naming the peril, rather than by a job that fails after loading the dataset."""
-    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
-    peril = await _burning_cost_peril(
-        database, blob_store, workspace_id, actor, version_id, area, split
+#: The seeded book's average claim is 100 000 on every row (one claim of 100 000, or two of
+#: 200 000 in total), so an attachment of 60 000 cuts every claim the same way: 60 000 below and
+#: 40 000 above per claim, which makes the observed split exactly 3 to 2.
+_ATTACHMENT = 60_000
+
+
+async def _separate_model_peril(
+    database, blob_store, workspace_id, actor, version_id, area, split,
+    *, structure_attachment: int = _ATTACHMENT,
+) -> PerilComponent:
+    """A `burning_cost` peril whose base model is capped at the attachment, and its excess
+    model: a burning-cost `excess` model at the same attachment, weighted by exposure, which
+    declares the claim-count column its average claim is read from (FR-127 items 3 and 4)."""
+    evidence = await evidence_in(database, workspace_id)
+    base = await _burning_cost_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        loss_treatment=LossTreatment(
+            kind="capped", cap_minor=_ATTACHMENT, restoration_loading=1.0
+        ),
     )
-    excess = peril.model_copy(
+    _, slug, version = await _fitted_model(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        response_column="claim_amount_minor",
+        response=ResponseKind.BURNING_COST,
+        family="tweedie",
+        family_params={"power": 1.5},
+        offset=OffsetSpec(kind="none"),
+        weight=WeightSpec(kind="column", column="exposure_years"),
+        loss_treatment=LossTreatment(
+            kind="excess", attachment_minor=_ATTACHMENT, claim_count_column="claim_count",
+            evidence_blob=evidence,
+        ),
+    )
+    return base.model_copy(
         update={
             "large_loss": LargeLossTreatment(
                 kind=LargeLossKind.SEPARATE_MODEL,
-                excess_model=peril.burning_cost_model,
-                attachment_minor=100_000_000,
-                evidence_blob=await evidence_in(database, workspace_id),
+                excess_model=f"model:{slug}@{version}",
+                attachment_minor=structure_attachment,
+                evidence_blob=evidence,
             )
         }
     )
-    row = await _structure(database, workspace_id, actor, [excess])
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-190")
+async def test_a_separate_model_structure_reconciles_through_the_job_with_its_parts(
+    database, blob_store, workspace_id
+) -> None:
+    """Work #1507 slice 5: the request is accepted (it was 409 `LOSS_TREATMENT_UNIMPLEMENTED`),
+    the Job scores the excess model on the shared holdout, and the persisted peril states its
+    base and excess parts, its attachment and the observed split. The figures to the digit are
+    `pricing-core`'s (`test_perils.py`, the frozen four-row example); this proves the platform
+    carries them, on fitted models."""
+    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    row = await _structure(database, workspace_id, actor, [peril])
+    async with database.unit_of_work() as session:
+        reserved = await service.request_reconciliation(
+            session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
+            tolerance=Decimal("0.9"),
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.PERIL_STRUCTURE_RECONCILE,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": actor.model_dump(mode="json"),
+                **service.reconcile_payload(
+                    reserved, tolerance=Decimal("0.9"),
+                    observed_column="claim_amount_minor", exposure_column="exposure_years",
+                ),
+            },
+            actor,
+            workspace_id=workspace_id,
+        )
+    assert await execute_job(database, job.id, blob_store) is JobStatus.SUCCEEDED
+
+    async with database.unit_of_work() as session:
+        structure = await service.load_structure(
+            session, workspace_id=workspace_id, structure_id=row.id
+        )
+    assert structure.reconciliation is not None
+    (reconciled,) = structure.reconciliation.perils
+    assert reconciled.large_loss_kind is LargeLossKind.SEPARATE_MODEL
+    assert reconciled.attachment_minor == _ATTACHMENT
+    assert reconciled.limit_minor is None
+    assert reconciled.base_modelled_burning_cost is not None
+    assert reconciled.excess_modelled_burning_cost is not None
+    assert reconciled.base_modelled_burning_cost > 0
+    assert reconciled.excess_modelled_burning_cost > 0
+    # Each part is rounded from its own mean, the peril from the sum: at most 1 apart.
+    assert abs(
+        reconciled.base_modelled_burning_cost + reconciled.excess_modelled_burning_cost
+        - reconciled.modelled_burning_cost
+    ) <= 1
+    # Every claim is 100 000: 60 000 below the attachment and 40 000 above, 3 to 2.
+    below, above = reconciled.observed_below_attachment, reconciled.observed_above_attachment
+    assert below is not None
+    assert above is not None
+    assert abs(2 * below - 3 * above) <= 5
+    assert abs(below + above - structure.reconciliation.observed_burning_cost) <= 1
+
+
+@pytest.mark.req("FR-189")
+async def test_a_separate_model_layer_that_differs_from_its_excess_model_is_refused(
+    database, blob_store, workspace_id
+) -> None:
+    """The one guard at reconcile (FR-189: at reconcile and at compile, not at create): the
+    structure's attachment is not the excess model's. Refused before a Job exists, naming the
+    peril and the field and never the value."""
+    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        structure_attachment=_ATTACHMENT + 1,
+    )
+    row = await _structure(database, workspace_id, actor, [peril])
     async with database.unit_of_work() as session:
         with pytest.raises(PlatformError) as refused:
             await service.request_reconciliation(
-                session,
-                workspace_id=workspace_id,
-                actor=actor,
-                structure_id=row.id,
+                session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
                 tolerance=Decimal("0.02"),
             )
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
-    assert "WINDSCREEN" in (refused.value.detail or "")
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    detail = refused.value.detail or ""
+    assert "WINDSCREEN" in detail
+    assert "attachment_minor" in detail
+    assert str(_ATTACHMENT + 1) not in detail
 
 
 @pytest.mark.req("FR-190")

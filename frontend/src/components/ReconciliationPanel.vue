@@ -23,6 +23,12 @@
  *
  * **`ratio` and `tolerance` are `DecimalStr` — strings, never floats.** They are rendered as
  * they arrived. The share below is integer arithmetic on the minor values, which is exact.
+ *
+ * **A `separate_model` peril states its two parts** (FR-128, FR-189; Work #1507 slice 5): the
+ * base part and the excess model's part as shares of the peril's own modelled figure, and the
+ * observed experience below and above the attachment as shares of their sum. The attachment
+ * and the limit are amounts, so they are not printed here for the reason above; the contract
+ * carries them beside the parts.
  */
 import { computed } from "vue";
 
@@ -31,6 +37,15 @@ import type { components } from "@/api/generated/schema";
 type Reconciliation = components["schemas"]["Reconciliation"];
 
 const props = defineProps<{ reconciliation: Reconciliation }>();
+
+/** `a / (a + b)` and `b / (a + b)` as whole percentages, or `null` without both or with a zero sum. */
+function split(a: number | null | undefined, b: number | null | undefined): string | null {
+  if (a === null || a === undefined || b === null || b === undefined || a + b <= 0) {
+    return null;
+  }
+  const first = Math.round((a / (a + b)) * 100);
+  return `${first}% / ${100 - first}%`;
+}
 
 /**
  * Each peril's share of the modelled total, as a percentage.
@@ -45,8 +60,11 @@ const shares = computed(() => {
     peril: peril.peril,
     kind: peril.large_loss_kind,
     share: total > 0 ? Math.round((peril.modelled_burning_cost / total) * 100) : null,
+    parts: split(peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost),
+    observed: split(peril.observed_below_attachment, peril.observed_above_attachment),
   }));
 });
+const anyParts = computed(() => shares.value.some((row) => row.parts !== null));
 </script>
 
 <template>
@@ -87,6 +105,20 @@ const shares = computed(() => {
           >
             Share of modelled
           </th>
+          <th
+            v-if="anyParts"
+            scope="col"
+            class="py-1 font-medium"
+          >
+            Base / excess
+          </th>
+          <th
+            v-if="anyParts"
+            scope="col"
+            class="py-1 font-medium"
+          >
+            Observed below / above attachment
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -103,6 +135,18 @@ const shares = computed(() => {
           </td>
           <td class="py-1 tabular-nums">
             {{ row.share === null ? "—" : `${row.share}%` }}
+          </td>
+          <td
+            v-if="anyParts"
+            class="py-1 tabular-nums"
+          >
+            {{ row.parts ?? "—" }}
+          </td>
+          <td
+            v-if="anyParts"
+            class="py-1 tabular-nums"
+          >
+            {{ row.observed ?? "—" }}
           </td>
         </tr>
       </tbody>

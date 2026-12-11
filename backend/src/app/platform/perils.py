@@ -39,7 +39,6 @@ from model_schema import (
     ApprovalStatus,
     ArtifactRef,
     JobSource,
-    LargeLossKind,
     ModelStatus,
     PerilComponent,
     PerilStructure,
@@ -178,9 +177,11 @@ async def request_reconciliation(
     Gated on `model:fit` rather than `model:read`: this queues a compute Job that scores
     every peril's models over the holdout.
 
-    `separate_model` is refused **here**, not in the worker. `pricing-core` refuses it too —
-    it must, because it is reachable from a notebook — but a caller who is told now gets a
-    409 naming the peril rather than a job that fails after loading the dataset.
+    A `separate_model` peril's excess model is one of the structure's models (`_model_refs`),
+    so it is resolved, held to the shared holdout and checked by the one loss-treatment guard
+    here, before the Job exists (FR-189: the guard runs at reconcile and at compile, not at
+    create). A caller with a mismatched layer is told now, by a 409 naming the peril and the
+    field, rather than by a Job that fails after loading the dataset.
     """
     await rbac.require_permission(
         session,
@@ -212,18 +213,6 @@ async def request_reconciliation(
             "under review or approved would change the evidence the decision was made "
             "against; create the next version instead.",
         )
-
-    for peril in structure.perils:
-        if peril.large_loss.kind is LargeLossKind.SEPARATE_MODEL:
-            raise PlatformError(
-                "LOSS_TREATMENT_UNIMPLEMENTED",
-                "This large-loss treatment cannot be reconciled yet",
-                409,
-                f"Peril {peril.peril} declares a 'separate_model' treatment, which needs "
-                "the excess-layer model's own predictions. FR-189 declares all four "
-                "treatments and this slice computes three; reconciling it as though it "
-                "were 'none' would under-state the premium by exactly the excess layer.",
-            )
 
     resolved = await _resolve_models(
         session, workspace_id=workspace_id, perils=list(structure.perils)
@@ -730,10 +719,20 @@ def _refuse_loss_treatment_mismatch(
 
 
 def _model_refs(peril: PerilComponent) -> list[ArtifactRef]:
-    """The model references one peril carries, whichever method it uses."""
+    """The model references one peril carries, whichever method it uses.
+
+    A `separate_model` peril's excess model is one of them (FR-189): it is resolved at create
+    and at reconcile, held to the shared holdout, checked by the loss-treatment guard and
+    required to be approved, like every other component.
+    """
     return [
         ref
-        for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model)
+        for ref in (
+            peril.frequency_model,
+            peril.severity_model,
+            peril.burning_cost_model,
+            peril.large_loss.excess_model,
+        )
         if ref is not None
     ]
 
@@ -770,8 +769,6 @@ async def _require_approved_components(
             PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
         )
         refs.extend(_model_refs(peril))
-        if peril.large_loss.excess_model is not None:
-            refs.append(peril.large_loss.excess_model)
 
     short: list[str] = []
     for ref in dict.fromkeys(refs):

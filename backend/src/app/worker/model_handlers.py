@@ -62,6 +62,7 @@ from model_schema import (
     Grouping,
     JobKind,
     JobResult,
+    LargeLossKind,
     ModelSpec,
     PerilStructure,
     QuantileCrossing,
@@ -1643,12 +1644,26 @@ def _claim_count_column(structure: PerilStructure, candidates: Mapping[str, Any]
     claim-count column. Exactly one distinct column across the structure's severity models is
     used; none, or several that disagree, give `None` -- reconciliation then refuses an
     unknown amount by name rather than imputing from a column it had to guess (FR-190).
+
+    A `separate_model` peril's excess model declares its own claim-count column, the one its
+    average claim is read from (FR-127 item 3), and it joins the same set: it is the column the
+    observed split at the attachment is cut by (FR-128), and a disagreement still gives `None`.
     """
     columns = {
         weight.column
         for peril in structure.perils
         if peril.severity_model is not None
         and (weight := candidates[str(peril.severity_model)].spec.weight).kind == "column"
+    }
+    columns |= {
+        column
+        for peril in structure.perils
+        if peril.large_loss.excess_model is not None
+        and (
+            column := candidates[str(peril.large_loss.excess_model)]
+            .spec.loss_treatment.claim_count_column
+        )
+        is not None
     }
     return columns.pop() if len(columns) == 1 else None
 
@@ -1694,6 +1709,9 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                     peril.frequency_model,
                     peril.severity_model,
                     peril.burning_cost_model,
+                    # A `separate_model` peril's excess model is scored on the same holdout
+                    # (FR-189, FR-190); the request already held it to that holdout.
+                    peril.large_loss.excess_model,
                 ):
                     if ref is None or str(ref) in candidates:
                         continue
@@ -1768,6 +1786,11 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                     _score(peril.burning_cost_model) if peril.burning_cost_model else None
                 ),
                 large_loss=peril.large_loss,
+                excess_burning_cost=(
+                    _score(peril.large_loss.excess_model)
+                    if peril.large_loss.excess_model
+                    else None
+                ),
             )
             for peril in structure.perils
         ]
@@ -1806,6 +1829,11 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
             tolerance=tolerance,
             treatments={p.peril: p.large_loss.kind for p in structure.perils},
             claim_count=claim_count,
+            layers={
+                p.peril: p.large_loss
+                for p in structure.perils
+                if p.large_loss.kind is LargeLossKind.SEPARATE_MODEL
+            },
         )
     except ModellingError as exc:
         # `pricing-core` names the failure; the platform gives it the HTTP shape, so the
@@ -1831,6 +1859,12 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                             peril=p.peril,
                             large_loss_kind=p.large_loss_kind,
                             modelled_burning_cost=p.modelled_burning_cost,
+                            base_modelled_burning_cost=p.base_modelled_burning_cost,
+                            excess_modelled_burning_cost=p.excess_modelled_burning_cost,
+                            attachment_minor=p.attachment_minor,
+                            limit_minor=p.limit_minor,
+                            observed_below_attachment=p.observed_below_attachment,
+                            observed_above_attachment=p.observed_above_attachment,
                         )
                         for p in result.perils
                     ),
