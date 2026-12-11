@@ -209,13 +209,19 @@ async def test_a_structure_citing_a_model_that_does_not_resolve_is_refused(
 #: carries a severity column, the row's average claim. Urban rows: two claims averaging 150 000;
 #: rural rows: one claim of 80 000 or of 100 000. At an attachment of 90 000 the capped severity
 #: still varies in both levels, and every level has some excess, so each model has a mean to fit.
+#: The exposures differ by row (urban 0.5; rural 1.0, 0.5, 1.0), and differ between the levels,
+#: so a rate per unit of exposure read as a row's cost, or multiplied by one exposure for all
+#: rows, gives a different figure from the rate times each row's own exposure (FR-189 (3)).
+#: `burning_cost_minor` is the row's cost per unit of exposure, the excess model's response.
 SEVERITY_BOOK = (
-    b"policy_id,exposure_years,area,claim_count,claim_amount_minor,claim_severity_minor\n"
+    b"policy_id,exposure_years,area,claim_count,claim_amount_minor,claim_severity_minor,"
+    b"burning_cost_minor\n"
     + b"".join(
         (
-            f"P{i},1.0,urban,2,300000,150000\n" if i % 4 == 0
-            else f"P{i},1.0,rural,1,80000,80000\n" if i % 4 == 1
-            else f"P{i},1.0,rural,1,100000,100000\n"
+            f"P{i},0.5,urban,2,300000,150000,600000\n" if i % 4 == 0
+            else f"P{i},1.0,rural,1,80000,80000,80000\n" if i % 4 == 1
+            else f"P{i},0.5,rural,1,100000,100000,200000\n" if i % 4 == 2
+            else f"P{i},1.0,rural,1,100000,100000,100000\n"
         ).encode()
         for i in range(1, 401)
     )
@@ -258,7 +264,7 @@ async def _separate_model_peril(
     )
     _, x_slug, x_version = await _fitted_model(
         database, blob_store, workspace_id, actor, version_id, area, split,
-        response_column="claim_amount_minor",
+        response_column="burning_cost_minor",
         response=ResponseKind.BURNING_COST,
         family="tweedie",
         family_params={"power": 1.5},
@@ -283,21 +289,8 @@ async def _separate_model_peril(
     )
 
 
-@pytest.mark.req("FR-128")
-@pytest.mark.req("FR-189")
-@pytest.mark.req("FR-190")
-async def test_a_separate_model_structure_reconciles_through_the_job_with_its_parts(
-    database, blob_store, workspace_id
-) -> None:
-    """Work #1507 slice 5: the request is accepted (it was 409 `LOSS_TREATMENT_UNIMPLEMENTED`),
-    the Job scores the excess model on the shared holdout, and the persisted peril states its
-    base and excess parts, its attachment and the observed split. The figures to the digit are
-    `pricing-core`'s (`test_perils.py`, the frozen four-row example); this proves the platform
-    carries them, on fitted models."""
-    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
-    peril = await _separate_model_peril(
-        database, blob_store, workspace_id, actor, version_id, area, split
-    )
+async def _reconciled_through_the_job(database, blob_store, workspace_id, actor, peril):
+    """Create a one-peril structure, reconcile it through the real Job, and load it back."""
     row = await _structure(database, workspace_id, actor, [peril])
     async with database.unit_of_work() as session:
         reserved = await service.request_reconciliation(
@@ -319,11 +312,30 @@ async def test_a_separate_model_structure_reconciles_through_the_job_with_its_pa
             workspace_id=workspace_id,
         )
     assert await execute_job(database, job.id, blob_store) is JobStatus.SUCCEEDED
-
     async with database.unit_of_work() as session:
-        structure = await service.load_structure(
+        return await service.load_structure(
             session, workspace_id=workspace_id, structure_id=row.id
         )
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-190")
+async def test_a_separate_model_structure_reconciles_through_the_job_with_its_parts(
+    database, blob_store, workspace_id
+) -> None:
+    """Work #1507 slice 5: the request is accepted (it was 409 `LOSS_TREATMENT_UNIMPLEMENTED`),
+    the Job scores the excess model on the shared holdout, and the persisted peril states its
+    base and excess parts, its attachment and the observed split. The figures to the digit are
+    `pricing-core`'s (`test_perils.py`, the frozen four-row example); this proves the platform
+    carries them, on fitted models."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    structure = await _reconciled_through_the_job(
+        database, blob_store, workspace_id, actor, peril
+    )
     assert structure.reconciliation is not None
     (reconciled,) = structure.reconciliation.perils
     assert reconciled.large_loss_kind is LargeLossKind.SEPARATE_MODEL
@@ -346,6 +358,34 @@ async def test_a_separate_model_structure_reconciles_through_the_job_with_its_pa
     assert below > 0
     assert above > 0
     assert abs(below + above - structure.reconciliation.observed_burning_cost) <= 1
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.req("FR-189")
+async def test_the_excess_part_is_the_excess_models_rate_times_each_rows_exposure(
+    database, blob_store, workspace_id
+) -> None:
+    """FR-189 (3): the excess model predicts a cost per unit of exposure (FR-127 item 3: an
+    exposure weight, no offset), so the Job multiplies it by each holdout row's exposure before
+    the sum. On this book the model fits its level means exactly (one factor, log link), so the
+    modelled excess per unit of exposure is the observed layer's, up to the split's sampling:
+    about 46 667. Read as a row's cost it would be about 88 000; multiplied by one mean exposure
+    for all rows, about 66 000. Both are far outside 10%."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    structure = await _reconciled_through_the_job(
+        database, blob_store, workspace_id, actor, peril
+    )
+    assert structure.reconciliation is not None
+    (reconciled,) = structure.reconciliation.perils
+    modelled = reconciled.excess_modelled_burning_cost
+    observed = reconciled.observed_above_attachment
+    assert modelled is not None
+    assert observed is not None
+    assert observed > 0
+    assert abs(modelled / observed - 1) < 0.10, (modelled, observed)
 
 
 @pytest.mark.req("FR-189")

@@ -83,7 +83,9 @@ class PerilPrediction:
     large_loss: LargeLossTreatment = field(default=_NO_TREATMENT)
     #: `separate_model` only: the excess model's own expected cost of the layer for each row's
     #: exposure, added to the base part (FR-189, D10). The base part is `frequency * severity`
-    #: or `burning_cost`, fitted on a response stopped at the attachment.
+    #: or `burning_cost`, fitted on a response stopped at the attachment. It is a row's cost,
+    #: not a rate: the excess model predicts per unit of exposure (FR-127 item 3), so a caller
+    #: holding its prediction multiplies it by each row's exposure first (FR-189 (3)).
     excess_burning_cost: npt.NDArray[np.float64] | None = None
 
 

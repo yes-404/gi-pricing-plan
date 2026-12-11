@@ -1761,6 +1761,13 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
 
     from pricing_core.modelling import ModellingError, PredictionError
 
+    # FR-189 (3): the excess model is a burning-cost model with an exposure weight and no
+    # offset (FR-127 item 3), so it predicts a cost per unit of exposure. `PerilPrediction`
+    # reads each row's own expected cost, as the frequency's exposure offset gives the base
+    # part, so the excess prediction is multiplied by the row's exposure here, by the column
+    # `reconcile` divides by below; never summed first or scaled by one exposure for all rows.
+    row_exposure = holdout[exposure_column].cast(pl.Float64).to_numpy()
+
     try:
         predictions = [
             PerilPrediction(
@@ -1773,7 +1780,7 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                 ),
                 large_loss=peril.large_loss,
                 excess_burning_cost=(
-                    _score(peril.large_loss.excess_model)
+                    _score(peril.large_loss.excess_model) * row_exposure
                     if peril.large_loss.excess_model
                     else None
                 ),
@@ -1811,7 +1818,7 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
         result = reconcile(
             assembled,
             observed=holdout[observed_column].cast(pl.Float64).to_numpy(),
-            exposure=holdout[exposure_column].cast(pl.Float64).to_numpy(),
+            exposure=row_exposure,
             tolerance=tolerance,
             treatments={p.peril: p.large_loss.kind for p in structure.perils},
             claim_count=claim_count,
