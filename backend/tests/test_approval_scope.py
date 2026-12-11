@@ -9,9 +9,10 @@ assignment covers it.
 
 Every principal here holds `approval:decide` through a workspace-wide `approver` assignment, and
 the policy under test names `deployer` as the role that may decide: the role check alone decides
-each outcome, never the permission. The assignments are written through the owner's seam
-(`seed_as_owner`), as `test_approvals.py` does, because the application role holds no INSERT on
-the table.
+each outcome, never the permission. One test is the exception: its principal holds
+`approval:decide` only under a scope, so the permission check refuses it. The assignments are
+written through the owner's seam (`seed_as_owner`), as `test_approvals.py` does, because the
+application role holds no INSERT on the table.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from model_schema import (
     DecisionKind,
     EnvironmentCreate,
     JobSource,
+    Permission,
     Principal,
     ScopeType,
     new_uuid7,
@@ -290,6 +292,40 @@ async def test_a_principal_without_the_role_is_refused_in_every_environment(
 
     await _refused(database, workspace_id, request_a, principal)
     await _refused(database, workspace_id, request_b, principal)
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-354")
+async def test_approval_decide_held_only_under_a_scope_does_not_decide_even_there(
+    database: Database, workspace_id: UUID
+) -> None:
+    """The decision needs `approval:decide` workspace-wide: a scoped grant of it is not enough.
+
+    The `approver` role is assigned at Environment A only, and `deployer`, which the policy
+    names but which holds no `approval:decide`, is assigned workspace-wide. The role check
+    passes for request A, so the refusal is the permission check's: an
+    `rbac.PermissionDeniedError` naming no resource, and nothing recorded.
+    """
+    (_, env_a_id), _env_b, request_a, _request_b = await _two_environments(database, workspace_id)
+    principal = _user("scoped-approver")
+    await _grant(
+        database,
+        workspace_id,
+        principal,
+        "approver",
+        scope_type=ScopeType.ENVIRONMENT,
+        scope_id=env_a_id,
+    )
+    await _grant(database, workspace_id, principal, "deployer")
+
+    with pytest.raises(rbac.PermissionDeniedError) as refusal:
+        await _decide(database, workspace_id, request_a, principal)
+
+    assert (refusal.value.status_code, refusal.value.code) == (403, "PERMISSION_DENIED")
+    assert refusal.value.permission is Permission.APPROVAL_DECIDE
+    assert refusal.value.resource is None
+    assert await _decisions(database, request_a) == 0
+    assert await _status(database, request_a) == "review"
 
 
 @pytest.mark.req("FR-345")
