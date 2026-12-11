@@ -142,7 +142,8 @@ async def _insert_assignment(
     **columns: Any,
 ) -> UUID:
     """One workspace-wide assignment naming `columns` and nothing else of the optional ones. An
-    SQL expression is passed as `text:<expression>`. Returns its id."""
+    SQL expression is passed as `text:<expression>`. Returns its id. `break_glass` is named, false
+    unless given, as the application's own insert names it: the column has no server default."""
     assignment_id = new_uuid7()
     values: dict[str, Any] = {
         "id": assignment_id,
@@ -151,6 +152,7 @@ async def _insert_assignment(
         "principal_id": principal_id or new_uuid7(),
         "role_id": role_id,
         "scope_type": "workspace",
+        "break_glass": False,
         **columns,
     }
     names = ", ".join(values)
