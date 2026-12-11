@@ -36239,7 +36239,7 @@
     },
     "/api/v1/peril-structures/{structure_id}/reconcile": {
       "post": {
-        "description": "**202** with a Job (`WF-698` E5, FR-190).\n\n202 because it is work: every peril's models are scored over the holdout before anything\ncan be compared. The refusals a caller can be told about now — a tolerance of zero, a\nmodel that is not fitted, a `separate_model` treatment whose models disagree with its\nlayer (FR-189) — are answered before the Job exists, so the answer is a 409 naming the peril rather than a\nfailed job twenty seconds later.",
+        "description": "**202** with a Job (`WF-698` E5, FR-190).\n\n202 because it is work: every peril's models are scored over the holdout before anything\ncan be compared. The refusals a caller can be told about now — a tolerance of zero, a\nmodel that is not fitted, a `separate_model` treatment whose models disagree with its\nlayer (FR-189) — are answered before the Job exists, so the answer is a 409 naming the\nperil rather than a failed job twenty seconds later.",
         "operationId": "reconcile_peril_structure_api_v1_peril_structures__structure_id__reconcile_post",
         "parameters": [
           {
