@@ -380,6 +380,15 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   exception's text: a stored row can carry input.
 - **`legacy`:** a mismatch whose chain evidence lies wholly before the workspace's first decision event that
   carries the request and decision ids, by chain sequence and never by timestamp. It is reported and counted like any other; the exit code stays `1`. `legacy` means "no later than the cut-over as far as the chain shows", never "benign": a workspace with no decision event carrying the ids has no cut-over, and nothing in it is marked legacy. A deployment's mismatch is never marked legacy.
+- **Role assignments (ADR-2196):** the run also reports a role assignment that is not a seeded row
+  and has no matching grant event (`RA1`), and one that is neither a seeded row nor has a granter
+  (`RA2`), each by `role_assignment:<id>`. Each workspace line counts `assignments_checked` and
+  `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`.
+- **The revision behind it (`7ab12bb34b7d`):** the upgrade first counts the existing assignments
+  that either of its two checks would refuse, an emergency grant longer than 8 hours or with no
+  granter. If either count is above zero it stops, names the rule and the count, and changes
+  nothing: correct or remove those rows, then upgrade again. A downgrade drops the `seeded`
+  marker; run it only with an application version from before the revision.
 - **What the run cannot show:** a chain rewritten consistently (FR-373: the chain is tamper-evident,
   not tamper-proof). The anchors of FR-373, kept in a store the operator does not control, are the
   record outside the platform. This check does not widen FR-372 or FR-373.

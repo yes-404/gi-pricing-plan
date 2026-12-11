@@ -1787,6 +1787,7 @@ async def grant_roles_as_owner(
                     principal_id=principal_id,
                     role_id=role.id,
                     scope_type=ScopeType.WORKSPACE.value,
+                    seeded=True,
                 )
             )
         if membership:

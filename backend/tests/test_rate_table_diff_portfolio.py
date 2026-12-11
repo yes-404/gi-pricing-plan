@@ -641,6 +641,7 @@ async def _rating_only_caller(database: Database, workspace_id: UUID) -> dict[st
             RoleAssignmentRow(
                 workspace_id=workspace_id, principal_kind="user", principal_id=caller,
                 role_id=role.id, scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
         session.add(WorkspaceMemberRow(user_id=caller, workspace_id=workspace_id))

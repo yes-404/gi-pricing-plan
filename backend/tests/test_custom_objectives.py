@@ -761,6 +761,7 @@ async def _principal_holding(
                 principal_id=who.id,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
 

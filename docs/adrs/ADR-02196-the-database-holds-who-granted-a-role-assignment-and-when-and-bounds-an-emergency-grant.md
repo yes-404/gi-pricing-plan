@@ -1,0 +1,105 @@
+---
+id: ADR-2196
+family: decision
+title: The database holds who granted a role assignment and when, and bounds an emergency grant
+status: draft                  # draft → active → superseded | retired (§1.2a)
+created: 2026-12-11
+owner: decision-maker          # creates via adr-write; maintainer accepts draft → active
+tree: 818fff71cf566631c23979905b5363f7ea83e6e3
+supersedes: []
+superseded_by: ~
+corrected_by: []
+relates: [FR-348, FR-349, FR-2163, ADR-2162, ADR-2169]   # ids only — the FR-/NFR-/ADR- this decision touches
+---
+
+# ADR-2196 — The database holds who granted a role assignment and when, and bounds an emergency grant
+
+- **Status:** Draft (front matter `draft`). Supersedes nothing.
+- **Deciders:** the maintainer.
+- **Decision issue:** [#2075](https://github.com/yes-404/gi-pricing-plan/issues/2075), within Work #1494 (WK-676).
+- **Decision:** [comment of 2026-12-11](https://github.com/yes-404/gi-pricing-plan/issues/2075#issuecomment-7632382715): B1, B2 and D for provenance, and a database bound on an emergency grant's expiry. Option C is held.
+- **Enacted by:** the pull request that adds this record and the revision `7ab12bb34b7d`.
+
+## Context
+
+A role assignment decides what a principal may do. Before this decision the database held who
+granted one (`granted_by`) and when (`created_at`) only as the writer chose to supply them:
+
+- the application's database role held table-level `INSERT` on `role_assignments` and `roles`
+  (ADR-2169), so it could supply any `created_at`;
+- `granted_by` could be null, which is right for the rows the seed writes as the owner and wrong
+  for any row the application writes;
+- nothing outside the two grant functions tied a row to the audit event that records its grant;
+- the 8-hour maximum of an emergency grant was in code only (`rbac.MAX_BREAK_GLASS_HOURS`), in no
+  requirement, and the expiry was computed from the application's clock.
+
+The options considered, from #2075:
+
+- **B1**, a column grant: the application's role inserts on named columns, never `created_at`.
+- **B2**, a marker: a `seeded` column the application cannot set, and a check that every row has
+  a granter or the marker.
+- **C**, a row tied to its audit event in the database. It changes the write order of both grant
+  functions and touches the append-only audit design of FR-370. **Held**, to be decided with
+  revocation.
+- **D**, a reconciliation rule: the read-only run of ADR-2162 reports an assignment with no grant
+  event, and one with neither a granter nor the marker.
+- **E-A**, the bound held by the application only, and **E-B**, the bound held by the database
+  with the expiry computed in the same insert. E-B is taken: computed by the application's clock,
+  which is later than the transaction's start, a correct grant of exactly 8 hours would be refused.
+
+## Decision
+
+1. **The application's role inserts on named columns.** On `role_assignments` and `roles` it
+   loses the table-level `INSERT` and holds `INSERT` on every column except `created_at`, and,
+   on `role_assignments`, except `seeded`. It holds no `UPDATE` on either table. The column lists
+   are literal in the revision, so a later column is a deliberate grant. This narrows ADR-2169's
+   grant to columns; ADR-2169's point that the role holds nothing beyond `SELECT` and `INSERT`
+   stands.
+2. **A seeded row is marked, and every other row has a granter.** `seeded boolean NOT NULL
+   DEFAULT false`. The check is `(seeded AND NOT break_glass) OR granted_by IS NOT NULL`: a
+   seeded row is never an emergency grant. The upgrade marks the existing rows that have no
+   granter and are not emergency grants; the seed sets the marker as the owner.
+3. **An emergency grant lasts at most 8 hours.** The check is `NOT break_glass OR (expires_at >
+   created_at AND expires_at <= created_at + interval '8 hours')`. `grant_break_glass` computes
+   `expires_at` in the insert, as `now()` plus the hours asked for, so both columns read one
+   clock. A test holds the database's 8 equal to `MAX_BREAK_GLASS_HOURS`.
+4. **The upgrade refuses a database it cannot make hold.** It first counts the existing rows each
+   check would refuse, from the same expression the check is made of. If either count is above
+   zero it raises, naming the rule and the count and nothing of any row, and changes nothing.
+5. **The reconciliation covers role assignments** (extending ADR-2162). **RA1**: an assignment
+   that is not seeded has a matching grant event. An event carrying `assignment_id` matches that
+   row only; an earlier one matches by principal, role, scope, actor and whether it is an
+   emergency grant, one event per row. **RA2**: an assignment is seeded or has a granter. Seeded
+   rows are left out of RA1 and counted. Neither rule is ever legacy: an assignment has no chain
+   sequence of its own, and ADR-2162 places legacy by sequence only. Either is a mismatch, exit 1.
+6. **The grant events carry the assignment's id** (`after.assignment_id`), on
+   `role_assignment.granted` and `break_glass.granted`.
+
+## Consequences
+
+**Positive.**
+
+- The time of every assignment and role the application writes is the database's, not the
+  writer's: a compromised or buggy writer cannot backdate a grant.
+- No row the application writes lacks a granter, and the application cannot claim to be the seed.
+- The 8-hour bound is a requirement (FR-349) held by the database, and a grant of exactly 8
+  hours is accepted.
+- The run finds an assignment written around the grant functions.
+
+**Negative.**
+
+- A downgrade drops the marker: run it only with an application version from before this
+  revision. It restores the table-level `INSERT` and drops both checks, and deletes no row.
+- A new column on either table is not insertable by the application until a revision grants it.
+  That is intended, and it is one more step for every such column.
+- An assignment written before its grant event carried the id is matched by a tuple. Two rows
+  alike in that tuple share the events in chain order, so which of them is reported when one
+  event is missing is not fixed.
+- Option C is held, so the database still does not tie a row to its event: D detects a missing
+  event after the fact and prevents no write, as ADR-2162 says of the run.
+
+**Neutral.**
+
+- `COVERED_TABLES` is unchanged: it is the approval-guard census, and `role_assignments` is not
+  approval-guarded. The rule has its own loader.
+- Revocation's `UPDATE (revoked_at)` is not granted here; its own slice grants it by column.

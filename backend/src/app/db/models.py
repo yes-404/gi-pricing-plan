@@ -34,6 +34,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -798,6 +799,10 @@ class RoleAssignmentRow(Base):
 
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # ADR-2196: a row written by the seed, as the owner. The application's role cannot set it,
+    # and a row the application writes has a granter instead.
+    seeded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+
     __table_args__ = (
         Index("ix_role_assignments_principal", "workspace_id", "principal_id"),
         # A scoped assignment names its resource; a workspace-wide one must not, or the
@@ -822,6 +827,19 @@ class RoleAssignmentRow(Base):
         CheckConstraint(
             "break_glass OR granted_by IS NULL OR granted_by <> principal_id",
             name="not_granted_by_principal",
+        ),
+        # FR-348 (added 2026-12-11, ADR-2196): every assignment has a granter, or is a seeded
+        # row, and a seeded row is never an emergency grant.
+        CheckConstraint(
+            "(seeded AND NOT break_glass) OR granted_by IS NOT NULL",
+            name="seeded_or_granted",
+        ),
+        # FR-349 (added 2026-12-11, ADR-2196): an emergency grant expires after it is created
+        # and at most `rbac.MAX_BREAK_GLASS_HOURS` after.
+        CheckConstraint(
+            "NOT break_glass OR (expires_at > created_at "
+            "AND expires_at <= created_at + interval '8 hours')",
+            name="break_glass_within_eight_hours",
         ),
         {
             "info": {

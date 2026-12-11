@@ -329,10 +329,16 @@ def test_ra1_an_earlier_event_without_the_id_matches_by_principal_role_scope_and
 
 @pytest.mark.req("FR-2163")
 def test_ra1_two_identical_assignments_need_two_events() -> None:
-    """T-D3. An event matched by the tuple is consumed by one row."""
+    """T-D3. An event matched by the tuple is consumed by one row. The two rows are alike in
+    everything the tuple reads, so which of them is reported is not fixed: exactly one is."""
     first, second = _assignment(), _assignment()
     data = _with_assignments(first, second, events=(_grant_event(10, first, with_id=False),))
-    assert _ra(reconcile_data(data)) == [("RA1", f"role_assignment:{second.id}")]
+    found = _ra(reconcile_data(data))
+    assert len(found) == 1, found
+    assert found[0] in {
+        ("RA1", f"role_assignment:{first.id}"),
+        ("RA1", f"role_assignment:{second.id}"),
+    }
 
 
 @pytest.mark.req("FR-2163")

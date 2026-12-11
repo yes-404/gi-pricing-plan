@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import RoleAssignmentRow, RoleRow, ServiceAccountRow
@@ -405,6 +405,7 @@ async def grant_role(
         action="role_assignment.granted",
         entity_ref=f"role:{role_slug}@1",
         after={
+            "assignment_id": str(assignment.id),
             "principal_id": str(principal_id),
             "role": role_slug,
             "scope_type": scope_type.value,
@@ -467,7 +468,9 @@ async def grant_break_glass(
             "NOT_FOUND", "Role not found", 404, f"No role {role_slug!r} in this workspace."
         )
 
-    expires_at = datetime.now(UTC) + timedelta(hours=hours)
+    # The database computes the expiry from the same `now()` as `created_at`, in the same
+    # insert (ADR-2196): an expiry read from this process's clock is later than the transaction's
+    # start, and a grant of the longest window would then exceed the database's bound.
     assignment = RoleAssignmentRow(
         workspace_id=workspace_id,
         principal_kind="user",
@@ -475,12 +478,15 @@ async def grant_break_glass(
         role_id=role.id,
         scope_type=ScopeType.WORKSPACE.value,
         granted_by=granter.id,
-        expires_at=expires_at,
+        expires_at=func.now() + timedelta(hours=hours),
         reason=reason,
         break_glass=True,
     )
     session.add(assignment)
     await session.flush()
+    await session.refresh(assignment, ["expires_at"])
+    expires_at = assignment.expires_at
+    assert expires_at is not None  # the insert above set it
 
     await audit.record(
         session,
@@ -491,6 +497,7 @@ async def grant_break_glass(
         entity_ref=f"role:{role_slug}@1",
         justification=reason,
         after={
+            "assignment_id": str(assignment.id),
             "principal_id": str(principal_id),
             "role": role_slug,
             "expires_at": expires_at.isoformat(),

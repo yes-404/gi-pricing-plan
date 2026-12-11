@@ -336,6 +336,7 @@ def _caller_with(workspace_id: UUID, permissions: set[str]) -> dict[str, str]:
                 principal_id=who.id,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
 

@@ -54,6 +54,7 @@ async def _assign(
                 role_id=role.id,
                 scope_type=scope_type.value,
                 scope_id=scope_id,
+                seeded=True,
             )
         )
 
@@ -515,9 +516,11 @@ async def test_break_glass_is_time_boxed_and_expires(
         )
     assert Permission.APPROVAL_DECIDE in held
 
-    # Expire it and confirm the grant stops conferring anything.
+    # Expire it and confirm the grant stops conferring anything. The grant is moved back an hour
+    # with it: an expiry is after its creation and at most eight hours after (ADR-2196).
     async with owner_database.unit_of_work() as session:
         row = await session.get(RoleAssignmentRow, assignment.id)
+        row.created_at = datetime.now(UTC) - timedelta(hours=1)
         row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     async with database.session() as session:
         held = await rbac.effective_permissions(
@@ -633,6 +636,7 @@ async def test_a_role_assignment_on_a_service_account_confers_nothing(
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
                 scope_id=None,
+                seeded=True,
             )
         )
 
