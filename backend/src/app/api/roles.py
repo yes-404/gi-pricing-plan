@@ -44,9 +44,8 @@ router = APIRouter(tags=["platform"])
 
 ManageRoles = Annotated[Caller, Depends(requires(Permission.ADMIN_MANAGE_ROLES))]
 
-#: A custom role's slug: lower case, digits and underscores, from 2 to 63 characters, as the
-#: built-in slugs are (`pricing_actuary`).
-SLUG_PATTERN = r"^[a-z][a-z0-9_]{1,62}$"
+#: The body's slug rule: `rbac.SLUG_PATTERN`, anchored. The writer checks the same rule itself.
+SLUG_PATTERN = f"^{rbac.SLUG_PATTERN}$"
 
 
 def _database(request: Request) -> Database:
