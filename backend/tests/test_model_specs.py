@@ -615,6 +615,7 @@ def test_an_upper_model_with_any_offset_is_refused(offset: dict[str, str]) -> No
     assert why is not None
     assert "`excess_model`" in why
     assert "an offset" in why
+    assert "`offset`" in why
     assert "exposure" not in why
     assert "model:base@1" not in why
 
