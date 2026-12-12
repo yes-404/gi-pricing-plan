@@ -93,7 +93,9 @@ async def _grant(
                 scope_id=scope_id,
                 revoked_at=datetime.now(UTC) if revoked else None,
                 expires_at=datetime.now(UTC) + expires_in if expires_in is not None else None,
-                seeded=True,
+                # A granted row, as the product writes one: not seeded, and granted by
+                # another principal (the provenance check and the self-grant rule).
+                granted_by=_user("granter").id,
             )
         )
 
