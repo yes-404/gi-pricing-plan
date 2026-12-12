@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 import warnings
 from datetime import UTC, datetime, timedelta
 
@@ -502,6 +503,39 @@ async def test_deleting_another_workspaces_trace_is_not_found_and_records_nothin
     async with database.session() as session:
         assert await session.get(ScoringTraceRow, row.id) is not None
         assert (await session.get(BlobRow, digest)).ref_count == before  # type: ignore[union-attr]
+    assert await _deletion_events(database, workspace_id) == []
+    assert await _deletion_events(database, other) == []
+
+
+@pytest.mark.req("FR-368")
+async def test_a_fresh_trace_of_another_workspace_is_not_found_and_its_dates_are_not_shown(
+    database: Database, blob_store: BlobStore, workspace_id, principal: Principal
+) -> None:
+    """Another workspace's trace that is still inside its retention floor answers 404 as well,
+    not the floor's 409: the workspace check runs before the floor check, so the answer neither
+    tells the caller the trace exists nor prints when it was written or becomes deletable."""
+    other = new_uuid7()
+    row = await _write(
+        database,
+        blob_store,
+        other,
+        trace=_trace(
+            quote_id="quote-fresh-elsewhere",
+            rating_version="rating_version:motor-gb@12",
+            bundle_hash=_bundle_hash(),
+        ),
+    )
+
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as exc:
+            await traces.delete_trace(session, row.id, **_deleter(principal, workspace_id))
+
+    assert exc.value.code == "NOT_FOUND"
+    assert exc.value.status_code == 404
+    shown = " ".join(str(part) for part in (exc.value.title, exc.value.detail, exc.value))
+    assert not re.search(r"\d{4}-\d{2}-\d{2}", shown), shown
+    async with database.session() as session:
+        assert await session.get(ScoringTraceRow, row.id) is not None
     assert await _deletion_events(database, workspace_id) == []
     assert await _deletion_events(database, other) == []
 
