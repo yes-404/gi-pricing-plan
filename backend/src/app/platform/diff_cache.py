@@ -131,9 +131,18 @@ class DiffCache:
     @classmethod
     def from_url(cls, url: str) -> DiffCache:
         """A cache over the platform's Redis, built from a connection URL."""
-        import redis.asyncio
+        from app.platform import redis_client
 
-        return cls(redis.asyncio.from_url(url))  # type: ignore[no-untyped-call]
+        # Typed as `Any`, as the untyped `from_url` it replaces was: redis's own stubs for `set`
+        # are wider than `_CacheClient`'s, which the in-memory test double also satisfies.
+        client: Any = redis_client.build(
+            url,
+            socket_timeout=None,
+            socket_connect_timeout=None,
+            retries=0,
+            health_check_interval=0,
+        )
+        return cls(client)
 
     def key(
         self,

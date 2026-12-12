@@ -27,6 +27,7 @@ from app.config import Settings
 from app.errors import PlatformError
 from app.observability import metrics
 from app.observability.logging import get_logger
+from app.platform import redis_client
 from app.platform import settings as settings_service
 from model_schema import Principal
 
@@ -38,18 +39,22 @@ _log = get_logger("app.platform.rate_limit")
 #: between `INCR` and `EXPIRE` cannot lock a client out (RL-1347 rule 3).
 _KEY_TTL_SECONDS: Final = 2
 
-#: RL-1347 rule 5: a hung Redis costs a request at most about 100 ms, and only while it is down.
+#: RL-1347 rule 5: a hung Redis costs a request at most about 100 ms, and only while it is down:
+#: a 50 ms connect and a 50 ms read, attempted once. A retry would multiply it (`07` FR-452).
 _SOCKET_TIMEOUT_SECONDS: Final = 0.05
+_RETRIES: Final = 0
+_HEALTH_CHECK_INTERVAL_SECONDS: Final = 0
 
 
 def build_redis_client(url: str) -> Redis:
     """The process-wide client, built once in the lifespan (never per request)."""
-    client: Redis = Redis.from_url(
+    return redis_client.build(
         url,
-        socket_connect_timeout=_SOCKET_TIMEOUT_SECONDS,
         socket_timeout=_SOCKET_TIMEOUT_SECONDS,
+        socket_connect_timeout=_SOCKET_TIMEOUT_SECONDS,
+        retries=_RETRIES,
+        health_check_interval=_HEALTH_CHECK_INTERVAL_SECONDS,
     )
-    return client
 
 
 def refusal(limit: int) -> PlatformError:

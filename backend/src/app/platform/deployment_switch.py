@@ -50,6 +50,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import DeploymentRow, EnvironmentRow
+from app.platform import redis_client
 
 __all__ = [
     "COMMIT_TIMEOUT_SECONDS",
@@ -378,6 +379,8 @@ class SwitchMember:
 PREPARE_TIMEOUT_SECONDS = 10.0
 COMMIT_TIMEOUT_SECONDS = 10.0
 _ACK_POLL_SECONDS = 0.02
+_SWITCH_CONNECT_TIMEOUT_SECONDS = 5
+_SWITCH_HEALTH_CHECK_SECONDS = 30
 _ACK_TTL_SECONDS = 120
 
 
@@ -388,10 +391,16 @@ def build_switch_client(url: str) -> Redis:
     little (RL-1347 rule 5). A subscription blocks reading its channel for as long as nothing is
     published, so on that client it would raise a timeout every 50 ms and stop listening; found
     the first time it ran against Redis. This one connects within 5 s and reads without a limit,
-    and pings an idle connection every 30 s.
+    and pings an idle connection every 30 s. It retries no command: a lost connection is repaired
+    by the reconcile pass (FR-268), not by the client.
     """
-    client: Redis = Redis.from_url(url, socket_connect_timeout=5, health_check_interval=30)
-    return client
+    return redis_client.build(
+        url,
+        socket_timeout=None,
+        socket_connect_timeout=_SWITCH_CONNECT_TIMEOUT_SECONDS,
+        retries=0,
+        health_check_interval=_SWITCH_HEALTH_CHECK_SECONDS,
+    )
 
 
 class RedisSwitchTransport:
