@@ -26,8 +26,9 @@ def build(
 ) -> Redis:
     """A client for `url` with every timeout, the retry count and the health check stated.
 
-    `retries` is the number of retries after the first attempt, with no backoff between them;
-    `None` for a timeout means no limit.
+    `retries` is the number of retries of a command, and of the socket connect, after the first
+    attempt, with no backoff between them. The connection handshake is not retried, so a stall
+    there is bounded by the socket timeout only. `None` for a timeout means no limit.
     """
     client: Redis = Redis.from_url(
         url,

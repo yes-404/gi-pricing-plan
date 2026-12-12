@@ -40,7 +40,9 @@ _log = get_logger("app.platform.rate_limit")
 _KEY_TTL_SECONDS: Final = 2
 
 #: RL-1347 rule 5: a hung Redis costs a request at most about 100 ms, and only while it is down:
-#: a 50 ms connect and a 50 ms read, attempted once. A retry would multiply it (`07` FR-452).
+#: a 50 ms connect and a 50 ms read, attempted once. A retry would repeat the socket connect or
+#: the command's read (`07` FR-452); a stall in the connection handshake, which redis-py does not
+#: retry, is bounded by the timeouts only.
 _SOCKET_TIMEOUT_SECONDS: Final = 0.05
 _RETRIES: Final = 0
 _HEALTH_CHECK_INTERVAL_SECONDS: Final = 0
