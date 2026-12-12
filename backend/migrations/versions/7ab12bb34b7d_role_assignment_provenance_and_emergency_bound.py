@@ -1,7 +1,7 @@
 """who granted a role assignment and when, a seeded row is marked, and an emergency grant lasts at most eight hours
 
 #1494 (WK-676), the decision on #2075 (ADR-2196), and point 2 of the decisions on custom roles
-(#1494 comment 7634429136). FR-344, FR-348 and FR-349 each gain a dated sentence.
+(#1494 comment 7634429136). FR-348, FR-349 and FR-2163 each gain a dated sentence.
 
 - `seeded` (`boolean NOT NULL DEFAULT false`): a row written by the seed, as the owner. The
   upgrade marks the existing rows that have no granter and are not emergency grants.

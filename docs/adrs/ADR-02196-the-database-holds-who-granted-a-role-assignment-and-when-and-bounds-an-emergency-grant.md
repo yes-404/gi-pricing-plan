@@ -103,7 +103,7 @@ The options considered, from #2075:
 **Negative.**
 
 - A downgrade drops the marker: run it only with an application version from before this
-  revision. It restores the table-level `INSERT` and drops both checks, and deletes no row.
+  revision. It restores the table-level `INSERT` and drops the three checks, and deletes no row.
 - A new column on either table is not insertable by the application until a revision grants it.
   That is intended, and it is one more step for every such column.
 - An assignment written before its grant event carried the id is matched by a tuple. Two rows

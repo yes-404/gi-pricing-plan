@@ -383,13 +383,19 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
 - **Role assignments (ADR-2196):** the run also reports a role assignment that is not a seeded row
   and has no matching grant event (`RA1`), and one that is neither a seeded row nor has a granter
   (`RA2`), each by `role_assignment:<id>`. Each workspace line counts `assignments_checked` and
-  `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`.
+  `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`. The run's
+  workspace ids also take each role assignment's `workspace_id`, so an id that only an assignment
+  carries is reconciled, and reported as an id with no `workspaces` row.
 - **The revision behind it (`7ab12bb34b7d`):** the upgrade first counts the existing rows that
-  any of its three checks would refuse: an emergency grant longer than 8 hours or with no
-  granter, and a role whose slug is not a lower-case letter followed by 1 to 62 lower-case
+  any of its three checks would refuse: an emergency grant that expires no later than it is
+  created, or more than 8 hours after, or that has no granter, and a role whose slug is not a lower-case letter followed by 1 to 62 lower-case
   letters, digits or underscores. If any count is above zero it stops, names the rule and the
-  count, and changes nothing: correct or remove those rows, then upgrade again. A downgrade drops
-  the `seeded` marker and the slug check, removes the default of `roles.builtin`, and restores
+  count, and changes nothing: correct or remove those rows, then upgrade again. An emergency grant
+  of the full 8 hours written before this revision took its expiry from the application's clock,
+  so it exceeds the bound by that clock's lead and is refused; no route of the application calls
+  `grant_break_glass`, so only a grant written by a script can be one, and it is an audited row.
+  A downgrade drops the `seeded` marker and the three checks, removes the default of
+  `roles.builtin`, and restores
   the application's table-level `INSERT`; run it only with an application version from before
   the revision.
 - **What the run cannot show:** a chain rewritten consistently (FR-373: the chain is tamper-evident,
