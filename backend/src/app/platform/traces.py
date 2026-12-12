@@ -308,8 +308,8 @@ async def delete_trace(
     A permitted delete is audited (FR-368, "data purge"): `scoring_trace.deleted` is appended
     to `workspace_id`'s chain in the caller's transaction, after the row is gone and its blob
     reference released, so a failure of the audit write rolls the delete back. The event names
-    the trace (`scoring_trace:{id}`, the scoped form: a trace is not an artifact) and records
-    when it was written, its environment and the blob's hash, never the body (FR-375). A refused
+    the trace in FR-369's versioned form (`scoring_trace:{id}@1`) and records when it was
+    written, its environment and the blob's hash, never the body (FR-375). A refused
     delete, and a delete that finds no row (or a row of another workspace), write no event.
 
     The **only** way the retention floor can be breached is an early row deletion (Ruling
@@ -354,7 +354,12 @@ async def delete_trace(
     deleted = (
         await session.execute(
             delete(ScoringTraceRow)
-            .where(ScoringTraceRow.id == trace_id)
+            .where(
+                ScoringTraceRow.id == trace_id,
+                # The read above already refuses another workspace's row; the DELETE names the
+                # workspace too, so the row it removes is always the one the event describes.
+                ScoringTraceRow.workspace_id == workspace_id,
+            )
             .returning(ScoringTraceRow.blob_sha256)
             .execution_options(synchronize_session=False)
         )
@@ -372,7 +377,7 @@ async def delete_trace(
         actor=actor,
         source=source,
         action="scoring_trace.deleted",
-        entity_ref=f"scoring_trace:{trace_id}",
+        entity_ref=f"scoring_trace:{trace_id}@1",
         before={
             "created_at": created_at.isoformat(),
             "environment": environment,
