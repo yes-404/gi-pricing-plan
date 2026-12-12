@@ -390,10 +390,10 @@ def build_switch_client(url: str) -> Redis:
     `rate_limit.build_redis_client` sets a 50 ms socket timeout so a hung Redis costs a request
     little (RL-1347 rule 5). A subscription blocks reading its channel for as long as nothing is
     published, so on that client it would raise a timeout every 50 ms and stop listening; found
-    the first time it ran against Redis. This one connects within 5 s and reads without a limit,
-    and pings an idle connection every 30 s. It retries no command. A lost connection ends the
-    listener; the reconcile pass (FR-268) subscribes again and repairs what was missed while it
-    was away, as `SwitchSubscription` says.
+    the first time it ran against Redis. This one connects within 5 s and reads without a limit.
+    It retries no command. A lost connection that raises ends the listener; the reconcile pass
+    (FR-268) subscribes again and repairs what was missed while it was away, as
+    `SwitchSubscription` says.
     """
     return redis_client.build(
         url,
@@ -501,10 +501,10 @@ class SwitchSubscription:
 
     `ensure` is what a reconcile pass asks of it (SL-1992, FD-1823): subscribe and join an
     Environment created since the last pass, and, if the listener task has ended (a lost
-    connection ends it: the client retries no command), start it again and re-subscribe and
-    re-join every channel, repairing what was missed while it was away. When redis-py connects
-    again (its `PubSub.on_connect`), this class sets `reconnected`, so a reconcile pass runs at
-    once rather than at the next tick.
+    connection that raises ends it: the client retries no command), start it again and
+    re-subscribe and re-join every channel, repairing what was missed while it was away. When
+    redis-py connects again, this class's own `_on_connect`, which `ensure` registers on the
+    connection, sets `reconnected`, so a reconcile pass runs at once rather than at the next tick.
     """
 
     _CONFIRM_SECONDS = 5.0

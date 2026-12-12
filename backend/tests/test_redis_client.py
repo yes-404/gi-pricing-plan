@@ -144,4 +144,4 @@ async def test_a_failed_socket_connect_is_not_retried(
                 await client.ping()
     finally:
         await client.aclose()
-    assert attempts == 1, f"a {failure} connect was attempted {attempts} times with 3 retries"
+    assert attempts == 1, f"{failure}: the connect was attempted {attempts} times with 3 retries"
