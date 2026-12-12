@@ -1280,3 +1280,128 @@ async def test_a_returned_event_names_the_approval_request_whose_decision_caused
     ]
     assert len(decision) == 1
     assert decision[0].trace_id == returned[0].trace_id
+
+
+# ---------------------------------------------------------------------------------------
+# FR-352's checklist limb and FR-356's pinned evidence (WK-677 slice 1, decided on the Work's
+# issue, 2026-12-07 and 2026-12-12). A policy entry lists checklist items, each a short key and
+# a label; a submission answers by key, and a refusal names the key of each item that is
+# missing or unchecked.
+
+_CHECKLIST_ITEM = {
+    "key": "dislocation-reviewed",
+    "label": "Dislocation reviewed with the pricing committee",
+}
+
+
+async def _a_model_entry_with_a_checklist(client: TestClient, workspace_id, grant) -> None:
+    """Put the workspace's policy with `MODEL`'s type carrying one checklist item.
+
+    The policy is read and written back through `/api/v1/approval-policy`, as an admin
+    would. The PUT's own status is asserted with its body as the message: before the
+    checklist exists, the policy model refuses the `checklist` key (`extra="forbid"`), and
+    that refusal is what this assertion prints.
+    """
+    admin = new_uuid7()
+    await grant("admin", principal_id=admin)
+    policy = client.get("/api/v1/approval-policy", headers=_headers(admin, workspace_id)).json()
+    model_entries = [e for e in policy["policies"] if e["artifact_type"] == "model"]
+    assert len(model_entries) == 1, policy
+    model_entries[0]["checklist"] = [_CHECKLIST_ITEM]
+    response = client.put(
+        "/api/v1/approval-policy", json=policy, headers=_headers(admin, workspace_id)
+    )
+    assert response.status_code == 200, (
+        f"the policy refused an entry's `checklist`: {response.status_code} {response.text}"
+    )
+
+
+@pytest.mark.req("FR-352")
+async def test_a_submission_missing_a_checklist_item_is_refused_naming_its_key(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": MODEL, "change_summary": "Refit on 2026H1."},
+        headers=submitter_headers,
+    )
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert [e["field"] for e in errors] == ["checklist"], errors
+    assert _CHECKLIST_ITEM["key"] in errors[0]["message"], errors
+
+
+@pytest.mark.req("FR-352")
+async def test_a_submission_with_a_checklist_item_unchecked_is_refused_naming_its_key(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={
+            "artifact_ref": MODEL,
+            "change_summary": "Refit on 2026H1.",
+            "checklist": [{"key": _CHECKLIST_ITEM["key"], "checked": False}],
+        },
+        headers=submitter_headers,
+    )
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert [e["field"] for e in errors] == ["checklist"], errors
+    assert _CHECKLIST_ITEM["key"] in errors[0]["message"], errors
+
+
+@pytest.mark.req("FR-352")
+async def test_a_submission_with_every_checklist_item_checked_is_accepted(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={
+            "artifact_ref": MODEL,
+            "change_summary": "Refit on 2026H1.",
+            "checklist": [{"key": _CHECKLIST_ITEM["key"], "checked": True}],
+        },
+        headers=submitter_headers,
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "review"
+
+
+@pytest.mark.req("FR-356")
+def test_a_request_records_the_evidence_ids_it_was_submitted_with(
+    client: TestClient, submitter_headers
+) -> None:
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": MODEL, "change_summary": "Refit on 2026H1."},
+        headers=submitter_headers,
+    )
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert "evidence_ids" in body, f"the request records no evidence ids: {sorted(body)}"
+    assert isinstance(body["evidence_ids"], list)
+
+
+@pytest.mark.req("FR-352")
+def test_no_default_policy_entry_lists_a_checklist_item() -> None:
+    """The default policy asks no checklist of any type, so every path behaves as before.
+
+    This ties the eight paths that reach `approvals.submit` to "an entry with no items":
+    each one's existing test submits under the default policy and must stay green. They are
+    test_submitting_returns_a_request_in_review (the general route), and the module paths'
+    test_the_creation_event_is_recorded_with_the_request_reference_and_the_submitter,
+    test_the_approval_decision_reaches_the_metric,
+    test_submission_moves_the_model_to_review_and_creates_the_request,
+    test_the_approval_decision_reaches_the_objective,
+    test_a_reconciled_structure_reaches_review_with_an_approval_request,
+    test_create_submit_approve_a_rating_version and
+    test_the_module_submit_creates_the_request.
+    """
+    from model_schema.approvals import DEFAULT_POLICY
+
+    assert DEFAULT_POLICY.policies
+    for entry in DEFAULT_POLICY.policies:
+        assert entry.checklist == (), entry.artifact_type
