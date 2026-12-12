@@ -136,6 +136,8 @@ async def test_a_failed_socket_connect_is_not_retried(
         retries=3,
         health_check_interval=0,
     )
+    connection = client.connection_pool.make_connection()  # type: ignore[no-untyped-call]
+    assert connection.retry.get_retries() == 3
     try:
         async with asyncio.timeout(2):
             with pytest.raises(expected):

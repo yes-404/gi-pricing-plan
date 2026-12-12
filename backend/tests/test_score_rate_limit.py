@@ -429,12 +429,12 @@ async def test_a_redis_that_never_answers_costs_one_connection_and_admits() -> N
     """RL-1347 rule 5: a hung Redis costs a request about 100 ms, so the client retries nothing.
 
     The test's own server, on a port the system chooses, answers the connection handshake
-    (`CLIENT`, `SELECT`, `AUTH`, `PING`) and never answers a command. In redis-py, a retry repeats
-    the command, and a reconnect with its handshake inside a retried command is repeated with it;
-    the socket connect itself and a command's first connection are not retried. So one admit through
-    `build_redis_client` must fail open after one connection: a retry would open another, and
-    repeat the 50 ms read. The time bound is loose because this runs on shared machines; the
-    connection count is what holds the rule.
+    (`CLIENT`, `SELECT`, `AUTH`, `PING`) and never answers a command. In redis-py 6.4.0, a retry
+    repeats the command, and a reconnect with its handshake inside a retried command is repeated
+    with it; the socket connect itself and a command's first connection are not retried. So one
+    admit through `build_redis_client` must fail open after one connection: a retry would open
+    another, and repeat the 50 ms read. The time bound is loose because this runs on shared
+    machines; the connection count is what holds the rule.
     """
     connections = 0
     held: list[asyncio.StreamWriter] = []
