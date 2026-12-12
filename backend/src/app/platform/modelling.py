@@ -1230,9 +1230,10 @@ def splice_refusals(
         )
     if upper.limit_minor is not None:
         return "`excess_model` names an `excess` model with a limit: the upper part has none."
-    if ref_spec.offset.kind == "model":
+    if ref_spec.offset.kind != "none":
         return (
-            "`excess_model` names a model with a model offset: one level of reference only."
+            "`excess_model` names a model with an offset: the upper part of a splice is a "
+            "severity, per claim, and takes no offset of any kind (FR-127 item 4, FR-111)."
         )
     if upper.attachment_minor != treatment.attachment_minor:
         return "`excess_model` names an `excess` model whose attachment is not the splice point."
