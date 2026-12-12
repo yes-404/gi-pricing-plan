@@ -455,7 +455,6 @@ async def create_role(
         slug=slug,
         description=description,
         permissions=listed,
-        builtin=False,
     )
     session.add(role)
     try:
@@ -466,6 +465,10 @@ async def create_role(
         if _ROLE_SLUG_CONSTRAINT not in str(exc.orig):
             raise
         raise _role_already_exists(slug) from None
+    # `builtin` and `created_at` are the server's: the INSERT names neither, and the application
+    # holds INSERT on neither (FR-348). The flushed row is read back so `builtin` is the stored
+    # value, never an unloaded attribute, when the caller reads it.
+    await session.refresh(role, ["builtin"])
 
     await audit.record(
         session,
