@@ -601,9 +601,10 @@ def test_an_upper_model_that_is_not_the_excess_conditional_on_exceeding_is_refus
     ids=["log_column", "column", "model"],
 )
 def test_an_upper_model_with_any_offset_is_refused(offset: dict[str, str]) -> None:
-    """FR-127 items 2 and 10 (c), dated 2026-12-12: the upper part of a splice is a severity,
-    per claim (item 4, FR-111), so its model takes no offset of any kind. Each kind is refused,
-    naming the field and the cause and never the offset's column or reference."""
+    """FR-127 item 2, item 10 (iii) and the slice-4 follow-up (c), dated 2026-12-12: the upper
+    model of a splice declares no offset of any kind, because the composition has no offset to
+    give it at scoring (decided by the maintainer on #2098). Each kind is refused, naming
+    `offset` and the cause and never the offset's column or reference."""
     from model_schema import OffsetSpec
 
     why = model_service.splice_refusals(

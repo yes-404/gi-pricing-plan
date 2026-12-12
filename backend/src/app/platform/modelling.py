@@ -1192,11 +1192,13 @@ def splice_refusals(
 
     Pure, so that validation (which has the stored spec and no job) and the fit read one rule.
     The text names the field and the cause and never a value. `excess_model` is the upper model:
-    an `excess` model on a severity response, the splice's own attachment, no limit, no model
-    offset. `exceed_model` is the probability of exceeding: a fitted binomial GLM with a logit
-    link (FR-111) that is not itself a splice; the event it was fitted on is the caller's column,
-    which the stored spec does not declare, so only the family and the link are checked. Either
-    reference being a splice is a second level, which version 1 does not build.
+    an `excess` model on a severity response, the splice's own attachment, no limit, and an
+    `offset` of kind `none`: any other kind is refused, because the composition has no offset to
+    give it at scoring (decided by the maintainer, 2026-12-12, on #2098). `exceed_model` is the
+    probability of exceeding: a fitted binomial GLM with a logit link (FR-111) that is not itself
+    a splice; the event it was fitted on is the caller's column, which the stored spec does not
+    declare, so only the family and the link are checked. Either reference being a splice is a
+    second level, which version 1 does not build.
     """
     treatment = spec.loss_treatment
     if own_ref is not None and ref == own_ref:
@@ -1232,8 +1234,9 @@ def splice_refusals(
         return "`excess_model` names an `excess` model with a limit: the upper part has none."
     if ref_spec.offset.kind != "none":
         return (
-            "`excess_model` names a model with an offset: the upper part of a splice is a "
-            "severity, per claim, and takes no offset of any kind (FR-127 item 4, FR-111)."
+            "`excess_model` names a model with an offset: its `offset` is not `none`, and the "
+            "composition scores the upper part on a quote with no offset to give it; the "
+            "platform cannot tell what an offset column holds."
         )
     if upper.attachment_minor != treatment.attachment_minor:
         return "`excess_model` names an `excess` model whose attachment is not the splice point."
