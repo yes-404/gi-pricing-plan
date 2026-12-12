@@ -23,6 +23,17 @@
  *
  * **`ratio` and `tolerance` are `DecimalStr` — strings, never floats.** They are rendered as
  * they arrived. The share below is integer arithmetic on the minor values, which is exact.
+ *
+ * **A `separate_model` peril states its two parts** (FR-128, FR-189; Work #1507 slice 5): the
+ * base part and the excess model's part as shares of the two parts' sum, and the observed
+ * experience below and above the attachment as shares of their sum. Each part is rounded from
+ * its own quantity, so the parts' sum can differ from the peril's own figure by one minor
+ * unit; a share of the sum always adds to 100%. The attachment and the limit are amounts, so
+ * they are not printed here for the reason above; the contract carries them beside the parts.
+ *
+ * **When the observed split is absent, the panel says why** (FR-190). It is computed only for a
+ * structure of one peril, whose observed column is that peril's alone, and only when the
+ * holdout gives a claim count to cut each row's average claim at the attachment.
  */
 import { computed } from "vue";
 
@@ -31,6 +42,15 @@ import type { components } from "@/api/generated/schema";
 type Reconciliation = components["schemas"]["Reconciliation"];
 
 const props = defineProps<{ reconciliation: Reconciliation }>();
+
+/** `a / (a + b)` and `b / (a + b)` as whole percentages, or `null` without both or with a zero sum. */
+function split(a: number | null | undefined, b: number | null | undefined): string | null {
+  if (a === null || a === undefined || b === null || b === undefined || a + b <= 0) {
+    return null;
+  }
+  const first = Math.round((a / (a + b)) * 100);
+  return `${first}% / ${100 - first}%`;
+}
 
 /**
  * Each peril's share of the modelled total, as a percentage.
@@ -41,12 +61,22 @@ const props = defineProps<{ reconciliation: Reconciliation }>();
  */
 const shares = computed(() => {
   const total = props.reconciliation.modelled_burning_cost;
-  return props.reconciliation.perils.map((peril) => ({
-    peril: peril.peril,
-    kind: peril.large_loss_kind,
-    share: total > 0 ? Math.round((peril.modelled_burning_cost / total) * 100) : null,
-  }));
+  const onePeril = props.reconciliation.perils.length === 1;
+  return props.reconciliation.perils.map((peril) => {
+    const parts = split(peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost);
+    const observed = split(peril.observed_below_attachment, peril.observed_above_attachment);
+    // A peril with parts and no observed split: say which of FR-190's two conditions failed.
+    const absent = onePeril ? "not split: no claim count" : "not split: more than one peril";
+    return {
+      peril: peril.peril,
+      kind: peril.large_loss_kind,
+      share: total > 0 ? Math.round((peril.modelled_burning_cost / total) * 100) : null,
+      parts,
+      observed: observed ?? (parts !== null ? absent : null),
+    };
+  });
 });
+const anyParts = computed(() => shares.value.some((row) => row.parts !== null));
 </script>
 
 <template>
@@ -87,6 +117,20 @@ const shares = computed(() => {
           >
             Share of modelled
           </th>
+          <th
+            v-if="anyParts"
+            scope="col"
+            class="py-1 font-medium"
+          >
+            Base / excess
+          </th>
+          <th
+            v-if="anyParts"
+            scope="col"
+            class="py-1 font-medium"
+          >
+            Observed below / above attachment
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -103,6 +147,18 @@ const shares = computed(() => {
           </td>
           <td class="py-1 tabular-nums">
             {{ row.share === null ? "—" : `${row.share}%` }}
+          </td>
+          <td
+            v-if="anyParts"
+            class="py-1 tabular-nums"
+          >
+            {{ row.parts ?? "—" }}
+          </td>
+          <td
+            v-if="anyParts"
+            class="py-1 tabular-nums"
+          >
+            {{ row.observed ?? "—" }}
           </td>
         </tr>
       </tbody>

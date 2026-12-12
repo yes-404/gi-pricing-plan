@@ -39,7 +39,6 @@ from model_schema import (
     ApprovalStatus,
     ArtifactRef,
     JobSource,
-    LargeLossKind,
     ModelStatus,
     PerilComponent,
     PerilStructure,
@@ -49,7 +48,11 @@ from model_schema import (
     Reconciliation,
     new_uuid7,
 )
-from pricing_core.modelling.loss_treatment import check_loss_treatment_route, loss_treatment_of
+from pricing_core.modelling.loss_treatment import (
+    RouteRole,
+    check_loss_treatment_route,
+    route_model_of,
+)
 from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError
 
@@ -172,15 +175,18 @@ async def request_reconciliation(
     actor: Principal,
     structure_id: UUID,
     tolerance: Decimal,
+    exposure_column: str,
 ) -> PerilStructureRow:
     """Validate a reconciliation request and return the structure (FR-190).
 
     Gated on `model:fit` rather than `model:read`: this queues a compute Job that scores
     every peril's models over the holdout.
 
-    `separate_model` is refused **here**, not in the worker. `pricing-core` refuses it too —
-    it must, because it is reachable from a notebook — but a caller who is told now gets a
-    409 naming the peril rather than a job that fails after loading the dataset.
+    A `separate_model` peril's excess model is one of the structure's models (`_model_refs`),
+    so it is resolved, held to the shared holdout and checked by the one loss-treatment guard
+    here, before the Job exists (FR-189: the guard runs at reconcile and at compile, not at
+    create). A caller with a mismatched layer is told now, by a 409 naming the peril and the
+    field, rather than by a Job that fails after loading the dataset.
     """
     await rbac.require_permission(
         session,
@@ -213,22 +219,10 @@ async def request_reconciliation(
             "against; create the next version instead.",
         )
 
-    for peril in structure.perils:
-        if peril.large_loss.kind is LargeLossKind.SEPARATE_MODEL:
-            raise PlatformError(
-                "LOSS_TREATMENT_UNIMPLEMENTED",
-                "This large-loss treatment cannot be reconciled yet",
-                409,
-                f"Peril {peril.peril} declares a 'separate_model' treatment, which needs "
-                "the excess-layer model's own predictions. FR-189 declares all four "
-                "treatments and this slice computes three; reconciling it as though it "
-                "were 'none' would under-state the premium by exactly the excess layer.",
-            )
-
     resolved = await _resolve_models(
         session, workspace_id=workspace_id, perils=list(structure.perils)
     )
-    _refuse_loss_treatment_mismatch(structure, resolved)
+    _refuse_loss_treatment_mismatch(structure, resolved, exposure_column=exposure_column)
     _refuse_unshared_holdout(list(resolved.values()))
     return row
 
@@ -698,13 +692,15 @@ def _refuse_unshared_holdout(rows: list[ModelRow]) -> None:
 
 
 def _refuse_loss_treatment_mismatch(
-    structure: PerilStructure, resolved: dict[str, ModelRow]
+    structure: PerilStructure, resolved: dict[str, ModelRow], *, exposure_column: str | None
 ) -> None:
     """FR-127, FR-189 (ADR-2179): each peril's `large_loss` states its models' own treatment.
 
     The one guard is `pricing_core.modelling.loss_treatment.check_loss_treatment_route`, the same
     function bundle compile calls; this maps its refusal to the 409 of a reconciliation request.
     The message names the peril, the models and the field that differs, never a value.
+    `exposure_column` has no default: `request_reconciliation` passes the request's column; `None`
+    means no reconciliation column is known, and the guard then does not apply its weight rule.
     """
     for peril in structure.perils:
         try:
@@ -712,9 +708,11 @@ def _refuse_loss_treatment_mismatch(
                 f"{structure.slug}@{structure.version} peril {peril.peril!r}",
                 peril.large_loss,
                 [
-                    (str(ref), loss_treatment_of({"spec": resolved[str(ref)].spec}))
-                    for ref in _model_refs(peril)
+                    route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role=role)
+                    for ref, role in _model_roles(peril)
                 ],
+                method=peril.method,
+                exposure_column=exposure_column,
             )
         except CodedError as exc:
             # By class, through the allow-list: the code and the message `CodedError` carries
@@ -730,12 +728,25 @@ def _refuse_loss_treatment_mismatch(
 
 
 def _model_refs(peril: PerilComponent) -> list[ArtifactRef]:
-    """The model references one peril carries, whichever method it uses."""
-    return [
-        ref
-        for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model)
-        if ref is not None
-    ]
+    """The model references one peril carries, whichever method it uses.
+
+    A `separate_model` peril's excess model is one of them (FR-189): it is resolved at create
+    and at reconcile, held to the shared holdout, checked by the loss-treatment guard and
+    required to be approved, like every other component.
+    """
+    return [ref for ref, _ in _model_roles(peril)]
+
+
+def _model_roles(peril: PerilComponent) -> list[tuple[ArtifactRef, RouteRole]]:
+    """`_model_refs` with each model's role in the peril, which the loss-treatment guard reads
+    (FR-189, decided 2026-12-11 on #1507)."""
+    roles: tuple[tuple[ArtifactRef | None, RouteRole], ...] = (
+        (peril.frequency_model, "frequency"),
+        (peril.severity_model, "severity"),
+        (peril.burning_cost_model, "burning_cost"),
+        (peril.large_loss.excess_model, "excess"),
+    )
+    return [(ref, role) for ref, role in roles if ref is not None]
 
 
 def _target_status(request_status: ApprovalStatus) -> PerilStructureStatus | None:
@@ -770,8 +781,6 @@ async def _require_approved_components(
             PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
         )
         refs.extend(_model_refs(peril))
-        if peril.large_loss.excess_model is not None:
-            refs.append(peril.large_loss.excess_model)
 
     short: list[str] = []
     for ref in dict.fromkeys(refs):
