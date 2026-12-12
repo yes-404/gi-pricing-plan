@@ -431,7 +431,7 @@ async def create_role(
         raise _invalid(
             "permissions",
             "Not a permission a custom role may list",
-            f"a custom role may not list {', '.join(held_back)} (decided 2026-12-11)",
+            f"a custom role may not list {', '.join(held_back)}",
         )
     writes = sorted(p.value for p in ENVIRONMENT_SCOPED_WRITES if p.value in listed)
     if writes and Permission.SETTINGS_READ.value not in listed:
