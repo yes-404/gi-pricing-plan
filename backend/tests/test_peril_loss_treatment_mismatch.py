@@ -72,14 +72,18 @@ def _model_capped(cap: int = 10000, loading: float = 1.15) -> dict[str, Any]:
 
 @pytest.mark.req("FR-189")
 def test_a_structure_that_states_the_models_treatment_is_accepted() -> None:
-    _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.150")), _rows(_model_capped()))
+    _refuse_loss_treatment_mismatch(
+        _structure(_capped(10000, "1.150")), _rows(_model_capped()),
+        exposure_column=None,
+    )
 
 
 @pytest.mark.req("FR-189")
 def test_a_none_structure_over_a_treated_model_is_a_409_mismatch() -> None:
     with pytest.raises(PlatformError) as refused:
         _refuse_loss_treatment_mismatch(
-            _structure(LargeLossTreatment(kind=LargeLossKind.NONE)), _rows(_model_capped())
+            _structure(LargeLossTreatment(kind=LargeLossKind.NONE)), _rows(_model_capped()),
+            exposure_column=None,
         )
     assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
     assert refused.value.status_code == 409
@@ -90,7 +94,10 @@ def test_a_none_structure_over_a_treated_model_is_a_409_mismatch() -> None:
 @pytest.mark.req("FR-189")
 def test_another_loading_is_a_409_mismatch_naming_the_field_and_no_value() -> None:
     with pytest.raises(PlatformError) as refused:
-        _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.40")), _rows(_model_capped()))
+        _refuse_loss_treatment_mismatch(
+            _structure(_capped(10000, "1.40")), _rows(_model_capped()),
+            exposure_column=None,
+        )
     assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
     detail = refused.value.detail or ""
     assert "restoration_loading" in detail
@@ -101,7 +108,10 @@ def test_another_loading_is_a_409_mismatch_naming_the_field_and_no_value() -> No
 @pytest.mark.req("FR-189")
 def test_a_capped_structure_over_untreated_models_is_a_409_mismatch() -> None:
     with pytest.raises(PlatformError) as refused:
-        _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.15")), _rows(None))
+        _refuse_loss_treatment_mismatch(
+            _structure(_capped(10000, "1.15")), _rows(None),
+            exposure_column=None,
+        )
     assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
 
 
@@ -138,7 +148,8 @@ def _rows_with_a_malformed_treatment() -> dict[str, Any]:
 def test_a_malformed_stored_treatment_is_a_409_whose_detail_carries_no_value() -> None:
     with pytest.raises(PlatformError) as refused:
         _refuse_loss_treatment_mismatch(
-            _structure(_capped(10000, "1.15")), _rows_with_a_malformed_treatment()
+            _structure(_capped(10000, "1.15")), _rows_with_a_malformed_treatment(),
+            exposure_column=None,
         )
     assert refused.value.status_code == 409
     assert refused.value.code == "BUNDLE_COMPILE_FAILED"
@@ -156,7 +167,10 @@ def test_an_exception_that_is_not_a_coded_refusal_is_not_made_a_409(
     monkeypatch.setattr(perils_module, "check_loss_treatment_route", foreign)
     raised: BaseException | None = None
     try:
-        _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.15")), _rows(None))
+        _refuse_loss_treatment_mismatch(
+            _structure(_capped(10000, "1.15")), _rows(None),
+            exposure_column=None,
+        )
     except Exception as exc:  # the kind of exception is what is asserted
         raised = exc
     assert isinstance(raised, RuntimeError)
@@ -173,7 +187,10 @@ def _app_refusing(rows: dict[str, Any]) -> Any:
 
     @app.post("/probe")
     def probe() -> dict[str, str]:
-        _refuse_loss_treatment_mismatch(_structure(_capped(10000, "1.15")), rows)
+        _refuse_loss_treatment_mismatch(
+            _structure(_capped(10000, "1.15")), rows,
+            exposure_column=None,
+        )
         return {"ok": "yes"}
 
     return app

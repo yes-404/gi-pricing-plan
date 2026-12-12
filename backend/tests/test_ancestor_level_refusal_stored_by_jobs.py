@@ -162,6 +162,7 @@ async def test_a_peril_reconciliation_stores_the_ancestor_level_refusal_naming_t
         reserved = await peril_service.request_reconciliation(
             session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,

@@ -16,11 +16,11 @@
  * pastes into a ticket, so splitting it into "ad-freq (v4)" makes the pinned reference
  * unsearchable against every other surface.
  *
- * **All four large-loss kinds render by name.** `pricing_core` refuses `separate_model` and
- * `flat_loading` at compute time, but the contract has carried all four from the start and
- * FR-207's staged-contract rule makes that intended. A `v-if` over the computable pair
- * would render a blank treatment for a structure that declares one, reading as "no large-loss
- * handling" when the structure says otherwise. The refusal surfaces on the reconcile path.
+ * **All four large-loss kinds render by name.** Reconciliation computes all four
+ * (`separate_model` since Work #1507 slice 5), and a bundle compile still refuses
+ * `separate_model` (FR-207's staged-contract rule). A `v-if` over a subset would render a
+ * blank treatment for a structure that declares one, reading as "no large-loss handling" when
+ * the structure says otherwise.
  *
  * **The reconciliation panel is gated on `status`, not on `reconciliation === null`.** A
  * `draft` structure legitimately has none — the validator requires one only in `reconciled`,

@@ -62,6 +62,7 @@ from model_schema import (
     Grouping,
     JobKind,
     JobResult,
+    LargeLossKind,
     ModelSpec,
     PerilStructure,
     QuantileCrossing,
@@ -1694,6 +1695,9 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                     peril.frequency_model,
                     peril.severity_model,
                     peril.burning_cost_model,
+                    # A `separate_model` peril's excess model is scored on the same holdout
+                    # (FR-189, FR-190); the request already held it to that holdout.
+                    peril.large_loss.excess_model,
                 ):
                     if ref is None or str(ref) in candidates:
                         continue
@@ -1757,6 +1761,13 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
 
     from pricing_core.modelling import ModellingError, PredictionError
 
+    # FR-189 (3): the excess model is a burning-cost model with an exposure weight and no
+    # offset (FR-127 item 3), so it predicts a cost per unit of exposure. `PerilPrediction`
+    # reads each row's own expected cost, as the frequency's exposure offset gives the base
+    # part, so the excess prediction is multiplied by the row's exposure here, by the column
+    # `reconcile` divides by below; never summed first or scaled by one exposure for all rows.
+    row_exposure = holdout[exposure_column].cast(pl.Float64).to_numpy()
+
     try:
         predictions = [
             PerilPrediction(
@@ -1768,6 +1779,11 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                     _score(peril.burning_cost_model) if peril.burning_cost_model else None
                 ),
                 large_loss=peril.large_loss,
+                excess_burning_cost=(
+                    _score(peril.large_loss.excess_model) * row_exposure
+                    if peril.large_loss.excess_model
+                    else None
+                ),
             )
             for peril in structure.perils
         ]
@@ -1802,10 +1818,16 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
         result = reconcile(
             assembled,
             observed=holdout[observed_column].cast(pl.Float64).to_numpy(),
-            exposure=holdout[exposure_column].cast(pl.Float64).to_numpy(),
+            exposure=row_exposure,
             tolerance=tolerance,
             treatments={p.peril: p.large_loss.kind for p in structure.perils},
             claim_count=claim_count,
+            claim_count_column=claim_column,
+            layers={
+                p.peril: p.large_loss
+                for p in structure.perils
+                if p.large_loss.kind is LargeLossKind.SEPARATE_MODEL
+            },
         )
     except ModellingError as exc:
         # `pricing-core` names the failure; the platform gives it the HTTP shape, so the
@@ -1831,6 +1853,12 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
                             peril=p.peril,
                             large_loss_kind=p.large_loss_kind,
                             modelled_burning_cost=p.modelled_burning_cost,
+                            base_modelled_burning_cost=p.base_modelled_burning_cost,
+                            excess_modelled_burning_cost=p.excess_modelled_burning_cost,
+                            attachment_minor=p.attachment_minor,
+                            limit_minor=p.limit_minor,
+                            observed_below_attachment=p.observed_below_attachment,
+                            observed_above_attachment=p.observed_above_attachment,
                         )
                         for p in result.perils
                     ),

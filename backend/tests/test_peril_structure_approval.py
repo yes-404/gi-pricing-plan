@@ -116,6 +116,7 @@ async def _reconciled(
             actor=actor,
             structure_id=structure_id,
             tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session,
@@ -342,10 +343,12 @@ def test_the_component_check_accepted_set_is_inside_the_enum() -> None:
 async def test_a_separate_model_excess_model_is_checked_at_approve(
     api_client, database, blob_store, workspace_id, grant
 ) -> None:
-    """The large-loss `excess_model` is a component too (`_model_refs` does not list it).
+    """The large-loss `excess_model` is a component too: `_model_refs` lists it (Work #1507
+    slice 5), so the approval check reaches it as it reaches every other component.
 
-    A `separate_model` structure cannot be reconciled yet (it is refused before a Job), so
-    the row is placed in `review` directly, under a real approval request.
+    The row is placed in `review` directly, under a real approval request: this test is about
+    the check at approve, and the two models here are not a valid layer (the guard at reconcile
+    would refuse them first, which `test_peril_structures.py` proves).
     """
     actor, version_id, area, split = await _book(database, blob_store, workspace_id)
     peril = await _burning_cost_peril(

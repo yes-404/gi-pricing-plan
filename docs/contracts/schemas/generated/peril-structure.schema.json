@@ -273,14 +273,100 @@
       "additionalProperties": false,
       "description": "One peril's contribution to the modelled total, with its treatment (FR-128).",
       "properties": {
+        "attachment_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Minor"
+        },
+        "base_modelled_burning_cost": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Modelled Burning Cost"
+        },
+        "excess_modelled_burning_cost": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Excess Modelled Burning Cost"
+        },
         "large_loss_kind": {
           "$ref": "#/$defs/LargeLossKind"
+        },
+        "limit_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Minor"
         },
         "modelled_burning_cost": {
           "description": "Amount in minor units (pence/cents) of the workspace currency.",
           "minimum": 0,
           "title": "Modelled Burning Cost",
           "type": "integer"
+        },
+        "observed_above_attachment": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Above Attachment"
+        },
+        "observed_below_attachment": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Below Attachment"
         },
         "peril": {
           "pattern": "^[A-Z][A-Z0-9_]{0,31}$",

@@ -468,6 +468,7 @@ def _check(model_loading: float, structure_loading: str, cap: int = 10000) -> No
         "peril 'AD' of peril_structure:p@1",
         large_loss("capped", cap, structure_loading),
         [("model:m@1", _treatment(model_loading))],
+        exposure_column=None,
     )
 
 
@@ -507,7 +508,10 @@ def test_loadings_that_differ_as_decimals_are_a_mismatch(
 @pytest.mark.req("FR-127")
 def test_a_model_loading_below_one_is_priced_by_no_route() -> None:
     with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_DIRECT_PIN: "):
-        check_loss_treatment_route("step 's'", None, [("model:m@1", _treatment(0.9))])
+        check_loss_treatment_route(
+            "step 's'", None, [("model:m@1", _treatment(0.9))],
+            exposure_column=None,
+        )
 
 
 # --- the arms of the guard, one test per arm (each fails under the arm's own mutation) --------
@@ -528,6 +532,7 @@ def test_a_flat_loading_structure_over_untreated_models_is_accepted() -> None:
             "peril 'AD' of peril_structure:p@1",
             _flat_loading(),
             [("model:a@1", LossTreatment()), ("model:b@1", LossTreatment())],
+            exposure_column=None,
         )
     except CodedError as exc:
         refusal = str(exc)
@@ -542,6 +547,7 @@ def test_a_flat_loading_structure_over_a_treated_model_is_a_mismatch() -> None:
             "peril 'AD' of peril_structure:p@1",
             _flat_loading(),
             [("model:a@1", _treatment(1.15)), ("model:b@1", LossTreatment())],
+            exposure_column=None,
         )
     assert "(kind differs)" in str(caught.value)
     assert "model:a@1" in str(caught.value)
@@ -556,6 +562,7 @@ def test_a_capped_structure_over_two_treated_models_is_a_mismatch() -> None:
             "peril 'AD' of peril_structure:p@1",
             large_loss("capped", 10000, "1.15"),
             [("model:a@1", _treatment(1.15)), ("model:b@1", _treatment(1.15))],
+            exposure_column=None,
         )
     assert "model:a@1" in str(caught.value)
     assert "model:b@1" in str(caught.value)
@@ -575,6 +582,7 @@ def test_a_large_loss_kind_the_guard_does_not_know_is_refused_not_priced() -> No
             "peril 'AD' of peril_structure:p@1",
             unknown,  # type: ignore[arg-type]
             [("model:a@1", LossTreatment())],
+            exposure_column=None,
         )
     assert "(kind differs)" in str(caught.value)
 
@@ -626,21 +634,190 @@ async def test_a_stored_bundle_whose_model_names_a_treated_offset_is_refused() -
     assert "model:freq@1 (offset)" in str(caught.value)
 
 
+# -- `separate_model` (FR-189 as amended for Work #1507, slice 5) ------------------------------
+#
+# The base model is stopped at the attachment (a `capped` treatment whose cap is the attachment)
+# and the excess model is an `excess` model with the same attachment and the same limit. Each
+# cause is `LOSS_TREATMENT_MISMATCH` naming the field, never a value (NFR-499).
+
+_ATTACH = 50000
+_EXCESS_REF = "model:excess@1"
+
+
+def _separate(limit: int | None = None, excess_ref: str = _EXCESS_REF) -> LargeLossTreatment:
+    body: dict[str, Any] = {
+        "kind": "separate_model",
+        "excess_model": excess_ref,
+        "attachment_minor": _ATTACH,
+        "evidence_blob": EVID,
+    }
+    if limit is not None:
+        body["limit_minor"] = limit
+    return LargeLossTreatment.model_validate(body)
+
+
+def _excess(attachment: int = _ATTACH, limit: int | None = None) -> LossTreatment:
+    return LossTreatment(
+        kind="excess",
+        attachment_minor=attachment,
+        limit_minor=limit,
+        evidence_blob=BlobRef.model_validate(EVID),
+    )
+
+
+def _separate_check(
+    models: list[tuple[str, LossTreatment]], limit: int | None = None
+) -> None:
+    check_loss_treatment_route(
+        "peril 'AD' of peril_structure:p@1", _separate(limit), models,
+        exposure_column=None,
+    )
+
+
+def _agreeing(
+    *, limit: int | None = None, excess: LossTreatment | None = None,
+    severity: LossTreatment | None = None, frequency: LossTreatment | None = None,
+) -> list[tuple[str, LossTreatment]]:
+    return [
+        ("model:freq@1", frequency or LossTreatment()),
+        ("model:sev@1", severity or _treatment(1.0, cap=_ATTACH)),
+        (_EXCESS_REF, excess or _excess(limit=limit)),
+    ]
+
+
 @pytest.mark.req("FR-189")
 @pytest.mark.req("FR-240")
-def test_a_separate_model_structure_is_refused_as_unimplemented_by_the_guard_itself() -> None:
-    """Compile and reconcile refuse the kind earlier, so no route test reaches this arm."""
-    separate = LargeLossTreatment.model_validate(
-        {
-            "kind": "separate_model",
-            "excess_model": "model:excess@1",
-            "attachment_minor": 50000,
-            "evidence_blob": EVID,
-        }
+@pytest.mark.parametrize("limit", [None, 20000])
+def test_a_separate_model_structure_that_states_its_models_is_accepted(limit: int | None) -> None:
+    refusal: str | None = None
+    try:
+        _separate_check(_agreeing(limit=limit), limit)
+    except CodedError as exc:
+        refusal = str(exc)
+    assert refusal is None
+
+
+def _mismatch_of(models: list[tuple[str, LossTreatment]], limit: int | None = None) -> str:
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        _separate_check(models, limit)
+    message = str(caught.value)
+    assert str(_ATTACH) not in message  # never a value (NFR-499)
+    return message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_base_that_is_not_stopped_is_a_mismatch() -> None:
+    message = _mismatch_of(_agreeing(severity=LossTreatment()))
+    assert "(kind differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_base_stopped_at_another_point_is_a_mismatch() -> None:
+    message = _mismatch_of(_agreeing(severity=_treatment(1.0, cap=_ATTACH + 1)))
+    assert "model:sev@1" in message
+    assert "(cap_minor differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_with_two_stopped_base_models_is_a_mismatch() -> None:
+    message = _mismatch_of(_agreeing(frequency=_treatment(1.0, cap=_ATTACH)))
+    assert "(kind differs)" in message
+    assert "model:freq@1" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_excess_model_of_another_kind_is_a_mismatch() -> None:
+    message = _mismatch_of(_agreeing(excess=_treatment(1.0, cap=_ATTACH)))
+    assert _EXCESS_REF in message
+    assert "(kind differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_excess_model_at_another_attachment_is_a_mismatch() -> None:
+    message = _mismatch_of(_agreeing(excess=_excess(attachment=_ATTACH + 1)))
+    assert _EXCESS_REF in message
+    assert "(attachment_minor differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+@pytest.mark.parametrize(
+    ("structure_limit", "model_limit"), [(20000, None), (None, 20000), (20000, 20001)]
+)
+def test_a_separate_model_excess_model_with_another_limit_is_a_mismatch(
+    structure_limit: int | None, model_limit: int | None
+) -> None:
+    message = _mismatch_of(
+        _agreeing(excess=_excess(limit=model_limit)), structure_limit
     )
-    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_UNIMPLEMENTED: ") as caught:
+    assert _EXCESS_REF in message
+    assert "(limit_minor differs)" in message
+    assert "20000" not in message
+    assert "20001" not in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_route_that_does_not_reach_its_excess_model_is_a_mismatch() -> None:
+    """A route whose model list lacks the excess model cannot have checked it."""
+    message = _mismatch_of(_agreeing()[:2])
+    assert _EXCESS_REF in message
+    assert "(excess_model differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.req("FR-240")
+def test_a_separate_model_peril_on_the_burning_cost_method_is_a_mismatch() -> None:
+    """Decided 2026-12-11 (#1507): a burning-cost base `capped` at the attachment caps the ROW's
+    cost, not each claim, so it does not pair with an excess layer cut per claim. One row of two
+    claims averaging 100 000, attachment 60 000: base 60 000 plus excess 80 000 is 140 000, the
+    loss 200 000. Refused naming `method`, before anything else is compared."""
+    from model_schema import PerilMethod
+
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
         check_loss_treatment_route(
-            "peril 'AD' of peril_structure:p@1", separate, [("model:a@1", LossTreatment())]
+            "peril 'AD' of peril_structure:p@1", _separate(),
+            [("model:bc@1", _treatment(1.0, cap=_ATTACH)), (_EXCESS_REF, _excess())],
+            method=PerilMethod.BURNING_COST,
+            exposure_column=None,
         )
-    assert "`separate_model`" in str(caught.value)
-    assert "50000" not in str(caught.value)
+    message = str(caught.value)
+    assert "(method differs)" in message
+    assert str(_ATTACH) not in message
+
+
+@pytest.mark.req("FR-189")
+def test_the_method_is_compared_before_any_other_field() -> None:
+    """FR-189 as amended 2026-12-11: `method` first. The excess model here also states another
+    attachment, so a guard that compared the layer first would name `attachment_minor`."""
+    from model_schema import PerilMethod
+
+    with pytest.raises(CodedError, match=r"^LOSS_TREATMENT_MISMATCH: ") as caught:
+        check_loss_treatment_route(
+            "peril 'AD' of peril_structure:p@1", _separate(),
+            [
+                ("model:bc@1", _treatment(1.0, cap=_ATTACH)),
+                (_EXCESS_REF, _excess(attachment=_ATTACH + 1)),
+            ],
+            method=PerilMethod.BURNING_COST,
+            exposure_column=None,
+        )
+    message = str(caught.value)
+    assert "(method differs)" in message
+    assert "attachment_minor" not in message
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_peril_on_the_frequency_severity_method_is_not_refused_for_it() -> None:
+    from model_schema import PerilMethod
+
+    check_loss_treatment_route(
+        "peril 'AD' of peril_structure:p@1", _separate(), _agreeing(),
+        method=PerilMethod.FREQUENCY_SEVERITY,
+        exposure_column=None,
+    )

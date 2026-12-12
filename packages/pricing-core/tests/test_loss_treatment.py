@@ -25,7 +25,7 @@ from model_schema import (
     WeightSpec,
 )
 from pricing_core.modelling import GlmFitError
-from pricing_core.modelling.loss_treatment import apply_loss_treatment
+from pricing_core.modelling.loss_treatment import apply_loss_treatment, average_claim_cut
 from pricing_core.modelling.weights import drop_zero_weight_rows, require_usable_weights
 
 EVIDENCE = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
@@ -707,12 +707,16 @@ def _burning_excess_glm(factor: Factor) -> GlmSpec:
     )
 
 
-def _the_kept_rows_read_finite(data: pl.DataFrame, spec: ModelSpecCommon) -> None:
-    from pricing_core.modelling.loss_treatment import treated_response
+def _the_zero_exposure_row_is_dropped(data: pl.DataFrame, spec: ModelSpecCommon) -> None:
+    """The row with weight 0 is not among the rows the fit reads.
 
+    No finite check on the treated response here (#2081): the frame writes the zero-exposure
+    row's response as 0, so that response is finite with or without the filter and such a check
+    could not fail. What shows the fit reads only finite rows is the fit itself, run with
+    `RuntimeWarning` as an error."""
     kept = require_usable_weights(data, spec, GlmFitError).data
     assert kept.height == data.height - 1
-    assert np.isfinite(treated_response(kept, spec, GlmFitError)).all()
+    assert (kept["exposure"] > 0).all()
 
 
 @pytest.mark.req("FR-127")
@@ -725,7 +729,7 @@ def test_a_glm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> N
     spec = _burning_excess_glm(factor)
     fit = fit_glm(data, spec, [factor])
     assert np.isfinite(fit.result.coefficients[0].estimate)
-    _the_kept_rows_read_finite(data, spec)
+    _the_zero_exposure_row_is_dropped(data, spec)
 
 
 @pytest.mark.req("FR-127")
@@ -747,7 +751,7 @@ def test_a_gbm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> N
         loss_treatment=_excess(1_000, None, "n"), factors=(factor.id,),
     )
     fit_gbm(data, spec, [factor], holdout=_frame_with_a_zero_exposure_row(3))
-    _the_kept_rows_read_finite(data, spec)
+    _the_zero_exposure_row_is_dropped(data, spec)
 
 
 @pytest.mark.req("FR-127")
@@ -765,7 +769,7 @@ def test_an_ebm_excess_fit_over_a_zero_exposure_row_reads_only_finite_rows() -> 
         loss_treatment=_excess(1_000, None, "n"), factors=(factor.id,),
     )
     fit_ebm(data, spec, [factor])
-    _the_kept_rows_read_finite(data, spec)
+    _the_zero_exposure_row_is_dropped(data, spec)
 
 
 @pytest.mark.req("FR-127")
@@ -798,3 +802,67 @@ def test_a_backtest_of_an_excess_fit_over_a_zero_exposure_row_is_finite() -> Non
     )
     assert summary.partition.rows_excluded_zero_weight == 1
     assert np.isfinite(summary.partition.ae_overall)
+
+
+#: (claim count, average claim) per boundary case.
+_BOUNDARY = {
+    "at-the-attachment": (3.0, float(ATTACHMENT)),
+    "no-claims-with-an-amount": (0.0, 900_000.0),
+    "null-or-nan": (np.nan, 250_000.0),
+    "infinite": (np.inf, 250_000.0),
+    "negative": (-1.0, 250_000.0),
+    "fractional": (1.5, 250_000.0),
+}
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.parametrize("case", list(_BOUNDARY))
+def test_the_severity_excess_fit_and_the_shared_cut_on_the_boundary_rows(case: str) -> None:
+    """Decided on #1507 (comment 7640949700): the severity `excess` fit keeps its own cut
+    (`require_usable_weights`, then `_exclude`, then `_layer` on the response, which is already
+    the average claim), and the shared `average_claim_cut` is the burning-cost fit's and the
+    reconciliation's. On a row whose average is the attachment, and on a row with no claims and an
+    amount, the two agree: neither gives it an excess. On an invalid count they differ, as it
+    stands: the severity fit reads the count as its FR-111 weight, refusing a null, non-finite or
+    negative one with `DECLARED_WEIGHT_INVALID` and accepting a fractional one; the shared cut
+    refuses all four with `LOSS_TREATMENT_CLAIM_COUNT_INVALID`."""
+    count, average = _BOUNDARY[case]
+    frame = pl.DataFrame({"amount": [average, 250_000.0], "n": [count, 1.0]})
+    spec = _severity_spec(_excess())
+    severity_refusal: str | None = None
+    severity_rows = 0
+    severity_layer = np.zeros(0)
+    try:
+        kept = require_usable_weights(frame, spec, GlmFitError)
+        severity_rows = kept.data.height
+        severity_layer = apply_loss_treatment(
+            kept.data["amount"].to_numpy(), _excess(), GlmFitError,
+            response_kind=ResponseKind.CLAIM_SEVERITY,
+        )
+    except GlmFitError as refused:
+        severity_refusal = refused.code
+    cut_refusal: str | None = None
+    try:
+        _, above = average_claim_cut(
+            np.array([average * count if np.isfinite(count) else average]), np.array([count]),
+            attachment_minor=ATTACHMENT, limit_minor=LIMIT, read=np.array([True]),
+            column="n", error=GlmFitError,
+        )
+    except GlmFitError as refused:
+        cut_refusal = refused.code
+    if case in {"at-the-attachment", "no-claims-with-an-amount"}:
+        # Agreement: the severity fit leaves the row out (at or below the attachment; weight 0),
+        # and the shared cut gives it no excess.
+        assert severity_refusal is None
+        assert severity_rows == 1
+        assert cut_refusal is None
+        assert above[0] == 0.0
+    elif case == "fractional":
+        assert severity_refusal is None
+        assert severity_rows == 2
+        assert severity_layer[0] == 150_000.0  # 250 000 - 100 000, per claim
+        assert cut_refusal == "LOSS_TREATMENT_CLAIM_COUNT_INVALID"
+    else:
+        assert severity_refusal == "DECLARED_WEIGHT_INVALID"
+        assert cut_refusal == "LOSS_TREATMENT_CLAIM_COUNT_INVALID"
+
