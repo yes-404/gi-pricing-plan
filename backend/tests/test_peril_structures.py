@@ -60,6 +60,7 @@ from model_schema import (
     PerilStructureStatus,
     Principal,
     ResponseKind,
+    SplitRef,
     WeightSpec,
 )
 
@@ -226,14 +227,31 @@ SEVERITY_BOOK = (
         for i in range(1, 401)
     )
 )
+# The severity book with a `claim_weight` column the severity models may declare as their weight:
+# the claim count, except 2.5 on every fourth row. A severity fit accepts a fractional weight
+# (FR-111); the reconciliation reads the severity weight as the claim count (FR-190), and FR-127
+# item 4 refuses a fractional one there.
+FRACTIONAL_WEIGHT_BOOK = (
+    b"policy_id,exposure_years,area,claim_count,claim_weight,claim_amount_minor,"
+    b"claim_severity_minor,burning_cost_minor\n"
+    + b"".join(
+        (
+            f"P{i},0.5,urban,2,2.5,300000,150000,600000\n" if i % 4 == 0
+            else f"P{i},1.0,rural,1,1,80000,80000,80000\n" if i % 4 == 1
+            else f"P{i},0.5,rural,1,1,100000,100000,200000\n" if i % 4 == 2
+            else f"P{i},1.0,rural,1,1,100000,100000,100000\n"
+        ).encode()
+        for i in range(1, 401)
+    )
+)
 _ATTACHMENT = 90_000
 
 
-async def _severity_book(database, blob_store, workspace_id):
+async def _severity_book(database, blob_store, workspace_id, *, book: bytes = SEVERITY_BOOK):
     actor = await _actuary(database, workspace_id)
     dataset_id = await _dataset(database, blob_store, workspace_id, actor)
     version_id = await _validated_version(
-        database, blob_store, workspace_id, actor, dataset_id, SEVERITY_BOOK
+        database, blob_store, workspace_id, actor, dataset_id, book
     )
     area = await _factor(database, workspace_id, actor, dataset_id, "area", "area")
     split = await _split(database, blob_store, workspace_id, actor, version_id)
@@ -243,6 +261,7 @@ async def _severity_book(database, blob_store, workspace_id):
 async def _separate_model_peril(
     database, blob_store, workspace_id, actor, version_id, area, split,
     *, structure_attachment: int = _ATTACHMENT, excess_offset: OffsetSpec | None = None,
+    severity_weight: str = "claim_count", excess_split: SplitRef | None = None,
 ) -> PerilComponent:
     """A `frequency_severity` peril: a Poisson frequency, a Gamma severity weighted by the claim
     count and capped at the attachment (FR-189 item 1), and its excess model, a burning-cost
@@ -257,13 +276,13 @@ async def _separate_model_peril(
         response=ResponseKind.CLAIM_SEVERITY,
         family="gamma",
         offset=OffsetSpec(kind="none"),
-        weight=WeightSpec(kind="column", column="claim_count"),
+        weight=WeightSpec(kind="column", column=severity_weight),
         loss_treatment=LossTreatment(
             kind="capped", cap_minor=_ATTACHMENT, restoration_loading=1.0
         ),
     )
     _, x_slug, x_version = await _fitted_model(
-        database, blob_store, workspace_id, actor, version_id, area, split,
+        database, blob_store, workspace_id, actor, version_id, area, excess_split or split,
         response_column="burning_cost_minor",
         response=ResponseKind.BURNING_COST,
         family="tweedie",
@@ -519,6 +538,106 @@ async def test_an_excess_model_with_an_exposure_offset_is_refused_at_reconcile(
     detail = await _refused_at_reconcile(database, workspace_id, actor, peril)
     assert str(peril.large_loss.excess_model) in detail
     assert "(offset differs)" in detail
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.req("FR-127")
+async def test_a_fractional_claim_count_fails_the_reconcile_job_by_name(
+    database, blob_store, workspace_id
+) -> None:
+    """FR-128 dated 2026-12-12: the reconcile Job reads the claim count (the severity models'
+    weight, FR-190) through FR-127 item 4's cut, which refuses a fractional count by name. The
+    severity fit accepts the fractional weight (FR-111), so only the reconciliation refuses it:
+    the Job fails with `LOSS_TREATMENT_CLAIM_COUNT_INVALID`, naming the column, never a value."""
+    actor, version_id, area, split = await _severity_book(
+        database, blob_store, workspace_id, book=FRACTIONAL_WEIGHT_BOOK
+    )
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        severity_weight="claim_weight",
+    )
+    row = await _structure(database, workspace_id, actor, [peril])
+    async with database.unit_of_work() as session:
+        reserved = await service.request_reconciliation(
+            session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
+            tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
+        )
+        submitted = await job_service.submit(
+            session,
+            JobKind.PERIL_STRUCTURE_RECONCILE,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": actor.model_dump(mode="json"),
+                **service.reconcile_payload(
+                    reserved, tolerance=Decimal("0.9"),
+                    observed_column="claim_amount_minor", exposure_column="exposure_years",
+                ),
+            },
+            actor,
+            workspace_id=workspace_id,
+        )
+    assert await execute_job(database, submitted.id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        stored = await session.get(JobRow, submitted.id)
+    assert stored is not None
+    job = job_service.to_schema(stored)
+    assert job.error is not None
+    assert job.error.code == "LOSS_TREATMENT_CLAIM_COUNT_INVALID"
+    detail = job.error.model_dump_json()
+    assert "'claim_weight'" in detail
+    assert "2.5" not in detail
+
+
+@pytest.mark.req("FR-189")
+async def test_a_structure_whose_excess_model_does_not_resolve_is_refused_at_create(
+    database, blob_store, workspace_id
+) -> None:
+    """FR-189 dated line (b): the excess model is resolved with the structure's other models,
+    so a reference that resolves to no model answers 404 at create, naming it."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    missing = "model:no-such-excess-model@1"
+    layer = LargeLossTreatment.model_validate(
+        {**peril.large_loss.model_dump(mode="json"), "excess_model": missing}
+    )
+    with pytest.raises(PlatformError) as refused:
+        await _structure(
+            database, workspace_id, actor, [peril.model_copy(update={"large_loss": layer})]
+        )
+    assert refused.value.code == "NOT_FOUND"
+    assert refused.value.status_code == 404
+    assert missing in (refused.value.detail or "")
+
+
+@pytest.mark.req("FR-190")
+@pytest.mark.req("FR-189")
+async def test_an_excess_model_on_another_holdout_is_refused_at_reconcile(
+    database, blob_store, workspace_id
+) -> None:
+    """FR-189 item (5): the excess model shares the structure's holdout check. Fitted on another
+    split of the same book, it would be scored on other rows than the base, so the request is
+    refused before a Job exists, naming both splits."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    other_split = await _split(database, blob_store, workspace_id, actor, version_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        excess_split=other_split,
+    )
+    row = await _structure(database, workspace_id, actor, [peril])
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_reconciliation(
+                session, workspace_id=workspace_id, actor=actor, structure_id=row.id,
+                tolerance=Decimal("0.9"),
+                exposure_column="exposure_years",
+            )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    detail = refused.value.detail or ""
+    assert str(split.split_artifact_id) in detail
+    assert str(other_split.split_artifact_id) in detail
 
 
 @pytest.mark.req("FR-190")

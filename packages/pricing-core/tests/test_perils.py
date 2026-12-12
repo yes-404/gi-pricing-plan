@@ -333,6 +333,70 @@ def test_the_observed_split_is_cut_from_the_observed_rows_not_the_modelled_base(
 
 
 @pytest.mark.req("FR-128")
+def test_a_holdout_row_with_no_exposure_is_read_by_the_observed_split() -> None:
+    """FR-128 dated 2026-12-12: the reconciliation reads every holdout row, a row with exposure
+    0 included; only the fit leaves such a row out (FR-111). Rows 300, 900 and 800 (two claims,
+    exposure 0) cut at 500: 1600 below and 400 above over exposure 3.5, so 457 and 114."""
+    result = reconcile(
+        assemble_risk_premium([_four_row_separate()]),
+        observed=np.array([300.0, 900.0, 0.0, 800.0]),
+        exposure=np.array([1.0, 1.0, 1.5, 0.0]),
+        tolerance=Decimal("0.5"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+        claim_count=np.array([1.0, 1.0, 0.0, 2.0]),
+        claim_count_column="claim_count",
+        layers={"AD": _separate()},
+    )
+    (peril,) = result.perils
+    assert (peril.observed_below_attachment, peril.observed_above_attachment) == (457, 114)
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.parametrize(
+    "claims", [[1.0, 1.0, 2.0, 0.0], [1.0, 1.5, 2.0, 0.0]], ids=["valid", "invalid"]
+)
+def test_claim_counts_without_their_column_name_are_refused_and_never_named_none(
+    claims: list[float],
+) -> None:
+    """FR-128 dated 2026-12-12: a claim-count refusal names the column, so claim counts given
+    without the name of their column are refused by name before they are read, and no refusal
+    ever names the column `None`."""
+    with pytest.raises(ModellingError) as refused:
+        reconcile(
+            assemble_risk_premium([_four_row_separate()]),
+            observed=_OBSERVED,
+            exposure=_EXPOSURE,
+            tolerance=Decimal("0.5"),
+            treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+            claim_count=np.array(claims),
+            claim_count_column=None,
+            layers={"AD": _separate()},
+        )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    assert "claim_count_column" in str(refused.value)
+    assert "None" not in str(refused.value)
+
+
+@pytest.mark.req("FR-128")
+def test_a_separate_model_peril_whose_layer_is_another_kind_is_refused_by_name() -> None:
+    """The layer supplied for a separate_model peril must itself be `separate_model`: a capped
+    treatment states no attachment and no excess model, so no part can be sourced from it."""
+    with pytest.raises(ModellingError) as refused:
+        reconcile(
+            assemble_risk_premium([_four_row_separate()]),
+            observed=_OBSERVED,
+            exposure=_EXPOSURE,
+            tolerance=Decimal("0.05"),
+            treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+            claim_count=_CLAIMS,
+            claim_count_column="claim_count",
+            layers={"AD": _capped()},
+        )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    assert "no separate_model layer supplied" in str(refused.value)
+
+
+@pytest.mark.req("FR-128")
 def test_a_separate_model_peril_without_its_layer_is_refused_by_name() -> None:
     with pytest.raises(ModellingError) as refused:
         reconcile(
