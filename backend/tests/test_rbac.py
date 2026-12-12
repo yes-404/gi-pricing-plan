@@ -922,6 +922,35 @@ async def test_creating_a_role_never_writes_its_created_at(
     assert "created_at" not in columns
 
 
+@pytest.mark.req("FR-344", "FR-348")
+async def test_creating_a_role_names_exactly_its_five_columns(
+    database: Database, workspace_id
+) -> None:
+    """The INSERT `create_role` sends on the application's connection names exactly `id`,
+    `workspace_id`, `slug`, `description` and `permissions`: `builtin` and `created_at` are the
+    server's (their defaults), and the application holds INSERT on neither (FR-348)."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    statements: list[str] = []
+
+    def capture(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        if statement.lstrip().upper().startswith("INSERT INTO ROLES"):
+            statements.append(statement)
+
+    engine = database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        await _create_role(
+            database, workspace_id, admin, f"columns_{new_uuid7().hex[-6:]}", Permission.MODEL_READ
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    (insert,) = statements
+    named = insert.split("(", 1)[1].split(")", 1)[0]
+    columns = {column.strip() for column in named.split(",")}
+    assert columns == {"id", "workspace_id", "slug", "description", "permissions"}, columns
+
+
 @pytest.mark.req("FR-344")
 async def test_two_concurrent_creations_of_one_slug_store_one_role_and_refuse_the_other(
     database: Database, workspace_id

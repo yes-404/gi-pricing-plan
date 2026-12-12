@@ -41,12 +41,12 @@ import pytest_asyncio
 from alembic import command
 from alembic.config import Config
 from backend.tests.conftest_db import seed_as_owner
-from sqlalchemy import event, select, text
+from sqlalchemy import CheckConstraint, event, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
 from app.config import Settings
-from app.db.models import AuditEventRow
+from app.db.models import AuditEventRow, RoleRow
 from app.db.session import Database
 from app.platform import rbac, reconcile
 from model_schema import ActorKind, Permission, Principal, new_uuid7
@@ -1150,6 +1150,24 @@ async def test_the_run_reports_an_assignment_neither_seeded_nor_granted(
 
 
 # --- the slug's pattern (#1494 comment 7634429136, point 2) ------------------------------------
+
+
+@pytest.mark.req("FR-344")
+def test_the_slug_pattern_is_one_rule_in_the_migration_the_model_and_the_writer() -> None:
+    """The migration's check, the model's declared check and the writer's `re.fullmatch` are one
+    pattern: the check anchors the writer's pattern at both ends, and the model declares the
+    migration's expression. A drift in any of the three fails here, with no database."""
+    migration = _migration()
+    assert f"^{rbac.SLUG_PATTERN}$" == migration.SLUG_PATTERN, (
+        migration.SLUG_PATTERN,
+        rbac.SLUG_PATTERN,
+    )
+    (declared,) = [
+        constraint
+        for constraint in RoleRow.__table__.constraints
+        if isinstance(constraint, CheckConstraint) and str(constraint.name).endswith("slug_pattern")
+    ]
+    assert str(declared.sqltext) == migration.SLUG, (str(declared.sqltext), migration.SLUG)
 
 
 @pytest.mark.req("FR-344")
