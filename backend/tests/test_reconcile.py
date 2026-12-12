@@ -302,6 +302,22 @@ def test_ra1_an_assignment_with_no_grant_event() -> None:
 
 
 @pytest.mark.req("FR-2163")
+def test_ra1_is_not_legacy_even_with_chain_evidence_before_the_cut_over() -> None:
+    """An event naming the assignment's reference, placed before the workspace's first decision
+    event that carries its ids, is the evidence that makes another rule's mismatch legacy. RA1's
+    stays not legacy: the rule is in `_NEVER_LEGACY`, which this test is the control of."""
+    row = _assignment()
+    ref = f"role_assignment:{row.id}"
+    early = EventState(0, _t(0), "role_assignment.noted", ref, GRANTER, {})
+    data = _with_assignments(row)
+    data = replace(data, events=(early, *data.events))
+    # The setup is in the legacy zone: a rule outside `_NEVER_LEGACY` is marked legacy there.
+    assert [m.legacy for m in rc._mark_legacy(data, [rc.Mismatch("R1", ref, "control")])] == [True]
+    found = [m for m in reconcile_data(data) if m.rule.startswith("RA")]
+    assert [(m.rule, m.ref, m.legacy) for m in found] == [("RA1", ref, False)]
+
+
+@pytest.mark.req("FR-2163")
 def test_ra1_an_event_naming_another_assignment_does_not_match() -> None:
     row, other = _assignment(), _assignment()
     data = _with_assignments(row, events=(_grant_event(10, other),))
