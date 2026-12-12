@@ -41,6 +41,7 @@ from app.api import (
     rating_algorithms,
     reference_tables,
     regression_suites,
+    roles,
     score,
     service_accounts,
     sub_graphs,
@@ -259,6 +260,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     counted(regression_suites.router)
     counted(dislocation_runs.router)
     counted(peril_structures.router)
+    counted(roles.router)
     counted(custom_objectives.router)
     counted(custom_metrics.router)
     counted(datasets.router)
