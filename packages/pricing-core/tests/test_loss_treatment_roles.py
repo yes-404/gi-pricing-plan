@@ -11,6 +11,13 @@ declared weight column, as the platform and compile now pass them. Three refusal
 - where a reconciliation states the column it divides by, the excess model's declared weight
   is that column (comment 7634663344 point 1), naming `weight`.
 
+Dated 2026-12-12 (#1507, comment 7643902135, the rating path for `separate_model`): the
+frequency model's offset is `log_column`, else refused naming `offset`; and its offset column
+is the column the excess model is weighted by, else refused naming `weight`. These two causes
+are read last, so every cause above keeps its answer. At reconcile the excess weight is also
+the reconciliation's column, so the three are one column; at compile the frequency's offset
+column is the column the quote's exposure is read from.
+
 A `(ref, treatment)` pair carries no role, and the arm reads it as it did before;
 `test_loss_treatment_route.py` holds that, unchanged.
 """
@@ -39,14 +46,21 @@ def _routed(
     severity: LossTreatment | None = None,
     excess_response: str | None = "burning_cost",
     excess_weight: str | None = "exposure_years",
+    frequency_offset_kind: str | None = "log_column",
+    frequency_offset_column: str | None = "exposure_years",
 ) -> list[RouteModel]:
     return [
-        RouteModel(_FREQ, frequency or LossTreatment(), "frequency", "claim_count", None),
+        RouteModel(
+            _FREQ, frequency or LossTreatment(), "frequency", "claim_count", None,
+            frequency_offset_kind, offset_column=frequency_offset_column,
+        ),
         RouteModel(
             _SEV, severity or _treatment(1.0, cap=_ATTACH), "severity", "claim_severity",
-            "claim_count",
+            "claim_count", offset_column=None,
         ),
-        RouteModel(_EXCESS_REF, _excess(), "excess", excess_response, excess_weight),
+        RouteModel(
+            _EXCESS_REF, _excess(), "excess", excess_response, excess_weight, offset_column=None
+        ),
     ]
 
 
@@ -98,9 +112,45 @@ def test_an_excess_model_weighted_by_another_column_than_the_exposure_is_refused
 
 
 @pytest.mark.req("FR-189")
-def test_the_weight_is_compared_only_where_a_reconciliation_states_its_column() -> None:
-    """Compile has no column to divide by; there the weight is not compared."""
-    _check(_routed(excess_weight="claim_count"), exposure_column=None)
+def test_at_compile_the_excess_weight_is_compared_with_the_frequency_offset_column() -> None:
+    """Compile states no reconciliation column (`None`), and the excess weight is still compared:
+    with the frequency model's offset column, the column the quote's exposure is read from."""
+    message = _mismatch(_routed(excess_weight="claim_count"), exposure_column=None)
+    assert _EXCESS_REF in message
+    assert "(weight differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize("kind", ["column", "model", "none", None])
+def test_a_frequency_model_without_a_log_column_offset_is_refused_naming_the_offset(
+    kind: str | None,
+) -> None:
+    """The excess term is a rate per unit of the quote's exposure, read from the column the
+    frequency model's `log_column` offset names; any other offset names no exposure to read."""
+    column = None if kind in ("model", "none", None) else "exposure_years"
+    for exposure_column in ("exposure_years", None):
+        message = _mismatch(
+            _routed(frequency_offset_kind=kind, frequency_offset_column=column),
+            exposure_column=exposure_column,
+        )
+        assert _FREQ in message
+        assert "(offset differs)" in message
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize("exposure_column", ["exposure_years", None])
+def test_a_frequency_offset_column_other_than_the_excess_weight_is_refused_naming_the_weight(
+    exposure_column: str | None,
+) -> None:
+    """Frequency offset on `policy_years`, excess weighted by `exposure_years`: refused at
+    compile (`None`), and at a reconciliation whose column is the excess weight, where the
+    request's own comparison passes and only this one can refuse."""
+    message = _mismatch(
+        _routed(frequency_offset_column="policy_years"), exposure_column=exposure_column
+    )
+    assert _EXCESS_REF in message
+    assert "(weight differs)" in message
+    assert "policy_years" not in message
 
 
 @pytest.mark.req("FR-189")
@@ -113,7 +163,8 @@ def test_route_model_of_reads_the_response_and_the_weight_from_the_stored_spec()
         }
     }
     assert route_model_of("model:x@1", payload, role="excess") == RouteModel(
-        "model:x@1", LossTreatment(), "excess", "burning_cost", "exposure_years"
+        "model:x@1", LossTreatment(), "excess", "burning_cost", "exposure_years",
+        offset_column=None,
     )
     bare = route_model_of("model:x@1", {"spec": {}}, role=None)
     assert (bare.role, bare.response, bare.weight_column) == (None, None, None)
@@ -163,3 +214,19 @@ def test_route_model_of_reads_the_offset_kind_from_the_stored_spec() -> None:
     stored = _stored_excess({"kind": "log_column", "column": "exposure_years"})
     assert route_model_of(_EXCESS_REF, stored, role="excess").offset_kind == "log_column"
     assert route_model_of("model:x@1", {"spec": {}}, role=None).offset_kind is None
+
+
+@pytest.mark.req("FR-189")
+def test_route_model_of_reads_the_offset_column_from_the_stored_spec() -> None:
+    stored = {"spec": {"offset": {"kind": "log_column", "column": "exposure_years"}}}
+    assert route_model_of(_FREQ, stored, role="frequency").offset_column == "exposure_years"
+    assert route_model_of("model:x@1", {"spec": {}}, role=None).offset_column is None
+
+
+@pytest.mark.req("FR-189")
+def test_a_route_model_states_its_offset_column_by_keyword_with_no_default() -> None:
+    """A construction that leaves the offset column out is refused, so no route reaches the
+    guard without it; the routes with none state `None` themselves."""
+    with pytest.raises(TypeError):
+        RouteModel(_FREQ, LossTreatment())  # type: ignore[call-arg]
+    assert RouteModel(_FREQ, LossTreatment(), offset_column=None).offset_column is None
