@@ -46,3 +46,9 @@ The rules that say how each form is fitted, reconciled and scored are in FR-127 
 - **Positive:** the two forms get a stated meaning before any code, so a model and a structure that declare one treatment mean one thing; the digest moves once, and a stored digest is found by its `v11` prefix.
 - **Negative:** a `spliced` model names three pinned models, which is more to keep consistent than one fit would be; the upper model's restrictions (a severity response, no limit, no model offset) rule out a burning-cost splice for now.
 - **Neutral:** `capped` is unchanged. A stored spec of either new kind, which today validates with a `cap_minor` and is refused only at fit, is counted before the contract changes.
+
+---
+
+## Addendum — 2026-12-12: "no model offset" reads "no offset of any kind"
+
+**This addendum does not change the decision** and does not supersede the ADR. The Negative consequence above names the upper model's restrictions as "(a severity response, no limit, no model offset)". By the maintainer's decision of 2026-12-12 (#2098, comment 7643995578), the third restriction reads "no offset of any kind but `none`". ADR-2185's addendum of the same date records the rule and its reason, and `02` FR-127 item 2 carries it. The consequence named above is unchanged: a burning-cost splice is still ruled out for now.
