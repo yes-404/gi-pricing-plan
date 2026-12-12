@@ -467,7 +467,8 @@ async def test_a_redis_that_never_answers_costs_one_connection_and_admits() -> N
     before = _unenforced("uat")
     try:
         started = time.perf_counter()
-        admitted = await limiter.admit("score", "uat", principal, 1)
+        async with asyncio.timeout(2):  # a missing timeout fails here, by name, not as a hang
+            admitted = await limiter.admit("score", "uat", principal, 1)
         elapsed = time.perf_counter() - started
     finally:
         await limiter._client.aclose()
@@ -510,8 +511,9 @@ async def test_a_redis_that_stalls_in_the_handshake_ends_within_the_timeout_by_n
     client = build_redis_client(f"redis://127.0.0.1:{port}/12")
     try:
         started = time.perf_counter()
-        with pytest.raises(redis.exceptions.TimeoutError, match="Timeout reading from"):
-            await client.ping()
+        async with asyncio.timeout(2):  # a missing timeout fails here, by name, not as a hang
+            with pytest.raises(redis.exceptions.TimeoutError, match="Timeout reading from"):
+                await client.ping()
         elapsed = time.perf_counter() - started
     finally:
         await client.aclose()

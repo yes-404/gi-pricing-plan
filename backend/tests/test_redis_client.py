@@ -6,18 +6,23 @@ retry (RL-1347 rule 5's "about 100 ms" is two 50 ms timeouts, once), and the dep
 subscriber on there being no read timeout (an idle subscription must keep listening). So every
 client is built by `platform.redis_client.build`, which takes each setting with no default.
 
-Nothing here connects: a client and its connection are built, and their settings read.
+Nothing here reaches a Redis server: a client and its connection are built and their settings
+read, and a connect is refused by a closed port or held by a stand-in for the socket connect.
 """
 
 from __future__ import annotations
 
 import ast
+import asyncio
+import socket
 from pathlib import Path
 from typing import Any
 
 import pytest
+import redis.exceptions
+from redis.asyncio.connection import Connection
 
-from app.platform import deployment_switch, diff_cache, rate_limit, tenancy
+from app.platform import deployment_switch, diff_cache, rate_limit, redis_client, tenancy
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SRC = _ROOT / "backend" / "src"
@@ -85,3 +90,56 @@ def test_each_redis_client_states_its_timeouts_and_retries(client_name: str) -> 
     assert kwargs["health_check_interval"] == health_check
     connection = client.connection_pool.make_connection()
     assert connection.retry.get_retries() == retries
+
+
+def _closed_port() -> int:
+    """A local port with nothing listening on it: bound by the system, then released."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port: int = sock.getsockname()[1]
+    return port
+
+
+@pytest.mark.req("FR-422")
+@pytest.mark.parametrize("failure", ["refused", "connect timeout"])
+async def test_a_failed_socket_connect_is_not_retried(
+    failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On redis-py 6.4.0 a retry repeats the command, and a reconnect with its handshake inside a
+    retried command is repeated with it; the socket connect itself and a command's first
+    connection are not retried. So a client built with 3 retries makes ONE connect attempt when
+    the connect is refused, and one when it times out, and ends with redis-py's error by name.
+
+    This holds the library's behaviour that `07` FR-422 states, for the next client version
+    (#2085) to be checked against."""
+    attempts = 0
+    connect = Connection._connect
+
+    async def _counted(self: Connection) -> None:
+        nonlocal attempts
+        attempts += 1
+        await connect(self)  # type: ignore[no-untyped-call]
+
+    monkeypatch.setattr(Connection, "_connect", _counted)
+    expected: type[redis.exceptions.RedisError] = redis.exceptions.ConnectionError
+    if failure == "connect timeout":
+
+        async def _never_connects(*_: Any, **__: Any) -> Any:
+            await asyncio.sleep(10)
+
+        monkeypatch.setattr(asyncio, "open_connection", _never_connects)
+        expected = redis.exceptions.TimeoutError
+    client = redis_client.build(
+        f"redis://127.0.0.1:{_closed_port()}/12",
+        socket_timeout=0.05,
+        socket_connect_timeout=0.05,
+        retries=3,
+        health_check_interval=0,
+    )
+    try:
+        async with asyncio.timeout(2):
+            with pytest.raises(expected):
+                await client.ping()
+    finally:
+        await client.aclose()
+    assert attempts == 1, f"a {failure} connect was attempted {attempts} times with 3 retries"
