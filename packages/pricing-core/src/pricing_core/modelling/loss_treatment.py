@@ -14,22 +14,24 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import polars as pl
 from pydantic import ValidationError
 
 from model_schema import LossTreatment, ModelSpecCommon, ResponseKind
-from model_schema.perils import LargeLossKind, LargeLossTreatment
+from model_schema.perils import LargeLossKind, LargeLossTreatment, PerilMethod
 from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
     "ROUTE_CODES",
+    "RouteModel",
     "apply_loss_treatment",
     "check_loss_treatment_route",
     "loss_treatment_of",
     "recovered_amounts",
+    "route_model_of",
     "treated_response",
 ]
 
@@ -118,6 +120,56 @@ def recovered_amounts(
     return np.asarray(amount, dtype=np.float64), np.asarray(off, dtype=np.bool_)
 
 
+def average_claim_cut(
+    amount: np.ndarray,
+    claim_count: np.ndarray,
+    *,
+    attachment_minor: int,
+    limit_minor: int | None,
+    read: np.ndarray,
+    column: str | None,
+    error: Callable[..., Exception],
+) -> tuple[np.ndarray, np.ndarray]:
+    """FR-127 item 4: each row's amount cut at the attachment on its average claim.
+
+    The one cut the fit of a burning-cost `excess` model and the reconciliation's observed split
+    (FR-128) share, so a row falls on the same side in both. It returns, per row, the part at or
+    below the attachment, `min(amount, count * a)`, and the layer above it,
+    `min(max(amount - count * a, 0), count * L)` (no `L` where no limit is declared). That is
+    `count * min(s, a)` and `count * min(max(s - a, 0), L)` for the average claim
+    `s = amount / count`, with no division before the comparison, so no float is compared with
+    the attachment (#1507, O11).
+
+    A count is a non-negative whole number (VR-ACT-8). On a row in `read`, one that is not (null,
+    not finite, negative or fractional) is not "a row with no claims": it is refused by name with
+    `LOSS_TREATMENT_CLAIM_COUNT_INVALID`, naming `column` and the number of rows and never a
+    value. A row with a count of 0 contributes nothing to either part, whatever its amount, and is
+    not refused; a row outside `read` (one the fit leaves out at weight 0, FR-111) is not checked
+    and contributes nothing.
+    """
+    with np.errstate(invalid="ignore"):
+        whole = np.isfinite(claim_count) & (claim_count >= 0.0)
+        whole &= claim_count == np.rint(claim_count)
+        unusable = read & ~whole
+    if unusable.any():
+        raise error(
+            "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
+            f"the claim-count column {column!r} holds {int(unusable.sum())} row(s) that are "
+            "null, not finite, negative or not a whole number (FR-127 item 4, VR-ACT-8). A row "
+            "with no claims holds 0; any other value is not guessed at. Nothing was estimated.",
+            terms=["excess"],
+        )
+    counted = read & (claim_count > 0)
+    count = np.where(counted, claim_count, 0.0)
+    stop = count * float(attachment_minor)
+    with np.errstate(invalid="ignore"):
+        below = np.where(counted, np.minimum(amount, stop), 0.0)
+        above = np.maximum(np.where(counted, amount, 0.0) - stop, 0.0)
+        if limit_minor is not None:
+            above = np.minimum(above, count * float(limit_minor))
+    return np.asarray(below, dtype=np.float64), np.asarray(above, dtype=np.float64)
+
+
 def _excess(
     response: np.ndarray,
     treatment: LossTreatment,
@@ -138,35 +190,21 @@ def _excess(
                 terms=["excess"],
             )
         # The amount is an integer of minor units (CLAUDE.md section 5), so it is recovered as one
-        # before the layer is cut: `claim_count * min(max(s - a, 0), L)` with `s = amount /
-        # claim_count` is `min(max(amount - claim_count * a, 0), claim_count * L)`, which never
-        # divides before it compares and so never compares a float to the attachment (#1507, O11).
-        # A count is a non-negative whole number (VR-ACT-8). A row that is not one is not "a row
-        # with no claims", whose excess is 0: it is a row the fit cannot read, refused by name with
-        # the column and the number of rows and never a value. A row the fit leaves out at weight 0
-        # is not read (FR-111): its count is not checked and its layer is not divided.
+        # before the layer is cut, by the one cut the reconciliation's observed split shares
+        # (`average_claim_cut`). A row the fit leaves out at weight 0 is not read (FR-111): its
+        # count is not checked and its layer is not divided.
         read = exposure != 0.0
-        with np.errstate(invalid="ignore"):
-            whole = np.isfinite(claim_count) & (claim_count >= 0.0)
-            whole &= claim_count == np.rint(claim_count)
-            unusable = read & ~whole
-        if unusable.any():
-            raise error(
-                "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
-                f"the `claim_count_column` {treatment.claim_count_column!r} of the `excess` loss "
-                f"treatment holds {int(unusable.sum())} row(s) that are null, not finite, negative "
-                "or not a whole number (FR-127 item 4, VR-ACT-8). A row with no claims holds 0; "
-                "any other value is not guessed at. Nothing was estimated.",
-                terms=["excess"],
-            )
-        has_claims = claim_count > 0
-        safe_count = np.where(has_claims, claim_count, 1.0)
         amount, _ = recovered_amounts(response, exposure)
-        layer = np.maximum(amount - safe_count * float(treatment.attachment_minor or 0), 0.0)
-        if treatment.limit_minor is not None:
-            layer = np.minimum(layer, safe_count * float(treatment.limit_minor))
+        _, layer = average_claim_cut(
+            amount, claim_count,
+            attachment_minor=treatment.attachment_minor or 0,
+            limit_minor=treatment.limit_minor,
+            read=read,
+            column=treatment.claim_count_column,
+            error=error,
+        )
         divided = np.zeros_like(layer, dtype=np.float64)
-        np.divide(layer, exposure, out=divided, where=has_claims & read)
+        np.divide(layer, exposure, out=divided, where=read)
         return divided
     raise error(
         "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",
@@ -244,6 +282,52 @@ def loss_treatment_of(model_payload: Mapping[str, Any]) -> LossTreatment:
         ) from None
 
 
+#: What a model is to the one peril whose route reaches it (`PerilComponent`'s model fields).
+RouteRole = Literal["frequency", "severity", "burning_cost", "excess"]
+
+
+class RouteModel(NamedTuple):
+    """One model a route reaches, as `check_loss_treatment_route` reads it.
+
+    `ref` and `treatment` are what every route carries. Where the route is one peril's, the
+    caller also states the model's `role` in that peril, its declared `response` and the column
+    it declares as its weight (`None` where it declares none): FR-189's `separate_model` arm
+    reads them (decided 2026-12-11 on #1507). A route with no peril (a direct pin, an offset)
+    has no role; a `(ref, treatment)` pair is read as a `RouteModel` with no role.
+    `offset_kind` is the kind of the offset the model's spec declares (`None` where it states
+    none): the arm refuses an excess model with any offset but `none` (FR-189, dated 2026-12-12).
+    """
+
+    ref: str
+    treatment: LossTreatment
+    role: RouteRole | None = None
+    response: str | None = None
+    weight_column: str | None = None
+    offset_kind: str | None = None
+
+
+def route_model_of(
+    ref: str, model_payload: Mapping[str, Any], *, role: RouteRole | None
+) -> RouteModel:
+    """A stored model payload as a route reads it: its treatment (`loss_treatment_of`), and its
+    declared `response`, weight column and offset kind from the same `spec`. The one reader
+    every caller of `check_loss_treatment_route` shares. `role` has no default: a caller states
+    `None` itself for a route with no peril, so no peril's route reaches the guard without its
+    roles."""
+    spec = model_payload.get("spec", {})
+    weight = spec.get("weight") or {}
+    response = spec.get("response")
+    offset = (spec.get("offset") or {}).get("kind")
+    return RouteModel(
+        ref,
+        loss_treatment_of(model_payload),
+        role,
+        None if response is None else str(response),
+        str(weight["column"]) if weight.get("kind") == "column" and weight.get("column") else None,
+        None if offset is None else str(offset),
+    )
+
+
 def _same_loading(model: float | None, structure: Decimal | None) -> bool:
     """FR-127: the model's loading, in its shortest decimal form, equals the structure's.
 
@@ -272,7 +356,10 @@ def _mismatch(where: str, refs: str, field: str) -> CodedError:
 def check_loss_treatment_route(
     where: str,
     large_loss: LargeLossTreatment | None,
-    models: Sequence[tuple[str, LossTreatment]],
+    models: Sequence[tuple[str, LossTreatment] | RouteModel],
+    *,
+    method: PerilMethod | None = None,
+    exposure_column: str | None,
 ) -> None:
     """FR-127, FR-189: one declaration of a loss treatment prices, and both must agree.
 
@@ -282,9 +369,15 @@ def check_loss_treatment_route(
     a GLM offset): a model with a treatment is refused there, `LOSS_TREATMENT_DIRECT_PIN`.
     Under a structure the kind, `cap_minor` and the loading must be the same, else
     `LOSS_TREATMENT_MISMATCH`, naming the field and never a value (NFR-499). A later kind
-    adds an arm to the `match`, not a second guard (ADR-2179).
+    adds an arm to the `match`, not a second guard (ADR-2179). `method` is the peril's, where
+    the route is one peril's: a `separate_model` peril on the `burning_cost` method is refused
+    naming `method` (FR-189, decided 2026-12-11 on #1507). `exposure_column` is the column a
+    reconciliation divides by, where the route is checked for one. It has no default: a caller
+    states `None` itself where no such column is known (compile, a route with no structure), and
+    the weight rule is then not applied, so no caller skips that rule by leaving the argument out.
     """
-    treated = [(ref, t) for ref, t in models if t.kind != "none"]
+    routed = [m if isinstance(m, RouteModel) else RouteModel(*m) for m in models]
+    treated = [(m.ref, m.treatment) for m in routed if m.treatment.kind != "none"]
     if large_loss is None:
         if treated:
             ref, t = treated[0]
@@ -295,7 +388,7 @@ def check_loss_treatment_route(
                 "Structure that states the same treatment (FR-127, FR-240)",
             )
         return
-    all_refs = ", ".join(ref for ref, _ in models) or "(none)"
+    all_refs = ", ".join(m.ref for m in routed) or "(none)"
     match large_loss.kind:
         case LargeLossKind.NONE | LargeLossKind.FLAT_LOADING:
             if treated:
@@ -311,12 +404,68 @@ def check_loss_treatment_route(
             if not _same_loading(t.restoration_loading, large_loss.restoration_loading):
                 raise _mismatch(where, ref, "restoration_loading")
         case LargeLossKind.SEPARATE_MODEL:
-            raise _refuse(
-                "LOSS_TREATMENT_UNIMPLEMENTED",
-                f"{where} uses a `separate_model` large-loss treatment, which no scorer "
-                "applies yet (FR-189, FR-240)",
-            )
+            if method is PerilMethod.BURNING_COST:
+                # A burning-cost base capped at the attachment caps the row's cost, not each
+                # claim, so base plus a per-claim excess layer is not the loss.
+                raise _mismatch(where, all_refs, "method")
+            _check_separate_model(where, large_loss, routed, exposure_column)
         case _:
             # A kind added to the enum and not to this `match` is refused, never priced as if
             # it were `none`: the guard fails closed.
             raise _mismatch(where, all_refs, "kind")
+
+
+def _check_separate_model(
+    where: str,
+    large_loss: LargeLossTreatment,
+    models: Sequence[RouteModel],
+    exposure_column: str | None,
+) -> None:
+    """FR-189's `separate_model` arm: one guard for the base stop and the layer (D10).
+
+    The excess model is the one `large_loss.excess_model` names, and its own treatment must be
+    `excess` with the structure's `attachment_minor` and `limit_minor` (both absent, or equal).
+    Of the other models, exactly one carries a treatment, and it is `capped` at the attachment:
+    the base part is fitted on a response stopped where the layer starts, so base plus excess
+    counts no loss twice and leaves none out. Its restoration loading is not read: the excess
+    model replaces the restoration. A route whose models do not include the excess model is
+    refused, because nothing on it was checked against the layer.
+
+    Where the models state their roles (decided 2026-12-11 on #1507, comments 7635043019 and
+    7634663344 point 1), three more causes are refused. The stopped model is the severity
+    model, so a stopped frequency beside an unstopped severity is refused naming the frequency
+    model's `kind`. The excess model is fitted on `burning_cost` (`response`). And where the
+    route is a reconciliation's, the excess model's declared weight is the column it divides
+    by (`weight`): the excess part is the model's rate times each row's exposure there.
+    The excess model declares no offset (`offset`, dated 2026-12-12): an offset already carries
+    the exposure, or another model's predictor, so the Job's per-row exposure would count twice.
+    """
+    excess_ref = str(large_loss.excess_model)
+    excess = [m for m in models if m.ref == excess_ref]
+    if not excess:
+        raise _mismatch(where, excess_ref, "excess_model")
+    layer = excess[0].treatment
+    if layer.kind != "excess":
+        raise _mismatch(where, excess_ref, "kind")
+    if layer.attachment_minor != large_loss.attachment_minor:
+        raise _mismatch(where, excess_ref, "attachment_minor")
+    if layer.limit_minor != large_loss.limit_minor:
+        raise _mismatch(where, excess_ref, "limit_minor")
+    if excess[0].role is not None:
+        if excess[0].response != ResponseKind.BURNING_COST.value:
+            raise _mismatch(where, excess_ref, "response")
+        if excess[0].offset_kind not in (None, "none"):
+            raise _mismatch(where, excess_ref, "offset")
+        if exposure_column is not None and excess[0].weight_column != exposure_column:
+            raise _mismatch(where, excess_ref, "weight")
+    base = [m for m in models if m.ref != excess_ref]
+    stopped = [m for m in base if m.treatment.kind != "none"]
+    if len(stopped) != 1:
+        raise _mismatch(where, ", ".join(m.ref for m in base) or "(none)", "kind")
+    if stopped[0].role is not None and stopped[0].role != "severity":
+        raise _mismatch(where, stopped[0].ref, "kind")
+    ref, stop = stopped[0].ref, stopped[0].treatment
+    if stop.kind != "capped":
+        raise _mismatch(where, ref, "kind")
+    if stop.cap_minor != large_loss.attachment_minor:
+        raise _mismatch(where, ref, "cap_minor")

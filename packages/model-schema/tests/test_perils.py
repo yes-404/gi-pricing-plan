@@ -505,3 +505,66 @@ def test_a_limit_on_a_kind_that_does_not_read_it_is_refused() -> None:
             kind=LargeLossKind.CAPPED, cap_minor=300, restoration_loading="1.02",
             evidence_blob=EVIDENCE, limit_minor=100,
         )
+
+
+# -- a `separate_model` peril's parts (FR-128, FR-189; Work #1507 slice 5) ------------------
+
+
+def _separate_peril(**over: object) -> dict[str, object]:
+    body: dict[str, object] = {
+        "peril": "AD",
+        "large_loss_kind": "separate_model",
+        "modelled_burning_cost": 571,
+        "base_modelled_burning_cost": 457,
+        "excess_modelled_burning_cost": 114,
+        "attachment_minor": 500,
+        "observed_below_attachment": 457,
+        "observed_above_attachment": 114,
+    }
+    body.update(over)
+    return body
+
+
+@pytest.mark.req("FR-128")
+def test_a_separate_model_peril_states_its_parts_and_its_layer() -> None:
+    peril = ReconciledPeril.model_validate(_separate_peril(limit_minor=300))
+    assert (peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost) == (457, 114)
+    assert (peril.attachment_minor, peril.limit_minor) == (500, 300)
+
+
+@pytest.mark.req("FR-128")
+def test_the_observed_split_may_be_absent_but_not_half_stated() -> None:
+    absent = ReconciledPeril.model_validate(
+        _separate_peril(observed_below_attachment=None, observed_above_attachment=None)
+    )
+    assert absent.observed_below_attachment is None
+    with pytest.raises(pydantic.ValidationError, match="together or not at all"):
+        ReconciledPeril.model_validate(_separate_peril(observed_above_attachment=None))
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.parametrize(
+    "missing", ["base_modelled_burning_cost", "excess_modelled_burning_cost", "attachment_minor"]
+)
+def test_a_separate_model_peril_without_a_part_or_its_attachment_is_refused(missing: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match="separate_model peril states"):
+        ReconciledPeril.model_validate(_separate_peril(**{missing: None}))
+
+
+@pytest.mark.req("FR-128")
+@pytest.mark.parametrize(
+    "field",
+    [
+        "base_modelled_burning_cost",
+        "excess_modelled_burning_cost",
+        "attachment_minor",
+        "limit_minor",
+        "observed_below_attachment",
+        "observed_above_attachment",
+    ],
+)
+def test_a_peril_of_another_kind_states_no_part(field: str) -> None:
+    with pytest.raises(pydantic.ValidationError, match="only a separate_model peril"):
+        ReconciledPeril.model_validate(
+            {"peril": "AD", "large_loss_kind": "none", "modelled_burning_cost": 571, field: 100}
+        )
