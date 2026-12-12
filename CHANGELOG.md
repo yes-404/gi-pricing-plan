@@ -108,6 +108,10 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   The re-written copy is a temporary file in the default temporary directory (deflated, removed when
   the read ends); on a host whose temporary directory is memory-backed it costs memory up to the limit.
 
+### Fixed
+
+- **A Dataset Version's history now holds its ingestion and schema-correction events.** The two events were recorded under a reference the history does not match (the Dataset's uuid in place of its slug, or the version's uuid with no version number). Events stored before this release keep their old reference and are not in the history. Two internal functions, the subject purge and the recording of a transparency artifact, now refuse a Dataset or Model that is unknown or belongs to another workspace with `404 NOT_FOUND` and record no event; no route reaches either of them. (#2093, FR-369, FR-383)
+
 ### Security
 
 - Two advisories are published for the GLM change above (#1882), both fixed on `main` at

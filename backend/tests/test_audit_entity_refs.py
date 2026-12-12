@@ -30,6 +30,7 @@ from app.db.models import AuditEventRow, DatasetVersionRow, ModelRow
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import datasets, reference, transparency
+from app.platform.audit import artifact_history
 from app.platform.blobs import BlobStore
 from model_schema import (
     ActorKind,
@@ -40,7 +41,7 @@ from model_schema import (
     TransparencyArtifact,
     new_uuid7,
 )
-from model_schema.refs import ARTIFACT_TYPES
+from model_schema.refs import ARTIFACT_TYPES, ArtifactRef
 
 SRC = pathlib.Path(__file__).resolve().parents[1] / "src"
 
@@ -156,9 +157,9 @@ def _plant(source: str) -> list[tuple[int, str]]:
             "interpolates an identifier, not the slug",
         ),
         ('f(entity_ref=f"dataset:{slug}")', "no `@version`"),
-        ('f(entity_ref=f"dataset_version:{slug or \'?\'}@{n}")', "has a fallback value"),
+        ("f(entity_ref=f\"dataset_version:{slug or '?'}@{n}\")", "has a fallback value"),
         (
-            'f(entity_ref=f"dataset_version:{d.slug if d else \'?\'}@{n}")',
+            "f(entity_ref=f\"dataset_version:{d.slug if d else '?'}@{n}\")",
             "has a fallback value",
         ),
     ],
@@ -371,6 +372,53 @@ async def test_an_upload_and_a_schema_correction_name_the_version_by_slug(
     after_correction = await _refs(database, workspace_id)
     assert after_correction.count(expected) > after_upload.count(expected), after_correction
     _no_uuid_in(after_correction, dataset_id, version_id)
+
+
+@pytest.mark.req("FR-383")
+@pytest.mark.req("FR-369")
+async def test_a_dataset_versions_history_holds_its_creation_ingestion_and_schema_correction(
+    database: Database, blob_store: BlobStore, workspace_id: UUID
+) -> None:
+    """#2093: the history of a Dataset Version, read by its exact reference (FR-383), holds the
+    events the upload and the schema correction write, not only its creation."""
+    actor = await _analyst(database, workspace_id)
+    dataset_id = await _dataset(database, workspace_id, actor)
+    unique = CSV + f"P{new_uuid7().hex},2026-03-01,0.25\n".encode()
+    async with database.unit_of_work() as session:
+        outcome = await ingest_upload(
+            session,
+            blob_store,
+            workspace_id=workspace_id,
+            actor=actor,
+            dataset_id=dataset_id,
+            data=unique,
+            filename="exposure.csv",
+        )
+        ref = ArtifactRef.parse(f"dataset_version:{outcome.version.slug}@{outcome.version.version}")
+        version_id = outcome.version.id
+    async with database.unit_of_work() as session:
+        await correct_schema(
+            session,
+            blob_store,
+            workspace_id=workspace_id,
+            actor=actor,
+            version_id=version_id,
+            table="policy_exposure",
+            columns={"exposure_years": "float"},
+        )
+    async with database.session() as session:
+        history = await artifact_history(session, workspace_id, ref)
+    actions = [event.action for event in history.events]
+    for expected in (
+        "dataset_version.created",
+        "dataset_version.ingested",
+        "dataset_version.schema_corrected",
+    ):
+        assert expected in actions, (expected, actions)
+    assert actions.index("dataset_version.created") < actions.index("dataset_version.ingested")
+    assert actions.index("dataset_version.ingested") < actions.index(
+        "dataset_version.schema_corrected"
+    )
 
 
 @pytest.mark.req("FR-369")
