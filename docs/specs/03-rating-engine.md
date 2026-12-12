@@ -1173,6 +1173,13 @@ silent partial result)*,
 correction). Deleting a `scoring_traces` row while it is still inside that floor is refused
 with this code; outside the floor it is permitted. `app.platform.traces.delete_trace` is
 the only raiser)*,
+*(extended 2026-12-12, #1497 slice 2, `06` FR-368's "data purge": a permitted delete is recorded by
+one Audit Event, named here once, `scoring_trace.deleted`, appended to the deleting workspace's chain in
+the delete's own transaction, so a failed audit write rolls the delete back. `before` holds the trace's
+`created_at`, `environment` and `blob_sha256` (`null` for a pending trace), never its body (`06`
+FR-375); `after` is `null`; `entity_ref` is exactly `scoring_trace:{id}@1` (`06` FR-369; ADR-2149 Q4);
+the actor is the deleting Principal and the source the caller's entry. A refused delete (inside the
+floor), an unknown trace and a trace of another workspace (answered `NOT_FOUND`) write none)*,
 `TRACE_NOT_PENDING`
 *(added 2026-08-30, WK-671 Task 4B — **409**. RL-862 moves trace production off the
 serving request: a sampled real-time outcome is first persisted `pending`, and an
