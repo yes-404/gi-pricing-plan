@@ -17,6 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+from test_rate_table_operations import _factor
 from test_rating_compile_bundle import valid_algorithm_payload
 from test_rating_glm_model_call import GlmWorld, age_glm
 from test_rating_peril_scoring import (
@@ -39,7 +40,7 @@ from test_rating_peril_scoring import (
 )
 
 from model_schema import PerilStructure
-from model_schema.modelling import OffsetSpec
+from model_schema.modelling import Factor, FactorIntent, OffsetSpec
 from model_schema.rating import RatingAlgorithm
 from model_schema.refs import ArtifactRef
 from pricing_core.rating import runtime
@@ -294,3 +295,77 @@ def test_a_spliced_model_under_a_peril_structure_is_still_refused_naming_its_kin
     message = str(caught.value)
     assert AD_SEV in message
     assert "(kind differs)" in message
+
+
+# -- The excess model is a component: every component guard reaches it (FR-240, FR-20) ------
+
+
+class _ExcessResolver:
+    """`_separate_resolver`'s artifacts, with the excess model's status and Factors set."""
+
+    def __init__(
+        self,
+        resolver: _ScoringResolver,
+        *,
+        status: str = "approved",
+        factors: tuple[Factor, ...] = (),
+    ) -> None:
+        self._inner, self._status, self._factors = resolver, status, factors
+
+    async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+        resolved = await self._inner.resolve(ref)
+        if str(ref) != AD_EXCESS:
+            return resolved
+        return ResolvedArtifact(
+            status=self._status, payload=resolved.payload, factors=self._factors
+        )
+
+
+async def _refused(resolver: Any, code: str) -> str:
+    with pytest.raises(ValueError, match=code) as caught:
+        await _bundle(resolver)
+    message = str(caught.value)
+    assert AD_EXCESS in message
+    return message
+
+
+@pytest.mark.req("FR-20", "FR-240")
+async def test_an_excess_model_below_approved_is_refused_at_compile() -> None:
+    await _refused(_ExcessResolver(_separate_resolver(), status="review"), "PIN_NOT_APPROVED")
+
+
+@pytest.mark.req("FR-88", "FR-240")
+async def test_an_excess_model_over_a_control_factor_is_refused_at_compile() -> None:
+    control = _factor("age_years").model_copy(update={"intent": FactorIntent.CONTROL})
+    await _refused(
+        _ExcessResolver(_separate_resolver(), factors=(control,)),
+        "CONTROL_FACTOR_IN_RATEABLE_PATH",
+    )
+
+
+@pytest.mark.req("FR-222", "FR-240")
+async def test_an_excess_gbm_over_a_transformed_factor_is_refused_at_compile() -> None:
+    banded = age_glm().factors[0]  # a `banding` Factor, slug `age_years`
+    await _refused(
+        _ExcessResolver(_separate_resolver(), factors=(banded,)),
+        "MODEL_CALL_GBM_TRANSFORMED_FACTOR",
+    )
+
+
+@pytest.mark.req("FR-240")
+async def test_an_excess_model_input_the_feature_map_misses_is_refused_at_compile() -> None:
+    payloads = _separate_payloads()
+    payloads[AD_EXCESS]["fit_result"]["feature_order"] = ["vehicle_age"]
+    message = await _refused(_separate_resolver(payloads), "MODEL_CALL_FEATURE_MAP_INVALID")
+    assert "excess_model" in message
+    assert "vehicle_age" in message
+
+
+@pytest.mark.req("FR-240", "NFR-491")
+async def test_a_bundle_without_its_excess_model_payload_is_refused_at_load() -> None:
+    bundle = await _bundle(_separate_resolver())
+    kept = {k: v for k, v in bundle.resolved_payloads.items() if k != AD_EXCESS}
+    absent = bundle.model_copy(update={"resolved_payloads": kept})
+    with pytest.raises(ValueError, match="STORED_ARTIFACT_PAYLOAD_INVALID") as caught:
+        load_bundle(absent)
+    assert AD_EXCESS in str(caught.value)
