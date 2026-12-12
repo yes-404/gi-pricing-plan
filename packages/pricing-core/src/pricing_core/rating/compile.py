@@ -34,7 +34,7 @@ from pydantic import (
 )
 
 from model_schema.modelling import Banding, Factor, Grouping
-from model_schema.perils import LargeLossKind, PerilStructure
+from model_schema.perils import PerilComponent, PerilStructure
 from model_schema.rating import (
     AlgorithmOutput,
     GroupingAncestry,
@@ -1061,12 +1061,40 @@ def _carry_glm_inputs(
         _carry_glm_inputs(payloads, source, ancestry)
 
 
+#: A peril's model fields, each with the role the model has in the peril.
+_PERIL_ROLES: tuple[tuple[str, RouteRole], ...] = (
+    ("frequency_model", "frequency"),
+    ("severity_model", "severity"),
+    ("burning_cost_model", "burning_cost"),
+)
+
+
+def peril_model_roles(peril: PerilComponent) -> list[tuple[ArtifactRef, RouteRole]]:
+    """One peril's models with their roles: frequency, severity, burning cost, then the excess
+    model a `separate_model` treatment names (FR-188, FR-189). Every reader of a peril's models
+    reads them here, so a model the peril prices with is never missed by one of them."""
+    models: list[tuple[ArtifactRef, RouteRole]] = [
+        (ref, role)
+        for name, role in _PERIL_ROLES
+        if (ref := getattr(peril, name)) is not None
+    ]
+    if peril.large_loss.excess_model is not None:
+        models.append((peril.large_loss.excess_model, "excess"))
+    return models
+
+
+def peril_model_refs(peril: PerilComponent) -> list[ArtifactRef]:
+    """One peril's model refs, in `peril_model_roles` order."""
+    return [ref for ref, _role in peril_model_roles(peril)]
+
+
 def peril_component_refs(structure: PerilStructure) -> list[ArtifactRef]:
-    """A structure's distinct component model refs, in peril order (FR-188)."""
+    """A structure's distinct component model refs, in peril order (FR-188), the excess model
+    of a `separate_model` peril among them (FR-189)."""
     refs: list[ArtifactRef] = []
     for peril in structure.perils:
-        for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model):
-            if ref is not None and ref not in refs:
+        for ref in peril_model_refs(peril):
+            if ref not in refs:
                 refs.append(ref)
     return refs
 
@@ -1099,23 +1127,15 @@ async def _resolve_peril_components(
 ) -> dict[str, ResolvedArtifact]:
     """Resolve and maturity-check a pinned Peril Structure's component models (FR-240, FR-20).
 
-    Each distinct component ref of `frequency_model`, `severity_model` and
-    `burning_cost_model` is resolved once, in peril order, and returned under `str(ref)`; a
-    component that is also pinned directly reuses the pin loop's result. A `separate_model`
-    peril is refused first (`RL-1459` DP-A3-2 (a)): `assemble_risk_premium` cannot restore it.
+    Each distinct component ref of `peril_model_roles` (the excess model of a `separate_model`
+    peril among them, FR-189 dated line (f)) is resolved once, in peril order, and returned under
+    `str(ref)`; a component that is also pinned directly reuses the pin loop's result.
     """
     structure = validated(PerilStructure, payload, artifact=structure_ref)
-    for peril in structure.perils:
-        if peril.large_loss.kind is LargeLossKind.SEPARATE_MODEL:
-            _raise_named(
-                "LOSS_TREATMENT_UNIMPLEMENTED",
-                f"{structure_ref} peril {peril.peril!r} uses a `separate_model` large-loss "
-                "treatment, which no scorer applies yet (FR-189, FR-240)",
-            )
     components: dict[str, ResolvedArtifact] = {}
     for peril in structure.perils:
-        for ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model):
-            if ref is None or str(ref) in components:
+        for ref in peril_model_refs(peril):
+            if str(ref) in components:
                 continue
             resolved = resolved_pins.get(str(ref)) or await resolver.resolve(ref)
             if resolved.status not in _APPROVED_OR_BETTER:
@@ -1156,11 +1176,9 @@ def check_model_call_coverage(
                 artifact=step.peril_structure_ref,
             )
             for peril in structure.perils:
-                for role in ("frequency_model", "severity_model", "burning_cost_model"):
-                    component = getattr(peril, role)
-                    if component is not None:
-                        where = f" (peril {peril.peril!r}, {role} of {step.peril_structure_ref})"
-                        targets.append((component, where))
+                for component, role in peril_model_roles(peril):
+                    where = f" (peril {peril.peril!r}, {role}_model of {step.peril_structure_ref})"
+                    targets.append((component, where))
         for model_ref, where in targets:
             pin = resolved_pins[str(model_ref)]
             fit_result = pin.payload.get("fit_result")
@@ -1377,18 +1395,19 @@ def _refuse_loss_treatment_routes(
             PerilStructure, stored_payload(payloads, structure_ref), artifact=structure_ref
         )
         for peril in structure.perils:
-            roles: tuple[tuple[ArtifactRef | None, RouteRole], ...] = (
-                (peril.frequency_model, "frequency"),
-                (peril.severity_model, "severity"),
-                (peril.burning_cost_model, "burning_cost"),
-            )
-            components = [(str(ref), role) for ref, role in roles if ref is not None]
+            models = [
+                route_model_of(str(ref), payloads[str(ref)], role=role)
+                for ref, role in peril_model_roles(peril)
+            ]
+            frequency = next((m for m in models if m.role == "frequency"), None)
             check_loss_treatment_route(
                 f"{structure_ref} peril {peril.peril!r}",
                 peril.large_loss,
-                [route_model_of(ref, payloads[ref], role=role) for ref, role in components],
-                # No reconciliation column is known at compile; slice 6 gives it one.
-                exposure_column=None,
+                models,
+                method=peril.method,
+                # The column the quote's exposure is read from (FR-189 dated line (f)): the
+                # frequency model's offset column, where the peril has a frequency model.
+                exposure_column=None if frequency is None else frequency.offset_column,
             )
 
 
@@ -1585,6 +1604,8 @@ __all__ = [
     "fragment_output_type_issues",
     "output_type_issues",
     "peril_component_refs",
+    "peril_model_refs",
+    "peril_model_roles",
     "producer_types",
     "refuse_control_in_features",
     "to_jdm",

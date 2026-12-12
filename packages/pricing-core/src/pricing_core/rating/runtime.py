@@ -60,7 +60,7 @@ from model_schema.modelling import (
     GlmSpec,
     Grouping,
 )
-from model_schema.perils import LargeLossKind, PerilMethod, PerilStructure
+from model_schema.perils import LargeLossKind, PerilComponent, PerilMethod, PerilStructure
 from model_schema.rating import (
     GroupingAncestry,
     RatingAlgorithm,
@@ -779,6 +779,62 @@ def _decimal(value: float, peril: str) -> Decimal:
     return exact
 
 
+def separate_model_cost(base: Decimal, excess_rate: Decimal, *, exposure: Decimal) -> Decimal:
+    """A `separate_model` peril's cost on `Decimal` (FR-189 (3)): the base part, frequency times
+    the severity capped at the attachment, plus the excess model's burning cost per unit of
+    exposure times the quote's exposure. The capped base's restoration loading is not applied
+    (the excess model replaces the restoration), and the excess term is not clamped to the
+    layer's top: the limit is applied through the fitted response (FR-189 dated line (f)). The
+    exposure has no default: it is read from the quote (`_quote_exposure`)."""
+    return base + excess_rate * exposure
+
+
+def _quote_exposure(
+    peril: PerilComponent,
+    payloads: Mapping[str, Any],
+    glm_scorers: Mapping[str, _GlmScorer],
+    feature_row: Mapping[str, Any],
+) -> Decimal:
+    """A `separate_model` peril's quote exposure, read before any component model is called
+    (FR-189 dated line (f)): the value under the column the frequency model's `log_column` offset
+    names, which compile has checked. A GLM's row is read after its scorer renames the slugs to
+    source columns, a GBM's as it stands (`_predict_model`).
+
+    Absent or null is refused `MODEL_OFFSET_MISSING`; not finite, not above 0 or a boolean with
+    the frequency model's own offset code: `MODEL_OFFSET_MISSING` for a GLM (`predict.py`),
+    `OFFSET_REQUIRED_FOR_FREQUENCY` for a GBM (`gbm.py`). The message names the peril and the
+    column, never the value (NFR-499).
+    """
+    assert peril.frequency_model is not None  # compile refuses `burning_cost` (`method`)
+    ref = str(peril.frequency_model)
+    spec = stored_payload(payloads, ref).get("spec") or {}
+    column = str((spec.get("offset") or {}).get("column"))
+    scorer = glm_scorers.get(ref)
+    value: Any = None
+    for key, item in feature_row.items():
+        if (scorer.columns.get(key, key) if scorer is not None else key) == column:
+            value = item
+    where = f"peril {peril.peril!r}: the exposure column {column!r}"
+    if value is None:
+        raise _ModelCallRefusal(
+            f"MODEL_OFFSET_MISSING: {where} is absent or null in the quote, and the excess term "
+            "is priced per unit of it (FR-189)"
+        )
+    code = "MODEL_OFFSET_MISSING" if scorer is not None else "OFFSET_REQUIRED_FOR_FREQUENCY"
+    refused = _ModelCallRefusal(
+        f"{code}: {where} does not hold a finite exposure above zero (FR-121, FR-189)"
+    )
+    if isinstance(value, bool):
+        raise refused
+    try:
+        exposure = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+    except (ArithmeticError, TypeError, ValueError):
+        raise refused from None
+    if not exposure.is_finite() or exposure <= 0:
+        raise refused
+    return exposure
+
+
 def _score_peril_structure(
     step: RatingModelCallStep,
     structure: PerilStructure,
@@ -802,7 +858,16 @@ def _score_peril_structure(
     `model_call` failure (FR-255). The unit of a component is the handler's convention:
     severity and burning cost predict minor units, a frequency an expected count for the
     quote's own exposure (`RL-1459` DP-A3-5 (a)).
+
+    A `separate_model` peril's exposure is read from the quote first, before any component
+    model is called, so a quote that cannot price the excess term is refused without a
+    prediction (`_quote_exposure`, FR-189 dated line (f)).
     """
+    exposures = {
+        peril.peril: _quote_exposure(peril, payloads, glm_scorers, feature_row)
+        for peril in structure.perils
+        if peril.large_loss.kind is LargeLossKind.SEPARATE_MODEL
+    }
     predicted = {
         ref: _decimal(
             _predict_model(step, ref, payloads, boosters, glm_scorers, feature_row, context),
@@ -830,10 +895,11 @@ def _score_peril_structure(
                 assert treatment.loading_factor is not None  # contract invariant
                 cost *= treatment.loading_factor
             case LargeLossKind.SEPARATE_MODEL:
-                raise ModellingError(
-                    "LOSS_TREATMENT_UNIMPLEMENTED",
-                    f"peril {peril.peril}: the 'separate_model' large-loss treatment is "
-                    "computed by nothing yet (FR-189)",
+                assert treatment.excess_model is not None  # contract invariant
+                cost = separate_model_cost(
+                    cost,
+                    predicted[str(treatment.excess_model)],
+                    exposure=exposures[peril.peril],
                 )
         if cost < 0:
             raise ModellingError(
