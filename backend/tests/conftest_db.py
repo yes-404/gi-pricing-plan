@@ -1365,7 +1365,14 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
-        "test_the_approval_roles_leave_out_a_role_of_a_different_workspace",
+        "test_the_approval_roles_leave_out_a_role_of_a_different_workspace[none]",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "assignment whose role's workspace differs from its own",
+    ),
+    (
+        "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
+        "test_the_approval_roles_leave_out_a_role_of_a_different_workspace[environment]",
         "migration",
         "creates a scratch database at the previous revision and writes, as the owner, an "
         "assignment whose role's workspace differs from its own",

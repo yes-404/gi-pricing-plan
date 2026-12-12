@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 from backend.tests.conftest_db import seed_as_owner
+from backend.tests.test_route_scope_guard import NOT_A_PERMISSION_CHECK
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -994,13 +995,27 @@ async def test_a_role_with_an_environment_write_and_no_settings_read_is_refused(
 
 def _environment_checks() -> tuple[set[str], list[str]]:
     """Every permission checked with an Environment as its resource in the application's source,
-    and every mention of `ScopeType.ENVIRONMENT` that is not inside such a check."""
+    and every mention of `ScopeType.ENVIRONMENT` that is not inside such a check.
+
+    A mention inside a function of `NOT_A_PERMISSION_CHECK` (the route-scope control's list, one
+    list for both tests) is not a stray: such a function builds a resource that no permission
+    check reads. Today that is `approvals.approval_resource`, whose Environment scopes the
+    approver-role lookup of FR-345, while `approval:decide` is checked workspace-wide with no
+    resource. `test_the_approval_resource_reaches_only_the_role_lookup` (test_approval_scope.py)
+    holds that true. The exemption is by function, never by line."""
     root = Path(rbac.__file__).resolve().parents[1]
     checked: set[str] = set()
     stray: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
         inside: set[int] = set()
+        module = "app." + ".".join(path.relative_to(root).with_suffix("").parts)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                and (module, node.name) in NOT_A_PERMISSION_CHECK
+            ):
+                inside.update(id(inner) for inner in ast.walk(node))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
