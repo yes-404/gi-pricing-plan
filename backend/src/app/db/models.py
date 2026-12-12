@@ -834,10 +834,11 @@ class RoleAssignmentRow(Base):
             "break_glass OR granted_by IS NULL OR granted_by <> principal_id",
             name="not_granted_by_principal",
         ),
-        # FR-348 (added 2026-12-11, ADR-2196): every assignment has a granter, or is a seeded
-        # row, and a seeded row is never an emergency grant.
+        # FR-348 (added 2026-12-11 and 2026-12-12, ADR-2196): a row is a seeded row, with no granter
+        # and not an emergency grant, or it is not seeded and has a granter; never both.
         CheckConstraint(
-            "(seeded AND NOT break_glass) OR granted_by IS NOT NULL",
+            "(seeded AND granted_by IS NULL AND NOT break_glass) "
+            "OR (NOT seeded AND granted_by IS NOT NULL)",
             name="seeded_or_granted",
         ),
         # FR-349 (added 2026-12-11, ADR-2196): an emergency grant expires after it is created

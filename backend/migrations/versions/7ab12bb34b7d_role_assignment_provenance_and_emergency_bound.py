@@ -5,8 +5,9 @@
 
 - `seeded` (`boolean NOT NULL DEFAULT false`): a row written by the seed, as the owner. The
   upgrade marks the existing rows that have no granter and are not emergency grants.
-- `ck_role_assignments_seeded_or_granted`: `(seeded AND NOT break_glass) OR granted_by IS NOT
-  NULL`. Every row has a granter, or is a seeded row, and a seeded row is never an emergency grant.
+- `ck_role_assignments_seeded_or_granted`: `(seeded AND granted_by IS NULL AND NOT break_glass)
+  OR (NOT seeded AND granted_by IS NOT NULL)`. A row is a seeded row, with no granter and not an
+  emergency grant, or it is not seeded and has a granter; never both.
 - `ck_role_assignments_break_glass_within_eight_hours`: an emergency grant expires after it is
   created and at most eight hours after (`MAX_BREAK_GLASS_HOURS` in `app.platform.rbac`, held
   equal by a test). The application computes `expires_at` in the database, from the same `now()`
@@ -67,7 +68,9 @@ INSERTABLE = {
 }
 
 PROVENANCE_CHECK = "ck_role_assignments_seeded_or_granted"
-PROVENANCE = "(seeded AND NOT break_glass) OR granted_by IS NOT NULL"
+PROVENANCE = (
+    "(seeded AND granted_by IS NULL AND NOT break_glass) OR (NOT seeded AND granted_by IS NOT NULL)"
+)
 #: What `seeded` will hold once the backfill has run, for the count made before the column exists.
 SEEDED_BY_BACKFILL = "(granted_by IS NULL AND NOT break_glass)"
 
@@ -88,7 +91,8 @@ _PRECOUNTS = (
         "SELECT count(*) FROM role_assignments WHERE NOT ("
         + PROVENANCE.replace("seeded", SEEDED_BY_BACKFILL)
         + ")",
-        "a role assignment has a granter, or is a seeded row that is not an emergency grant",
+        "a role assignment is a seeded row with no granter that is not a"
+        "n emergency grant, or is not seeded and has a granter",
     ),
     (
         f"SELECT count(*) FROM role_assignments WHERE NOT ({BOUND})",

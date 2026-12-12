@@ -7,8 +7,8 @@ database holds four things:
   holds `INSERT` on named columns only, so the database sets the time of every row it writes;
 - it cannot set `seeded` either, nor a role's `builtin`, and holds no `UPDATE` on either table;
 - a role's slug matches the slug pattern (`ck_roles_slug_pattern`);
-- every assignment has a granter, or is a seeded row, and a seeded row is never an emergency
-  grant (`ck_role_assignments_seeded_or_granted`);
+- a row is a seeded row, with no granter and not an emergency grant, or it is not seeded and has
+  a granter; never both (`ck_role_assignments_seeded_or_granted`);
 - an emergency grant expires after it is created and at most `MAX_BREAK_GLASS_HOURS` after
   (`ck_role_assignments_break_glass_within_eight_hours`), and the application computes its
   expiry in the database, from the same `now()` as `created_at`.
@@ -29,6 +29,7 @@ import asyncio
 import importlib.util
 import json
 import pathlib
+import re
 import secrets
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -689,7 +690,9 @@ async def test_each_check_and_its_upgrade_count_are_one_expression() -> None:
         f"SELECT count(*) FROM role_assignments WHERE NOT ({migration.BOUND})",
         f"SELECT count(*) FROM roles WHERE NOT ({migration.SLUG})",
     ]
-    assert migration.PROVENANCE.count("seeded") == 1
+    # The pre-count puts the backfill's expression for each `seeded`, a whole word every time.
+    marks = re.findall(r"\bseeded\b", migration.PROVENANCE)
+    assert migration.PROVENANCE.count("seeded") == len(marks) == 2
 
 
 # --- the upgrade (proof 1), on a scratch database ----------------------------------------------
@@ -923,7 +926,8 @@ async def test_the_upgrade_refuses_a_database_holding_an_emergency_grant_with_no
     )
     message = await _upgrade_refused(scratch_database)
     rule = (
-        "rule 'a role assignment has a granter, or is a seeded row that is not an emergency grant'"
+        "rule 'a role assignment is a seeded row with no granter that is not a"
+        "n emergency grant, or is not seeded and has a granter'"
     )
     assert f"{rule}: 1 existing row(s) do not hold" in message, message
     assert "at most 8 hours" not in message, message

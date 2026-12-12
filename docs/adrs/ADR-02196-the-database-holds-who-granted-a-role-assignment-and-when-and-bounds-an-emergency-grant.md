@@ -63,8 +63,10 @@ The options considered, from #2075:
    that revocation. The column lists are literal in the revision, so a later column is a
    deliberate grant.
 2. **A seeded row is marked, and every other row has a granter.** `seeded boolean NOT NULL
-   DEFAULT false`. The check is `(seeded AND NOT break_glass) OR granted_by IS NOT NULL`: a
-   seeded row is never an emergency grant. The upgrade marks the existing rows that have no
+   DEFAULT false`. The check is `(seeded AND granted_by IS NULL AND NOT break_glass) OR (NOT
+   seeded AND granted_by IS NOT NULL)`: a row is a seeded row, with no granter and not an
+   emergency grant, or it is not seeded and has a granter; never both (decided by the maintainer, 2026-12-12, #1494 comment 7644072116).
+   The upgrade marks the existing rows that have no
    granter and are not emergency grants; the seed sets the marker as the owner.
 3. **An emergency grant lasts at most 8 hours.** The check is `NOT break_glass OR (expires_at >
    created_at AND expires_at <= created_at + interval '8 hours')`. `grant_break_glass` computes
