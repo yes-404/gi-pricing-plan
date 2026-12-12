@@ -1139,6 +1139,8 @@ async def _a_role_manager_in_an_unseeded_workspace(workspace_id) -> Principal:
         )
         session.add(role)
         await session.flush()
+        # "Unseeded" means no built-in ROLE was seeded; the manager's assignment is a fixture row,
+        # marked seeded as the constraint requires.
         session.add(
             RoleAssignmentRow(
                 workspace_id=workspace_id,
@@ -1146,6 +1148,7 @@ async def _a_role_manager_in_an_unseeded_workspace(workspace_id) -> Principal:
                 principal_id=manager.id,
                 role_id=role.id,
                 scope_type="workspace",
+                seeded=True,
             )
         )
 
