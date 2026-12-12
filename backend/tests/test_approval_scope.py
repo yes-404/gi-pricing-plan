@@ -17,7 +17,9 @@ application role holds no INSERT on the table.
 
 from __future__ import annotations
 
+import ast
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -797,3 +799,99 @@ async def test_a_dataset_of_another_workspace_with_the_same_slug_is_never_the_re
         database, workspace_id, local, "deployer", scope_type=ScopeType.DATASET, scope_id=here
     )
     assert (await _decide(database, workspace_id, request_id, local)).status == "approved"
+
+
+def _calls_named(tree: ast.AST, name: str) -> list[ast.Call]:
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", None))
+        == name
+    ]
+
+
+def _loads_only_as_argument_of(function: ast.AST, variable: str, callee: str) -> list[int]:
+    """The lines where `variable` is read other than as an argument of a call to `callee`."""
+    allowed = {
+        id(arg)
+        for call in _calls_named(function, callee)
+        for arg in [*call.args, *(keyword.value for keyword in call.keywords)]
+        if isinstance(arg, ast.Name) and arg.id == variable
+    }
+    return [
+        node.lineno
+        for node in ast.walk(function)
+        if isinstance(node, ast.Name)
+        and node.id == variable
+        and isinstance(node.ctx, ast.Load)
+        and id(node) not in allowed
+    ]
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-343")
+def test_the_approval_resource_reaches_only_the_role_lookup() -> None:
+    """FR-343's scan exempts `approval_resource` (`NOT_A_PERMISSION_CHECK`) because its resource
+    scopes the approver-role lookup and no permission check. This holds that, by AST over the
+    application's source: every call of `approval_resource` is assigned to a name, that name is
+    never reassigned or deleted, and it is read only as an argument of `_roles_of` (so it is never
+    returned, stored in an attribute or a container, or passed to any other call); in `_roles_of`
+    its `resource` parameter is read only as an argument of `rbac._covers`. A resource that
+    reached `require_permission` or any other call would fail here, and the exemption with it."""
+    root = Path(approvals.__file__).resolve().parents[1]
+    callers = 0
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        functions = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        ]
+        for call in _calls_named(tree, "approval_resource"):
+            callers += 1
+            owner = min(
+                (f for f in functions if f.lineno <= call.lineno <= (f.end_lineno or f.lineno)),
+                key=lambda f: (f.end_lineno or f.lineno) - f.lineno,
+            )
+            assigned = [
+                node
+                for node in ast.walk(owner)
+                if isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and (
+                    node.value is call
+                    or (isinstance(node.value, ast.Await) and node.value.value is call)
+                )
+            ]
+            where = f"{path.name}:{call.lineno}"
+            assert len(assigned) == 1, (
+                f"{where}: approval_resource's result is not assigned to a name"
+            )
+            target = assigned[0].targets[0]
+            variable = target.id  # type: ignore[attr-defined]
+            rebound = [
+                node.lineno
+                for node in ast.walk(owner)
+                if isinstance(node, ast.Name)
+                and node.id == variable
+                and not isinstance(node.ctx, ast.Load)
+                and node is not target
+            ]
+            assert rebound == [], (
+                f"{where}: `{variable}` is reassigned or deleted at lines {rebound}"
+            )
+            # A return, an attribute or container store, or any other call reads the name: each
+            # is a read outside `_roles_of`.
+            stray = _loads_only_as_argument_of(owner, variable, "_roles_of")
+            assert stray == [], f"{where}: `{variable}` read outside `_roles_of` at lines {stray}"
+    assert callers > 0, "no call of approval_resource was found: this test went blind"
+    tree = ast.parse(Path(approvals.__file__).read_text())
+    roles_of = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == "_roles_of"
+    )
+    stray = _loads_only_as_argument_of(roles_of, "resource", "_covers")
+    assert stray == [], f"_roles_of reads `resource` outside `rbac._covers` at lines {stray}"
