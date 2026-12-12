@@ -22,7 +22,7 @@ service could forget:
 from __future__ import annotations
 
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Final, NamedTuple, Protocol
@@ -50,6 +50,7 @@ from model_schema import (
     VALID_APPROVAL_TRANSITIONS,
     ApprovalDecision,
     ApprovalPolicy,
+    ApprovalPolicyEntry,
     ApprovalRequest,
     ApprovalStatus,
     ArtifactRef,
@@ -60,6 +61,7 @@ from model_schema import (
     Principal,
     ScopeType,
 )
+from model_schema.approvals import ChecklistAnswer
 
 __all__ = [
     "CREATION_ACTIONS",
@@ -254,8 +256,22 @@ async def submit(
     environment: str | None = None,
     resolve: ArtifactResolver | None = None,
     additional_approvers: int = 0,
+    checklist: Sequence[ChecklistAnswer] = (),
+    evidence_ids: Sequence[str] = (),
 ) -> ApprovalRequestRow:
     """Submit an artifact for approval: `draft → review` (FR-351).
+
+    `checklist` is the submission's answers to the policy entry's checklist (FR-352), checked
+    here because every path to a request passes through this function: an entry that lists
+    items refuses a submission that does not answer each key with `checked`, naming the keys
+    (`_checklist_refusal`). The module submit routes carry no checklist yet, so for an
+    artifact type whose entry lists items they fail closed, and such a type is submitted
+    through `POST /api/v1/approval-requests` until they do (decided 2026-12-12 on the Work's
+    issue). An entry with no items asks nothing, so every path behaves as before.
+
+    `evidence_ids` is what the submitting path already resolved, as `{kind}:{id}` (FR-356):
+    the request stores them, so the decision is pinned to that evidence as well as to the
+    artifact version.
 
     `additional_approvers` is what the owning module's own requirement adds to the policy
     entry's count (`02` FR-152: a non-convex Custom Objective needs one more). The request
@@ -319,6 +335,7 @@ async def submit(
             f"The workspace policy defines nothing for {artifact_ref.type!r}. Approving "
             "against no policy would be approving against no requirement.",
         )
+    _checklist_refusal(entry, checklist)
 
     # FR-386, and **after** the policy check on purpose. A `dataset:motor-gb@3` in a
     # workspace whose policy says nothing about datasets earns two correct refusals, and
@@ -341,6 +358,7 @@ async def submit(
         change_summary=change_summary,
         status=ApprovalStatus.REVIEW.value,
         approvers_required=approvers_required,
+        evidence_ids=list(evidence_ids),
     )
     session.add(row)
     try:
@@ -364,10 +382,46 @@ async def submit(
         after={
             "status": ApprovalStatus.REVIEW.value,
             "approvers_required": approvers_required,
+            "evidence_ids": list(evidence_ids),
         },
         justification=change_summary,
     )
     return row
+
+
+def _checklist_refusal(entry: ApprovalPolicyEntry, answers: Sequence[ChecklistAnswer]) -> None:
+    """Refuse a submission that leaves an item of `entry`'s checklist missing or unchecked.
+
+    FR-352's checklist limb (decided 2026-12-07): a refusal names the key of each such item,
+    in the entry's order, and never its label. An entry with no items asks nothing. An answer
+    for a key the entry does not list is not a refusal: the checklist states what must be
+    checked, not what may be said.
+    """
+    checked = {answer.key for answer in answers if answer.checked}
+    answered = {answer.key for answer in answers}
+    missing = [item.key for item in entry.checklist if item.key not in answered]
+    unchecked = [
+        item.key for item in entry.checklist if item.key in answered and item.key not in checked
+    ]
+    if not missing and not unchecked:
+        return
+    parts = []
+    if missing:
+        parts.append("missing: " + ", ".join(missing))
+    if unchecked:
+        parts.append("unchecked: " + ", ".join(unchecked))
+    message = (
+        f"The {entry.artifact_type} policy entry's checklist is not complete ("
+        + "; ".join(parts)
+        + "). Each item must be answered by its key with `checked: true` (FR-352)."
+    )
+    raise PlatformError(
+        "VALIDATION_FAILED",
+        "The checklist is not complete",
+        422,
+        message,
+        errors=(FieldError(field="checklist", code="VALIDATION_FAILED", message=message),),
+    )
 
 
 class EvidenceAuthorResolver(Protocol):
@@ -829,4 +883,5 @@ def to_approval_request(
             for d in decisions
         ),
         withdrawn_reason=row.withdrawn_reason,
+        evidence_ids=tuple(row.evidence_ids),
     )

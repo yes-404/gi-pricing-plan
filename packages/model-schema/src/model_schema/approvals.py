@@ -43,6 +43,8 @@ __all__ = [
     "ApprovalSubmission",
     "ApprovalWithdrawal",
     "ApproximationDeviation",
+    "ChecklistAnswer",
+    "ChecklistItem",
     "Decide",
     "DecisionKind",
     "PromotionSkip",
@@ -176,6 +178,28 @@ DEFAULT_APPROXIMATION_DEVIATION: Final = ApproximationDeviation(
 )
 
 
+class ChecklistItem(BaseModel):
+    """One item of a policy entry's checklist (`06` FR-352; the checklist limb, decided 2026-12-07).
+
+    `key` is what a submission answers by and what a refusal names; `label` is what a reader
+    is shown. The label never appears in a refusal, so a key carries no secret by being named.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    label: str = Field(min_length=1, max_length=200)
+
+
+class ChecklistAnswer(BaseModel):
+    """A submission's answer to one checklist item, by its key (`06` FR-352)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str = Field(min_length=1, max_length=64)
+    checked: bool
+
+
 class ApprovalPolicyEntry(BaseModel):
     """What a given artifact type requires (`06` §4.2)."""
 
@@ -197,6 +221,15 @@ class ApprovalPolicyEntry(BaseModel):
         ),
     )
 
+    checklist: tuple[ChecklistItem, ...] = Field(
+        default=(),
+        description=(
+            "FR-352's checklist for this artifact type: each item a key and a label. A "
+            "submission must answer every key with `checked: true`; a missing or unchecked "
+            "key is refused, naming the key. Empty by default, which asks nothing."
+        ),
+    )
+
     approximation_deviation: ApproximationDeviation | None = Field(
         default=None,
         description=(
@@ -214,6 +247,13 @@ class ApprovalPolicyEntry(BaseModel):
             "Valid only on a `rating_version` entry."
         ),
     )
+
+    @model_validator(mode="after")
+    def _checklist_keys_are_unique(self) -> ApprovalPolicyEntry:
+        keys = [item.key for item in self.checklist]
+        if len(keys) != len(set(keys)):
+            raise InputFreeError("checklist item keys must be unique within an entry (`06` FR-352)")
+        return self
 
     @model_validator(mode="after")
     def _baseline_environment_is_only_on_a_rating_version_entry(
@@ -461,6 +501,13 @@ class ApprovalSubmission(BaseModel):
     artifact_ref: str = Field(description="Canonical `{type}:{slug}@{version}` (ID-3).")
     change_summary: str = Field(min_length=1)
     environment: str | None = None
+    checklist: tuple[ChecklistAnswer, ...] = Field(
+        default=(),
+        description=(
+            "The answers to the policy entry's checklist, by key (FR-352). An entry that "
+            "lists no items needs none."
+        ),
+    )
 
 
 class ApprovalWithdrawal(BaseModel):
@@ -508,6 +555,9 @@ class ApprovalRequest(BaseModel):
     approvers_recorded: int = Field(ge=0)
     decisions: tuple[ApprovalDecision, ...] = ()
     withdrawn_reason: str | None = None
+    #: FR-356: the evidence ids the request was submitted with, as `{kind}:{id}`, in the order
+    #: the submitting path resolved them. Empty where the path pins no evidence row by id.
+    evidence_ids: tuple[str, ...] = ()
 
     @model_validator(mode="after")
     def _recorded_matches_decisions(self) -> ApprovalRequest:
