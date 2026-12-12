@@ -391,8 +391,9 @@ def build_switch_client(url: str) -> Redis:
     little (RL-1347 rule 5). A subscription blocks reading its channel for as long as nothing is
     published, so on that client it would raise a timeout every 50 ms and stop listening; found
     the first time it ran against Redis. This one connects within 5 s and reads without a limit,
-    and pings an idle connection every 30 s. It retries no command: a lost connection is repaired
-    by the reconcile pass (FR-268), not by the client.
+    and pings an idle connection every 30 s. It retries no command. On a lost connection the
+    pub/sub client reconnects and re-subscribes itself; the reconcile pass (FR-268) repairs what
+    was missed while it was away, as `SwitchSubscription` says.
     """
     return redis_client.build(
         url,

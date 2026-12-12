@@ -420,7 +420,7 @@ async def test_case_9_measures_the_limiters_own_cost(
         print(f"\nRATE_LIMIT_CASE_9 calls=10000 p50_ms={p50:.3f} p99_ms={p99:.3f}")
 
 
-#: The commands redis-py sends while it connects, before the command its retry wraps.
+#: The commands redis-py may send while it connects (the handshake), before the command itself.
 _HANDSHAKE = {b"CLIENT", b"SELECT", b"AUTH", b"PING", b"HELLO"}
 
 
@@ -429,8 +429,9 @@ async def test_a_redis_that_never_answers_costs_one_connection_and_admits() -> N
     """RL-1347 rule 5: a hung Redis costs a request about 100 ms, so the client retries nothing.
 
     The test's own server, on a port the system chooses, answers the connection handshake
-    (`CLIENT`, `SELECT`, `AUTH`, `PING`) and never answers a command. redis-py retries a command,
-    not the handshake, and each retry disconnects and connects again. So one admit through
+    (`CLIENT`, `SELECT`, `AUTH`, `PING`) and never answers a command. In redis-py, a retry repeats
+    the command, and a reconnect with its handshake inside a retried command is repeated with it;
+    the socket connect itself and a command's first connection are not retried. So one admit through
     `build_redis_client` must fail open after one connection: a retry would open another, and
     repeat the 50 ms read. The time bound is loose because this runs on shared machines; the
     connection count is what holds the rule.
@@ -486,10 +487,14 @@ async def test_a_redis_that_never_answers_costs_one_connection_and_admits() -> N
 @pytest.mark.req("FR-452")
 @pytest.mark.req("FR-422")
 async def test_a_redis_that_stalls_in_the_handshake_ends_within_the_timeout_by_name() -> None:
-    """A Redis that accepts the connection and answers nothing stalls the client in the connection
-    handshake, which redis-py does not retry: the socket timeout alone bounds it. One call through
-    `build_redis_client` makes one connection attempt and ends with redis-py's `TimeoutError`, by
-    name, never a hang. The time bound is loose because this runs on shared machines."""
+    """A Redis that accepts the connection and answers nothing stalls the client in a command's
+    first connection. In redis-py 6.4.0, a retry repeats the command, and a reconnect with its
+    handshake inside a retried command is repeated with it; the socket connect itself and a
+    command's first connection are not retried, so the socket timeout alone bounds it. One call
+    through `build_redis_client` makes one connection attempt and ends with redis-py's
+    `TimeoutError`, by name, never a hang. The connection count holds the library's behaviour,
+    not the platform's retry count. The time bound is loose because this runs on shared
+    machines."""
     connections = 0
     held: list[asyncio.StreamWriter] = []
 
