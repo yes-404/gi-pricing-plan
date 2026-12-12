@@ -93,6 +93,7 @@ async def _grant(
                 scope_id=scope_id,
                 revoked_at=datetime.now(UTC) if revoked else None,
                 expires_at=datetime.now(UTC) + expires_in if expires_in is not None else None,
+                seeded=True,
             )
         )
 
