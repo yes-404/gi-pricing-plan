@@ -44,6 +44,7 @@ import polars as pl
 
 from model_schema import LargeLossKind, LargeLossTreatment, PerilMethod
 from pricing_core.modelling.errors import ModellingError
+from pricing_core.modelling.loss_treatment import average_claim_cut
 
 __all__ = [
     "PerilPrediction",
@@ -191,6 +192,7 @@ def reconcile(
     tolerance: Decimal,
     treatments: Mapping[str, LargeLossKind],
     claim_count: npt.NDArray[np.float64] | None = None,
+    claim_count_column: str | None = None,
     layers: Mapping[str, LargeLossTreatment] | None = None,
 ) -> ReconciliationResult:
     """FR-190 — modelled against observed burning cost, within a declared tolerance.
@@ -218,10 +220,13 @@ def reconcile(
     required for every such peril, since the attachment beside the figures is a claim about how
     they were produced. Each part is rounded from its own unrounded mean, as the peril figure is
     from its own; the parts are not forced to sum to the peril figure. The observed experience is
-    cut at the same layer by the row's average claim (D8 (i)): below is `count · min(s, a)`,
-    above `count · min(max(s - a, 0), L)`, and a row with no claim is below in full. It is
-    computed only when the structure has this one peril: the observed column is the whole
-    structure's, and on a book of several perils it is not this peril's experience.
+    cut at the same layer by the row's average claim (D8 (i)), by the one cut the fit uses
+    (`average_claim_cut`, FR-127 item 4; decided on #1507, comment 7640540090): below is
+    `count · min(s, a)`, above `count · min(max(s - a, 0), L)`, a row with no claim is in
+    neither, and a claim count that is null, not finite, negative or fractional is refused with
+    `LOSS_TREATMENT_CLAIM_COUNT_INVALID`, naming `claim_count_column`. It is computed only when
+    the structure has this one peril: the observed column is the whole structure's, and on a
+    book of several perils it is not this peril's experience.
     """
     if tolerance <= 0:
         raise ModellingError(
@@ -270,6 +275,7 @@ def reconcile(
                 peril, assembled, exposure_total, (layers or {}).get(peril),
                 observed=observed if len(peril_columns) == 1 else None,
                 claim_count=claim_count,
+                claim_count_column=claim_count_column,
             )
         perils.append(
             ReconciledPerilResult(
@@ -437,6 +443,7 @@ def _layer_breakdown(
     *,
     observed: npt.NDArray[np.float64] | None,
     claim_count: npt.NDArray[np.float64] | None,
+    claim_count_column: str | None,
 ) -> dict[str, int | None]:
     """FR-128's per-part statement of one `separate_model` peril (D8)."""
     if layer is None or layer.kind is not LargeLossKind.SEPARATE_MODEL:
@@ -455,17 +462,13 @@ def _layer_breakdown(
     below: int | None = None
     above: int | None = None
     if observed is not None and claim_count is not None:
-        attachment = float(layer.attachment_minor)
-        top = float("inf") if layer.limit_minor is None else float(layer.limit_minor)
-        has_claims = claim_count > 0
-        average = np.divide(observed, claim_count, out=np.zeros_like(observed),
-                            where=has_claims)
-        below_rows = np.where(has_claims, claim_count * np.minimum(average, attachment),
-                              observed)
-        above_rows = np.where(
-            has_claims,
-            claim_count * np.minimum(np.maximum(average - attachment, 0.0), top),
-            0.0,
+        below_rows, above_rows = average_claim_cut(
+            observed, claim_count,
+            attachment_minor=layer.attachment_minor,
+            limit_minor=layer.limit_minor,
+            read=np.ones(observed.size, dtype=np.bool_),
+            column=claim_count_column,
+            error=ModellingError,
         )
         below = _to_minor(float(np.sum(below_rows)) / exposure_total)
         above = _to_minor(float(np.sum(above_rows)) / exposure_total)

@@ -235,6 +235,57 @@ def test_the_observed_layer_stops_at_the_limit() -> None:
     assert peril.observed_above_attachment == 86  # 300 / 3.5 = 85.71...
 
 
+def _split_of(observed: list[float], claims: list[float]) -> tuple[int | None, int | None]:
+    result = reconcile(
+        assemble_risk_premium([_four_row_separate()]),
+        observed=np.array(observed),
+        exposure=_EXPOSURE,
+        tolerance=Decimal("0.5"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+        claim_count=np.array(claims),
+        claim_count_column="claim_count",
+        layers={"AD": _separate()},
+    )
+    (peril,) = result.perils
+    return peril.observed_below_attachment, peril.observed_above_attachment
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-128")
+@pytest.mark.parametrize(
+    "bad", [np.nan, np.inf, -1.0, 1.5], ids=["null-or-nan", "infinite", "negative", "fractional"]
+)
+def test_the_observed_split_refuses_a_claim_count_the_fit_would_refuse(bad: float) -> None:
+    """FR-128 cuts the observed amount on FR-127 item 4's average claim, read by the one function
+    the fit reads it with (decided on #1507, comment 7640540090). A null, non-finite, negative or
+    fractional count is not "no claims": refused by name, naming the column and the number of
+    rows, never a value."""
+    with pytest.raises(ModellingError) as refused:
+        _split_of([300.0, 900.0, 800.0, 0.0], [1.0, bad, bad, 0.0])
+    assert refused.value.code == "LOSS_TREATMENT_CLAIM_COUNT_INVALID"
+    message = str(refused.value)
+    assert "'claim_count'" in message
+    assert "2 row(s)" in message
+    assert "1.5" not in message
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-128")
+def test_a_row_with_an_amount_and_no_claims_is_in_neither_part_of_the_observed_split() -> None:
+    """FR-127 item 4: a row with a count of 0 contributes nothing to either part. Rows 300, 900
+    and 800 (two claims) cut at 500 give 1600 below and 400 above; the fourth row's 50 with no
+    claim is in neither, so over exposure 3.5 the split is 457 and 114, not 471 and 114."""
+    assert _split_of([300.0, 900.0, 800.0, 50.0], [1.0, 1.0, 2.0, 0.0]) == (457, 114)
+
+
+@pytest.mark.req("FR-127")
+@pytest.mark.req("FR-128")
+def test_a_row_with_no_claim_and_no_amount_is_valid_and_contributes_nothing() -> None:
+    """A count of 0 with an amount of 0 is a row with no claims: read, never refused, and adding
+    nothing to either part (the frozen example's fourth row)."""
+    assert _split_of([300.0, 900.0, 800.0, 0.0], [1.0, 1.0, 2.0, 0.0]) == (457, 114)
+
+
 @pytest.mark.req("FR-128")
 def test_a_separate_model_peril_without_its_layer_is_refused_by_name() -> None:
     with pytest.raises(ModellingError) as refused:

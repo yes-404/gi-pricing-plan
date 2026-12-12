@@ -120,6 +120,56 @@ def recovered_amounts(
     return np.asarray(amount, dtype=np.float64), np.asarray(off, dtype=np.bool_)
 
 
+def average_claim_cut(
+    amount: np.ndarray,
+    claim_count: np.ndarray,
+    *,
+    attachment_minor: int,
+    limit_minor: int | None,
+    read: np.ndarray,
+    column: str | None,
+    error: Callable[..., Exception],
+) -> tuple[np.ndarray, np.ndarray]:
+    """FR-127 item 4: each row's amount cut at the attachment on its average claim.
+
+    The one cut the fit of a burning-cost `excess` model and the reconciliation's observed split
+    (FR-128) share, so a row falls on the same side in both. It returns, per row, the part at or
+    below the attachment, `min(amount, count * a)`, and the layer above it,
+    `min(max(amount - count * a, 0), count * L)` (no `L` where no limit is declared). That is
+    `count * min(s, a)` and `count * min(max(s - a, 0), L)` for the average claim
+    `s = amount / count`, with no division before the comparison, so no float is compared with
+    the attachment (#1507, O11).
+
+    A count is a non-negative whole number (VR-ACT-8). On a row in `read`, one that is not (null,
+    not finite, negative or fractional) is not "a row with no claims": it is refused by name with
+    `LOSS_TREATMENT_CLAIM_COUNT_INVALID`, naming `column` and the number of rows and never a
+    value. A row with a count of 0 contributes nothing to either part, whatever its amount, and is
+    not refused; a row outside `read` (one the fit leaves out at weight 0, FR-111) is not checked
+    and contributes nothing.
+    """
+    with np.errstate(invalid="ignore"):
+        whole = np.isfinite(claim_count) & (claim_count >= 0.0)
+        whole &= claim_count == np.rint(claim_count)
+        unusable = read & ~whole
+    if unusable.any():
+        raise error(
+            "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
+            f"the claim-count column {column!r} holds {int(unusable.sum())} row(s) that are "
+            "null, not finite, negative or not a whole number (FR-127 item 4, VR-ACT-8). A row "
+            "with no claims holds 0; any other value is not guessed at. Nothing was estimated.",
+            terms=["excess"],
+        )
+    counted = read & (claim_count > 0)
+    count = np.where(counted, claim_count, 0.0)
+    stop = count * float(attachment_minor)
+    with np.errstate(invalid="ignore"):
+        below = np.where(counted, np.minimum(amount, stop), 0.0)
+        above = np.maximum(np.where(counted, amount, 0.0) - stop, 0.0)
+        if limit_minor is not None:
+            above = np.minimum(above, count * float(limit_minor))
+    return np.asarray(below, dtype=np.float64), np.asarray(above, dtype=np.float64)
+
+
 def _excess(
     response: np.ndarray,
     treatment: LossTreatment,
@@ -140,35 +190,21 @@ def _excess(
                 terms=["excess"],
             )
         # The amount is an integer of minor units (CLAUDE.md section 5), so it is recovered as one
-        # before the layer is cut: `claim_count * min(max(s - a, 0), L)` with `s = amount /
-        # claim_count` is `min(max(amount - claim_count * a, 0), claim_count * L)`, which never
-        # divides before it compares and so never compares a float to the attachment (#1507, O11).
-        # A count is a non-negative whole number (VR-ACT-8). A row that is not one is not "a row
-        # with no claims", whose excess is 0: it is a row the fit cannot read, refused by name with
-        # the column and the number of rows and never a value. A row the fit leaves out at weight 0
-        # is not read (FR-111): its count is not checked and its layer is not divided.
+        # before the layer is cut, by the one cut the reconciliation's observed split shares
+        # (`average_claim_cut`). A row the fit leaves out at weight 0 is not read (FR-111): its
+        # count is not checked and its layer is not divided.
         read = exposure != 0.0
-        with np.errstate(invalid="ignore"):
-            whole = np.isfinite(claim_count) & (claim_count >= 0.0)
-            whole &= claim_count == np.rint(claim_count)
-            unusable = read & ~whole
-        if unusable.any():
-            raise error(
-                "LOSS_TREATMENT_CLAIM_COUNT_INVALID",
-                f"the `claim_count_column` {treatment.claim_count_column!r} of the `excess` loss "
-                f"treatment holds {int(unusable.sum())} row(s) that are null, not finite, negative "
-                "or not a whole number (FR-127 item 4, VR-ACT-8). A row with no claims holds 0; "
-                "any other value is not guessed at. Nothing was estimated.",
-                terms=["excess"],
-            )
-        has_claims = claim_count > 0
-        safe_count = np.where(has_claims, claim_count, 1.0)
         amount, _ = recovered_amounts(response, exposure)
-        layer = np.maximum(amount - safe_count * float(treatment.attachment_minor or 0), 0.0)
-        if treatment.limit_minor is not None:
-            layer = np.minimum(layer, safe_count * float(treatment.limit_minor))
+        _, layer = average_claim_cut(
+            amount, claim_count,
+            attachment_minor=treatment.attachment_minor or 0,
+            limit_minor=treatment.limit_minor,
+            read=read,
+            column=treatment.claim_count_column,
+            error=error,
+        )
         divided = np.zeros_like(layer, dtype=np.float64)
-        np.divide(layer, exposure, out=divided, where=has_claims & read)
+        np.divide(layer, exposure, out=divided, where=read)
         return divided
     raise error(
         "LOSS_TREATMENT_RESPONSE_UNSUPPORTED",

@@ -1822,6 +1822,7 @@ def _reconcile(parameters: dict[str, Any], callback: ProgressCallback) -> JobRes
             tolerance=tolerance,
             treatments={p.peril: p.large_loss.kind for p in structure.perils},
             claim_count=claim_count,
+            claim_count_column=claim_column,
             layers={
                 p.peril: p.large_loss
                 for p in structure.perils
