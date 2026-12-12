@@ -1076,6 +1076,31 @@ async def test_the_run_reports_an_assignment_with_no_grant_event(database: Datab
 
 
 @pytest.mark.req("FR-2163")
+async def test_the_run_covers_a_workspace_that_only_a_role_assignment_names(
+    database: Database,
+) -> None:
+    """The owner writes a role and an assignment with a granter in a workspace with no
+    `workspaces` row, no event and no governed record. The run's workspace ids hold it, as an id
+    with no workspace row, and the run reports the assignment (RA1)."""
+
+    async def seed(session: AsyncSession) -> tuple[UUID, UUID]:
+        workspace = new_uuid7()
+        role_id = await _insert_role(session, workspace)
+        assignment_id = await _insert_assignment(
+            session, workspace_id=workspace, role_id=role_id, granted_by=new_uuid7()
+        )
+        return workspace, assignment_id
+
+    workspace, assignment_id = await seed_as_owner(seed)
+    async with database.session() as session:
+        ids, without_row = await reconcile.workspace_ids(session)
+    assert workspace in ids
+    assert workspace in without_row
+    report = await _reconciled(database, workspace)
+    assert _assignment_rules(report) == [("RA1", f"role_assignment:{assignment_id}")]
+
+
+@pytest.mark.req("FR-2163")
 async def test_the_run_finds_no_mismatch_for_the_applications_own_grants(
     database: Database,
 ) -> None:
