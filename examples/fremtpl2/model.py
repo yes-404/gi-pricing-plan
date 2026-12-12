@@ -537,6 +537,7 @@ async def create_ad_peril_structure(
         reserved = await perils_service.request_reconciliation(
             session, workspace_id=workspace_id, actor=actuary,
             structure_id=structure_id, tolerance=tolerance,
+            exposure_column="exposure_years",
         )
         job = await job_service.submit(
             session, JobKind.PERIL_STRUCTURE_RECONCILE,
