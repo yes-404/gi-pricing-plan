@@ -261,7 +261,7 @@ async def _severity_book(database, blob_store, workspace_id, *, book: bytes = SE
 async def _separate_model_peril(
     database, blob_store, workspace_id, actor, version_id, area, split,
     *, structure_attachment: int = _ATTACHMENT, excess_offset: OffsetSpec | None = None,
-    severity_weight: str = "claim_count", excess_split: SplitRef | None = None,
+    severity_weight: str = "claim_count", excess_book: tuple[UUID, UUID, SplitRef] | None = None,
 ) -> PerilComponent:
     """A `frequency_severity` peril: a Poisson frequency, a Gamma severity weighted by the claim
     count and capped at the attachment (FR-189 item 1), and its excess model, a burning-cost
@@ -282,7 +282,7 @@ async def _separate_model_peril(
         ),
     )
     _, x_slug, x_version = await _fitted_model(
-        database, blob_store, workspace_id, actor, version_id, area, excess_split or split,
+        database, blob_store, workspace_id, actor, *(excess_book or (version_id, area, split)),
         response_column="burning_cost_minor",
         response=ResponseKind.BURNING_COST,
         family="tweedie",
@@ -617,14 +617,20 @@ async def test_a_structure_whose_excess_model_does_not_resolve_is_refused_at_cre
 async def test_an_excess_model_on_another_holdout_is_refused_at_reconcile(
     database, blob_store, workspace_id
 ) -> None:
-    """FR-189 item (5): the excess model shares the structure's holdout check. Fitted on another
-    split of the same book, it would be scored on other rows than the base, so the request is
+    """FR-189 and FR-190: the excess model is held to the same holdout check as the other
+    component models. Fitted on another book's split, it would be scored on other rows than the
+    base, so the request is
     refused before a Job exists, naming both splits."""
     actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
-    other_split = await _split(database, blob_store, workspace_id, actor, version_id)
+    other_dataset = await _dataset(database, blob_store, workspace_id, actor)
+    other_version = await _validated_version(
+        database, blob_store, workspace_id, actor, other_dataset, SEVERITY_BOOK
+    )
+    other_area = await _factor(database, workspace_id, actor, other_dataset, "area", "area")
+    other_split = await _split(database, blob_store, workspace_id, actor, other_version)
     peril = await _separate_model_peril(
         database, blob_store, workspace_id, actor, version_id, area, split,
-        excess_split=other_split,
+        excess_book=(other_version, other_area, other_split),
     )
     row = await _structure(database, workspace_id, actor, [peril])
     async with database.unit_of_work() as session:
