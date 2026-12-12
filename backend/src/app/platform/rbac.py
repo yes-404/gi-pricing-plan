@@ -21,11 +21,14 @@ Three rules shape the design:
 
 from __future__ import annotations
 
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import RoleAssignmentRow, RoleRow, ServiceAccountRow
@@ -35,6 +38,7 @@ from app.platform import audit
 from model_schema import (
     BUILTIN_ROLES,
     ActorKind,
+    FieldError,
     JobSource,
     Permission,
     Principal,
@@ -42,14 +46,20 @@ from model_schema import (
 )
 
 __all__ = [
+    "ENVIRONMENT_SCOPED_WRITES",
     "MAX_BREAK_GLASS_HOURS",
+    "NOT_IN_A_CUSTOM_ROLE",
+    "SLUG_PATTERN",
+    "BuiltinSlugTakenError",
     "PermissionDeniedError",
     "ResourceRef",
+    "create_role",
     "effective_permissions",
     "grant_break_glass",
     "grant_role",
     "has_permission",
     "holds_anywhere",
+    "list_roles",
     "require_permission",
     "seed_builtin_roles",
 ]
@@ -59,6 +69,32 @@ _log = get_logger("app.rbac")
 #: FR-349 wants break-glass time-boxed. A grant measured in days is not an emergency
 #: measure, it is a role change with a shorter paper trail.
 MAX_BREAK_GLASS_HOURS = 8
+
+#: The permissions the platform checks with an Environment as the resource: promoting a
+#: deployment (`deployments.py`) and configuring shadow scoring (`shadow.py`). Those routes load
+#: the Environment before they check the permission, so an unknown slug is "not found" for every
+#: caller; that is sound only while every role holding one of these also holds `settings:read`,
+#: under which the Environments can be listed (FR-343). `create_role` holds custom roles to it,
+#: and a test holds this set equal to what the routes check (decided 2026-12-11).
+ENVIRONMENT_SCOPED_WRITES: frozenset[Permission] = frozenset(
+    {Permission.DEPLOYMENT_PROMOTE, Permission.ADMIN_MANAGE_SETTINGS}
+)
+
+#: Permissions a custom role may not list for now (decided 2026-12-11): the emergency grant has
+#: its own rules (FR-349), and no built-in role holds the scoring permissions (FR-347). Only
+#: `create_role` refuses them; the built-in Admin still holds `admin:break_glass`.
+NOT_IN_A_CUSTOM_ROLE: frozenset[Permission] = frozenset(
+    {Permission.ADMIN_BREAK_GLASS, Permission.SCORE_EXECUTE, Permission.SCORE_BATCH}
+)
+
+#: A role's slug, matched whole: lower case, digits and underscores, from 2 to 63 characters, as
+#: the built-in slugs are (`pricing_actuary`). The route's body model anchors it; the writer
+#: checks it with `re.fullmatch`, so a trailing newline is not a slug.
+SLUG_PATTERN = r"[a-z][a-z0-9_]{1,62}"
+
+
+class BuiltinSlugTakenError(RuntimeError):
+    """A custom role holds a built-in role's slug, so seeding would leave it standing in for it."""
 
 
 @dataclass(frozen=True)
@@ -116,13 +152,21 @@ async def seed_builtin_roles(session: AsyncSession, workspace_id: UUID) -> list[
     permission change with no audit event and no one to attribute it to.
     """
     existing = {
-        row.slug
+        row.slug: row
         for row in (
             await session.execute(
                 select(RoleRow).where(RoleRow.workspace_id == workspace_id)
             )
         ).scalars()
     }
+    taken = sorted(
+        slug for slug in BUILTIN_ROLES if slug in existing and not existing[slug].builtin
+    )
+    if taken:
+        raise BuiltinSlugTakenError(
+            f"workspace {workspace_id}: custom roles hold built-in slugs {taken}; the built-in "
+            "roles are not seeded over them"
+        )
     created: list[RoleRow] = []
     for slug, permissions in BUILTIN_ROLES.items():
         if slug in existing:
@@ -318,6 +362,150 @@ async def require_permission(
             session, workspace_id=workspace_id, principal=principal, permission=permission
         )
         raise PermissionDeniedError(permission, resource, held_elsewhere=held_elsewhere)
+
+
+async def list_roles(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    limit: int,
+    count_cap: int,
+    after: UUID | None = None,
+) -> tuple[Sequence[RoleRow], int]:
+    """One page of the workspace's roles in creation order, built-in and custom together (FR-344).
+
+    Ids are UUIDv7 and therefore time-ordered, so one column is both the sort and the cursor;
+    `limit + 1` rows are fetched and the caller drops the extra one. No permission check here:
+    the route's dependency holds `admin:manage_roles`. `limit` and `count_cap` are parameters
+    because the pagination constants live in `app.api.pagination`.
+    """
+    query = (
+        select(RoleRow)
+        .where(RoleRow.workspace_id == workspace_id)
+        .order_by(RoleRow.id)
+        .limit(limit + 1)
+    )
+    if after is not None:
+        query = query.where(RoleRow.id > after)
+    rows = (await session.execute(query)).scalars().all()
+    counted = (
+        select(RoleRow.id).where(RoleRow.workspace_id == workspace_id).limit(count_cap).subquery()
+    )
+    total = int(await session.scalar(select(func.count()).select_from(counted)) or 0)
+    return rows, total
+
+
+async def create_role(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    creator: Principal,
+    slug: str,
+    description: str | None,
+    permissions: Sequence[Permission],
+) -> RoleRow:
+    """Create a custom role in the workspace, with one `role.created` Audit Event (FR-344, FR-348).
+
+    The creator must hold `admin:manage_roles`. It may list any permission of the vocabulary,
+    including one it does not hold (#1843, option (A) as amended; it covers creation, decided
+    2026-12-11): creating a role confers nothing on its creator, because assigning a role is a
+    separate right (`grant_role`). Refused with 422 naming `slug`: a slug that does not match
+    `SLUG_PATTERN` whole. Refused with 422 naming `permissions`: a permission of
+    `NOT_IN_A_CUSTOM_ROLE`, or one of `ENVIRONMENT_SCOPED_WRITES` without `settings:read`.
+    Refused with 409: a built-in role's slug, by its name, and a slug already used in this
+    workspace. A permission listed twice is stored once.
+    """
+    await require_permission(
+        session,
+        workspace_id=workspace_id,
+        principal=creator,
+        permission=Permission.ADMIN_MANAGE_ROLES,
+    )
+    if re.fullmatch(SLUG_PATTERN, slug) is None:
+        raise _invalid(
+            "slug", "Not a role slug", f"a role's slug matches {SLUG_PATTERN} whole"
+        )
+    listed = sorted({permission.value for permission in permissions})
+    held_back = sorted(p.value for p in NOT_IN_A_CUSTOM_ROLE if p.value in listed)
+    if held_back:
+        raise _invalid(
+            "permissions",
+            "Not a permission a custom role may list",
+            f"a custom role may not list {', '.join(held_back)} (decided 2026-12-11)",
+        )
+    writes = sorted(p.value for p in ENVIRONMENT_SCOPED_WRITES if p.value in listed)
+    if writes and Permission.SETTINGS_READ.value not in listed:
+        raise _invalid(
+            "permissions",
+            "An Environment write needs settings:read",
+            f"a role listing {', '.join(writes)} also lists settings:read (FR-343)",
+        )
+    if slug in BUILTIN_ROLES:
+        raise _role_already_exists(slug)
+    taken = (
+        await session.execute(
+            select(RoleRow.id).where(RoleRow.workspace_id == workspace_id, RoleRow.slug == slug)
+        )
+    ).first() is not None
+    if taken:
+        raise _role_already_exists(slug)
+
+    role = RoleRow(
+        workspace_id=workspace_id,
+        slug=slug,
+        description=description,
+        permissions=listed,
+        builtin=False,
+    )
+    session.add(role)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # Two concurrent creations of one slug: the unique constraint decides, with the same
+        # answer. Any other integrity failure is not a duplicate and is not renamed as one.
+        if _ROLE_SLUG_CONSTRAINT not in str(exc.orig):
+            raise
+        raise _role_already_exists(slug) from None
+
+    await audit.record(
+        session,
+        workspace_id=workspace_id,
+        actor=creator,
+        source=JobSource.API,
+        action="role.created",
+        entity_ref=f"role:{slug}@1",
+        after={
+            "slug": slug,
+            "description": description,
+            "permissions": listed,
+            "builtin": False,
+        },
+    )
+    return role
+
+
+#: The unique constraint on a role's slug within its workspace (`roles (workspace_id, slug)`).
+_ROLE_SLUG_CONSTRAINT = "uq_roles_workspace_slug"
+
+
+def _invalid(field: str, title: str, message: str) -> PlatformError:
+    return PlatformError(
+        "VALIDATION_FAILED",
+        title,
+        422,
+        f"{message[0].upper()}{message[1:]}.",
+        errors=(FieldError(field=field, code="VALIDATION_FAILED", message=message),),
+    )
+
+
+def _role_already_exists(slug: str) -> PlatformError:
+    return PlatformError(
+        "ROLE_ALREADY_EXISTS",
+        "A role with this slug exists",
+        409,
+        f"The workspace already has a role {slug!r}; a role's slug is never reused, built-in "
+        "roles included.",
+    )
 
 
 async def grant_role(

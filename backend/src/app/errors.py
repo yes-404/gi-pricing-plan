@@ -361,6 +361,9 @@ GOVERNANCE_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # FR-351, added 2026-09-30 (WK-674 Slice 2a, PL-1303): the database refused a write
         # of `approved` that did not come through the decision path (`approval_guard`).
         "APPROVAL_OUTSIDE_DECISION_PATH",
+        # `06` FR-344, added 2026-12-11 (#1494): 409, a custom role's slug is already used in its
+        # workspace, a built-in role's slug included.
+        "ROLE_ALREADY_EXISTS",
     }
 )
 
