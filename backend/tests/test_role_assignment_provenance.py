@@ -522,23 +522,25 @@ _EMERGENCY = {
 @pytest.mark.req("FR-348")
 async def test_a_seeded_row_needs_no_granter_and_any_other_row_does() -> None:
     """T-P2. As the owner: a seeded row with no granter is accepted; a row that is not seeded
-    and has no granter is refused (`23514`); a row with a granter is accepted."""
+    and has no granter is refused (`23514`); a row with a granter is accepted; a seeded row with
+    a granter is refused (`23514`): a row is one or the other, never both."""
     assert await _owner_attempts(
         {"seeded": True, "granted_by": None},
         {"seeded": False, "granted_by": None},
         {"seeded": False, "granted_by": new_uuid7()},
-    ) == [None, "23514", None]
+        {"seeded": True, "granted_by": new_uuid7()},
+    ) == [None, "23514", None, "23514"]
 
 
 @pytest.mark.req("FR-348")
 @pytest.mark.req("FR-349")
-async def test_a_seeded_row_is_never_an_emergency_grant_without_a_granter() -> None:
-    """T-P3. As the owner: a seeded emergency grant with no granter is refused (`23514`); the same
-    row with a granter is accepted."""
+async def test_a_seeded_row_is_never_an_emergency_grant() -> None:
+    """T-P3. As the owner: a seeded emergency grant is refused (`23514`), with no granter and with
+    one."""
     assert await _owner_attempts(
         {"seeded": True, "granted_by": None, **_EMERGENCY},
         {"seeded": True, "granted_by": new_uuid7(), **_EMERGENCY},
-    ) == ["23514", None]
+    ) == ["23514", "23514"]
 
 
 @pytest.mark.req("FR-349")
