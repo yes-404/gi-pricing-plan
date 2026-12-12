@@ -383,7 +383,10 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
 - **Role assignments (ADR-2196):** the run also reports a role assignment that is not a seeded row
   and has no matching grant event (`RA1`), and one that is neither a seeded row nor has a granter
   (`RA2`), each by `role_assignment:<id>`. Each workspace line counts `assignments_checked` and
-  `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`. The run's
+  `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`. `RA2`
+  covers a row that is neither seeded nor granted; it does not report a seeded row with a granter
+  or a seeded emergency grant, because the provenance check refuses both and the upgrade counts
+  them with the check's own expression before it adds the check, which it adds validated. The run's
   workspace ids also take each role assignment's `workspace_id`, so an id that only an assignment
   carries is reconciled, and reported as an id with no `workspaces` row.
 - **The revision behind it (`7ab12bb34b7d`):** the upgrade first counts the existing rows that
@@ -392,7 +395,7 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   letters, digits or underscores. If any count is above zero it stops, names the rule and the
   count, and changes nothing: correct or remove those rows, then upgrade again. An emergency grant
   of the full 8 hours written before this revision took its expiry from the application's clock,
-  so it exceeds the bound by that clock's lead and is refused; no route of the application calls
+  so it can exceed the bound by that clock's lead, and is then refused; no route of the application calls
   `grant_break_glass`, so only a grant written by a script can be one, and it is an audited row.
   A downgrade drops the `seeded` marker and the three checks, removes the default of
   `roles.builtin`, and restores

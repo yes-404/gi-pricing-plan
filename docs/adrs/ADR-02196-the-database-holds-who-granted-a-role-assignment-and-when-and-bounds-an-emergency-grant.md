@@ -81,6 +81,13 @@ The options considered, from #2075:
    emergency grant, one event per row. **RA2**: an assignment is seeded or has a granter. Seeded
    rows are left out of RA1 and counted. Neither rule is ever legacy: an assignment has no chain
    sequence of its own, and ADR-2162 places legacy by sequence only. Either is a mismatch, exit 1.
+   RA2 reports a row that is neither seeded nor granted. It does not report a seeded row with a
+   granter or a seeded emergency grant: the check of decision 2 refuses both, and the upgrade
+   counts them before it adds the check, so no stored row has either shape (decided by the
+   maintainer, 2026-12-12, #1494 comment 7645377738). The check is added validated, not `NOT VALID`
+   (`backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py:134`),
+   and the upgrade's count is built from the check's own expression (`_PRECOUNTS`, same file,
+   lines 89-93).
 6. **The grant events carry the assignment's id** (`after.assignment_id`), on
    `role_assignment.granted` and `break_glass.granted`.
 7. **The database checks a role's slug.** `ck_roles_slug_pattern` is `slug ~
