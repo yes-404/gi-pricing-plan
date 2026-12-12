@@ -423,7 +423,7 @@ async def run(rows: int | None) -> int:
     from app.platform import profiles as profile_service
     from app.platform import validation as validation_service
     from app.platform import validation_rules as rule_service
-    from app.platform.blobs import BlobStore
+    from app.platform.blobs import BlobStore, release
     from app.worker.data_handlers import register_data_handlers
     from app.worker.tasks import execute_job
     from model_schema import (
@@ -559,6 +559,10 @@ async def run(rows: int | None) -> int:
                 analyst, workspace_id=workspace_id,
             )
         status = await execute_job(database, job.id, blob_store)
+        # The source file is read once, by the Job; nothing names it afterwards, so the reference
+        # `put` took is released here (the dataset version names its own parquet tables).
+        async with database.unit_of_work() as session:
+            await release(session, ref.sha256)
         if status is not JobStatus.SUCCEEDED:
             raise SystemExit(f"{label}: ingestion job {status.value} — see job {job.id}")
         async with database.session() as session:

@@ -22,6 +22,16 @@
       "title": "ApproximatedModel",
       "type": "object"
     },
+    "ArtifactRef": {
+      "description": "Canonical artifact reference {type}:{slug}@{version} (ID-3).",
+      "examples": [
+        "model:motor-ad-frequency@7",
+        "rating_version:motor-gb@27"
+      ],
+      "pattern": "^((banding|custom_metric|custom_objective|dataset|dataset_version|deployment|dossier|gipp_check|grouping|model|monitor|optimisation_run|peril_structure|rate_table|rating_algorithm|rating_version|reference_table|regression_suite|sub_graph|validation_rule|validation_rule_set):[a-z0-9][a-z0-9-]{1,62}|factor:[a-z0-9][a-z0-9_-]{1,62})@[1-9][0-9]*$",
+      "title": "ArtifactRef",
+      "type": "string"
+    },
     "BlobRef": {
       "description": "A content-addressed object reference (ID-4).",
       "properties": {
@@ -132,9 +142,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -384,9 +399,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -659,9 +679,14 @@
         "loss_treatment": {
           "$ref": "#/$defs/LossTreatment",
           "default": {
+            "attachment_minor": null,
             "cap_minor": null,
+            "claim_count_column": null,
             "evidence_blob": null,
+            "exceed_model": null,
+            "excess_model": null,
             "kind": "none",
+            "limit_minor": null,
             "restoration_loading": null
           }
         },
@@ -807,6 +832,21 @@
       "additionalProperties": false,
       "description": "How large losses are treated **as the model is fitted** (FR-127).\n\nA modelling decision, not a property of the data: `01` VR-ACT-10 flags large losses and\nnever removes them, so one validated Dataset Version serves many capping assumptions\nwithout re-ingestion. That is only true while the assumption lives here, inside the\nspec — and therefore inside `spec_hash`, so two models differing only in their cap are\ntwo models rather than a collision (FR-204).\n\n`cap_minor` is **integer minor units** (`CLAUDE.md` §7). A cap is a money threshold\ncompared against a money column, and a float one compares unequal to itself at the\nboundary — which decides whether the largest claim in the book was capped.",
       "properties": {
+        "attachment_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Attachment Minor"
+        },
         "cap_minor": {
           "anyOf": [
             {
@@ -820,10 +860,45 @@
           "default": null,
           "title": "Cap Minor"
         },
+        "claim_count_column": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Count Column"
+        },
         "evidence_blob": {
           "anyOf": [
             {
               "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "exceed_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "excess_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
             },
             {
               "type": "null"
@@ -841,6 +916,21 @@
           ],
           "title": "Kind",
           "type": "string"
+        },
+        "limit_minor": {
+          "anyOf": [
+            {
+              "description": "Amount in minor units (pence/cents) of the workspace currency.",
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit Minor"
         },
         "restoration_loading": {
           "anyOf": [

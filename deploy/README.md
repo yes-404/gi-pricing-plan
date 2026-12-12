@@ -36,6 +36,10 @@ recreated from a checkout that has this change.
 `scripts/provision-app-role.py` runs the same file in one transaction, and that is the form to
 use on an existing volume.
 
+*(Dated 2026-12-06, #1857.)* The provisioner needs a PostgreSQL superuser: the file refuses
+any other role at its first statement. Whether a managed PostgreSQL service, which gives its
+customers no superuser, is supported is decided when a deployment target is chosen.
+
 ## The local identity provider (FR-398)
 
 Off by default. Three containers start as before; the provider is a fourth, behind a profile:
@@ -141,7 +145,7 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   script that lists the stored versions that can refuse such quotes:
   `uv run python scripts/sweep-unseen-levels.py [--dsn <read-only URL>] [--workspace <id>]`. It
   prints its denominators first, then one line per version and class (reference only, never a
-  level or a hash), and exits 0 (none reachable), 1 (a version is reachable), 2 (a bundle could
+  level or a hash), and exits 0 (none reachable in the shapes the sweep examines; it says nothing of an operand's `map_to_base` under an undeclared cross and a nested-interaction operand, #1944, nor of how an unseen source level maps through a Grouping (counted on `NOTEXAMINED-GROUPING-SOURCE`, never classified), nor of an offset chain of three models, which the scorer refuses with `MODEL_OFFSET_MISSING`: #1943, to be fixed by #1949), 1 (a version is reachable), 2 (a bundle could
   not be read), 3 (no version with a bundle was found, so nothing was checked), 64 (an argument
   error) or 70 (the sweep itself failed: it prints the exception's type only; never read 70 as
   clean or as reachable). A version whose GLM has an indicator term for a level its numeric input
@@ -149,12 +153,25 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   lists such versions as `NOTEXAMINED-NUMERIC-TERMS` until their models are refitted (the line
   lists every identity label that starts like a number, so it is a floor on what the tool
   examined, not a count of faults). The NOTEXAMINED lines are information: they never change the
-  exit code. The sweep classifies each model in a bundle by its model type: a GLM is examined; a
+  exit code. A version whose every undeclared identity Factor cannot be reached by a quote, and that
+  carries no other class and no line the sweep did not examine (a NOTEXAMINED line, or a model of another family), is listed as `NOTREACHABLE`, never `PLAIN`,
+  with a reason word on its line: `closed-input` (the Factor is fed only by an input that is a
+  closed enum over the fit's own levels, on every GLM that input feeds, and no interaction Factor
+  of that fit takes it as an operand, and no other GLM takes it only as an operand of a cross
+  whose cells show a level short of the input's domain) or `not-scored` (nothing the runtime scores reads the GLM:
+  no `model_call` names it, directly or through a Peril Structure, and no scored GLM reads it as
+  its offset model). An `expression` Factor with no Banding and with relativities is `PLAIN`, and so is a cross whose operand is an `expression` with no Banding, a spline, a polynomial or an offset (the sweep reads the scorer's own rule for which operand levels it can compute, and does not examine these). Every `NOTREACHABLE` line says that an offset chain of three models is not checked (#1943, to be fixed by #1949). A version with no reachable class and a model of another family is `not-examined-other-family`, never `NOTREACHABLE`: its GLMs were examined and its other models were not. A version the runtime
+  cannot load (a GLM whose Factor the bundle does not carry, or whose fit names a level its Factor
+  cannot produce) is `UNREADABLE` with the refusal's registered code, or the exception's type
+  when the refusal carries no registered code, and exit 2 now also means that the
+  runtime could not load a version's bundle: the sweep takes what is scored from the runtime's
+  own loader. `PLAIN` is what the sweep
+  cannot classify, an upper bound. The sweep classifies each model in a bundle by its model type: a GLM is examined; a
   model of another family (a GBM or an EBM) keeps the `02` FR-131 refusal whatever a Factor
   declares, is not examined, and is counted on the `not-examined-other-family` line; a model with
-  no fit result, no model type or an unknown one makes its version unreadable (exit 2). Every
-  unreadable line names the version and either a fixed reason word or the exception's type, never
-  its text. A version it
+  no fit result, no model type or an unknown one makes its version unreadable (exit 2). The GLMs of every version are examined, whatever else the version pins: a reachable class in a GLM is listed and counts in the exit code even when the version also pins a model of another family. A version with no reachable class and a model of another family is listed as `not-examined-other-family`, never as `NOTREACHABLE`, and its line says that its GLMs were examined and its other models were not. Every
+  unreadable line names the version and one word: a fixed reason word, the refusal's registered
+  code, or the exception's type when the refusal carries no registered code; never its text. A version it
   lists will refuse the quotes it names until a new model is approved: a declaration changes only
   by a new Factor version, a refit and a new Rating Version. A batch carrying many such rows can
   abort above `rating.batch_abort_failure_rate`.
@@ -165,14 +182,91 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   `rating_version.load_refused` per process per bundle). **Before upgrading, run the sweep**, a
   read-only script that lists every stored version the new build will refuse:
   `uv run python scripts/sweep-stored-bundles.py [--dsn <read-only URL>] [--workspace <id>]`.
-  It prints its denominators first (`versions`, `with a bundle`, `checked`), one `OFFENDER` line
-  per version (reference, hash, which half found it, the Factor and the interaction), and exits
-  0 (clean), 1 (an offender) or 2 (a bundle could not be read, so it is not shown clean). The
+  It runs three halves on each stored bundle: the load half (the guards above), the keys half
+  (rate table keys and GBM features, re-resolved from the pins) and the loss-treatment half (a model with a loss treatment is reached only through a Peril Structure that
+  states the same treatment, `02` FR-127 and FR-189; `03` FR-240; ADR-2179). The loss half is not a
+  load guard: a version it lists keeps loading and pricing as it did. It prints its denominators
+  first (`versions`, `with a bundle`, `checked`), then one `OFFENDER` line per half that offends
+  (reference, hash, which half found it, the refusal; the keys half runs only when the load half
+  found nothing, so a version has at most two such lines, and a Bundle that cannot be read runs no
+  half), then `unreadable` and `offenders`, which
+  counts versions, each once. A version that offends in one half and cannot be read in another
+  gets both an `OFFENDER` line and an `UNREADABLE` line. It exits 1 while any offender exists
+  (this wins over 2), 2 only when a bundle could not be read and no offender is found (so it is not
+  shown clean), and 0 when every bundle was checked and none offends. The
   remedy for an offender is a **new version** (a compiled version is never mutated: compile is
   draft-only), not an edit. **Do not enable blob garbage collection (FR-420, OQ-1943) before every existing bundle blob is retained**: versions compiled before this build hold their bundle blob at `ref_count` 0, and the compile Job now retains the blob only for new compiles. **Restart every `api` replica and every `worker` after the upgrade:**
   a running process holds the bundles it already hydrated and re-validates nothing it holds
   (`roll-api.sh` keeps the old replicas serving until the new ones pass their healthcheck, so an
   old process serves until it is removed).
+- **Upgrading to the build that holds a Rating Version's content in the database** (`01` FR-44,
+  `06` FR-351, ADR-2157): once a Rating Version has left `draft`, the database refuses a change
+  to its content, and its `status` must be one of the five the platform defines (`draft`,
+  `review`, `approved`, `live`, `retired`). **This upgrade is not a rolling upgrade: stop the
+  `api` and the `worker`, run `migrate`, then start them. There is no rolling order, and
+  `roll-api.sh` is not used for it.** Each build's start-up check compares the database's guards
+  with its own, so, for this upgrade, a process of one release does not start against the other's
+  schema. The wrong
+  order fails closed: a process refuses to start, and a running process of the previous release
+  answers one action (withdrawing an approved approval request) with a server error that is
+  rolled back.
+  **Before upgrading, run this read-only query** on the database the upgrade will run on. It
+  lists the rows the upgrade refuses:
+
+  ```sql
+  BEGIN READ ONLY;
+  SELECT id, workspace_id, slug, version, status, created_at
+    FROM rating_versions
+   WHERE status NOT IN ('draft', 'review', 'approved', 'live', 'retired')
+   ORDER BY workspace_id, slug, version;
+  ROLLBACK;
+  ```
+
+  An empty result means the upgrade does not stop on data. A listed row holds a status the
+  product never writes, so it came from outside the application. The upgrade does not rewrite
+  it and no migration does: decide what the row is, and correct it with the database owner's
+  rights, before you upgrade. **If a row is missed**, `migrate` (`alembic upgrade head`, FR-435)
+  exits non-zero and prints `<n> rating_versions row(s) hold a status outside the lifecycle;
+  nothing was rewritten and the CHECK was not added`, in that step's output (the `migrate`
+  container's log). The revision is not applied and the listed rows are unchanged. Correct the
+  rows and run the step again.
+
+  Optional, and not a condition of the upgrade: `live` and `retired` are held like `approved`,
+  so an update that names `status`, `workspace_id`, `slug` or `version` of such a row, even one
+  that changes nothing, is refused without a decided approval request for the version's
+  reference. To list versions in `approved`, `live` or `retired` with none:
+
+  ```sql
+  BEGIN READ ONLY;
+  SELECT rv.id, rv.workspace_id, rv.slug, rv.version, rv.status
+    FROM rating_versions rv
+   WHERE rv.status IN ('approved', 'live', 'retired')
+     AND NOT EXISTS (
+           SELECT 1 FROM approval_requests r
+            WHERE r.workspace_id = rv.workspace_id
+              AND r.status = 'approved'
+              AND r.artifact_ref = 'rating_version:' || rv.slug || '@' || rv.version);
+  ROLLBACK;
+  ```
+
+  Held drafts: a rating version in `draft` whose reference has an approved approval request is
+  held: no column of it and no status of it changes, and it never moves to `approved` or `live`.
+  The upgrade reports each such row by workspace and reference, as a warning in the `migrate`
+  step's log, and does not stop on them. The row stays held; make a new version from it. To list
+  them in advance:
+
+  ```sql
+  BEGIN READ ONLY;
+  SELECT rv.id, rv.workspace_id, rv.slug, rv.version
+    FROM rating_versions rv
+   WHERE rv.status = 'draft'
+     AND EXISTS (
+           SELECT 1 FROM approval_requests r
+            WHERE r.workspace_id = rv.workspace_id
+              AND r.status = 'approved'
+              AND r.artifact_ref = 'rating_version:' || rv.slug || '@' || rv.version);
+  ROLLBACK;
+  ```
 - **Rolling `api` to a new image is health-gated** (NFR-531). A plain `up --scale api=2`
   recreates every replica at once, so none is healthy until the new ones pass their healthcheck.
   Run `GIP_BUILD=<new> deploy/roll-api.sh [-t <seconds>] <project> <compose-file>...`. `lb`
@@ -189,12 +283,26 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
 - **`api`** has no dependency on `worker` (FR-434): `up api lb` starts the scoring API with no
   compute worker present (NFR-534). `lb` is the stated topology: one nginx, round-robin over the
   `api` replicas through Docker DNS (`deploy/lb.conf`).
+- **`api` restart policy and memory limit** (#2067): `api` has `restart: unless-stopped`. A
+  replica whose process ends abnormally is started again, and so is every replica after the
+  Docker daemon restarts or the host reboots. A replica stopped on purpose (by `docker compose
+  stop`, or by `roll-api.sh`, which stops each old replica and then removes it) is not. Each
+  replica runs under `mem_limit: ${GIP_API_MEM_LIMIT:-3g}`. **3 GiB is an unmeasured starting
+  value**: the 2 GiB expansion bound of a compressed upload plus 1 GiB of headroom. Set
+  `GIP_API_MEM_LIMIT` (a compose size such as `4g`) to override it.
 - **Upload body limit** (FR-450): the API refuses a request body past `GIP_MAX_UPLOAD_BODY_MIB`
   (default 64) on the two upload routes with an RFC 9457 `413`. `client_max_body_size` in
   `deploy/lb.conf` and in `deploy/frontend.nginx.conf` is that limit plus 1 MiB (`65m`), so the
   proxy never answers first: nginx's default of 1 MiB would return its own HTML `413`. A tested
   default is held to both files; **a deployer who raises `GIP_MAX_UPLOAD_BODY_MIB` raises both
   nginx values to the new limit plus 1 MiB**, and nothing in the stack does it for them.
+- **Workbook expansion limit** (FR-2188): a workbook upload is refused with `413` once its
+  contents expand past `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` in total (default 128, at most 2048);
+  a `.xlsx.gz` or `.xlsx.zst` is held to the same limit, and a rate-table import to 32 MiB. The
+  limit is applied to the compressed upload after the body limit above, so it needs no proxy
+  change. Set `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` on the API and on the worker: the worker reads its
+  own environment. A read waits for one of a few reader threads: when they are all busy the API answers
+  `503` `UPLOAD_READ_BUSY` with `Retry-After: 5`.
 - **`worker`** runs Celery with a container `mem_limit`; a Job's own `resource_budget.memory_gb`
   is checked inside the process and fails the Job naming the budget (FR-412, FR-415).
 - **`scheduler`** is the Celery beat process (FR-432, FR-413, FR-406): the outbox relay is a beat
@@ -210,6 +318,12 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
 
 `deploy/docker-compose.isolated.yml` is for the runtime tests: it publishes the backing services
 on ephemeral ports so a test project cannot collide with the dev stack.
+
+## Thread count of a model fit
+
+A GLM fit uses the OpenMP thread pool of the `glum` library. The pool is the number of CPUs the process may use, unless `OMP_NUM_THREADS` is set. Measured on 6 December 2026 with glum 3.5.0 on main da6dde970: a negative-binomial fit of 8,000 rows (the `test_glm.py` family book) is **refused** with `GLM_DID_NOT_CONVERGE` when the pool is one thread, whether `OMP_NUM_THREADS=1` is set or only one CPU is visible to the process; at 2, 4 or 8 threads it converges in 4 iterations. A fit of the same books for Poisson, gamma, inverse-Gaussian, Tweedie, binomial and Gaussian converges at 1, 2, 4 and 8 threads, and where a fit converges its coefficients agree between pool sizes to 5.6e-16. With one visible CPU and `OMP_NUM_THREADS` set to 2 or 4, the negative-binomial fit converges as well. The compose file and the image set no thread variable, and the worker services limit memory only (no CPU limit). The test suite and CI fit at 4 threads because the root `conftest.py` sets 4 when no variable is set. This was not measured in a container, on data larger than the test books, or with more than one factor (issue #2009).
+
+**What to do today:** give a fit two or more threads. Set `OMP_NUM_THREADS` to 2 or more (the tests use 4) in the environment of the worker that runs fits (for example in the shared `x-gip-env` block of `deploy/docker-compose.yml`, which the worker services share), and do not run a fit on a process with one visible CPU without it.
 
 ## The audit anchor signing key (FR-373)
 
@@ -241,3 +355,31 @@ default. It signs the chain head with an Ed25519 key you hold.
   5. Later, to detect a rewrite of history, export the log (`GET /api/v1/audit/export?format=json`)
      and check that the event at `head_sequence` has an `event_hash` equal to `head_event_hash`, and
      that `GET /api/v1/audit/verify` is intact over the range.
+
+## Reconciling approvals against the audit chain (FR-2163)
+
+`scripts/reconcile-approvals.py` checks, per workspace, that every artifact in an approved state and
+every deployment has the approval request, the decisions and the Audit Events the decision path
+writes, in order, in a chain that verifies. It is **detective and read-only**: it reports after the
+fact, writes nothing (not even an Audit Event) and prevents no write.
+
+- **Run:** `uv run python scripts/reconcile-approvals.py`; `GIP_DATABASE_URL` overrides the DSN.
+  Use a read-only login where one exists. The application login is acceptable, because the run only
+  reads.
+- **Output:** one JSON line per workspace (`chain`, counts, and each mismatch with its `rule`,
+  `ref`, `detail` and `legacy` mark), then a summary line. The workspaces are every id in the
+  `workspaces` table, in `audit_events` or on a governed row: no foreign key ties an event or a
+  governed row to a `workspaces` row. An id with no `workspaces` row prints its own line
+  (`"workspace_row": false`), is counted in the summary as `workspaces_without_row`, and makes
+  the exit code `1`.
+- **Exit code:** `0` every chain verifies and nothing mismatches; `1` at least one mismatch or one
+  workspace id with no `workspaces` row;
+  `2` a chain is broken or unreadable (a stored row the models refuse) or the run could not
+  complete. Such a workspace prints no rule output; every other workspace still prints. Its `chain_detail` is
+  the verifier's reason and the sequence it broke at, or the exception's type name, never an
+  exception's text: a stored row can carry input.
+- **`legacy`:** a mismatch whose chain evidence lies wholly before the workspace's first decision event that
+  carries the request and decision ids, by chain sequence and never by timestamp. It is reported and counted like any other; the exit code stays `1`. `legacy` means "no later than the cut-over as far as the chain shows", never "benign": a workspace with no decision event carrying the ids has no cut-over, and nothing in it is marked legacy. A deployment's mismatch is never marked legacy.
+- **What the run cannot show:** a chain rewritten consistently (FR-373: the chain is tamper-evident,
+  not tamper-proof). The anchors of FR-373, kept in a store the operator does not control, are the
+  record outside the platform. This check does not widen FR-372 or FR-373.

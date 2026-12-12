@@ -13,7 +13,17 @@ const RECONCILIATION = {
   part: "holdout",
   perils: [
     { peril: "AD", large_loss_kind: "capped", modelled_burning_cost: 7500 },
-    { peril: "TP_BI", large_loss_kind: "separate_model", modelled_burning_cost: 2500 },
+    {
+      peril: "TP_BI",
+      large_loss_kind: "separate_model",
+      modelled_burning_cost: 2500,
+      base_modelled_burning_cost: 2000,
+      excess_modelled_burning_cost: 500,
+      attachment_minor: 123457,
+      limit_minor: 654321,
+      observed_below_attachment: 1800,
+      observed_above_attachment: 600,
+    },
   ],
   observed_burning_cost: 10200,
   modelled_burning_cost: 10000,
@@ -66,6 +76,49 @@ describe("ReconciliationPanel", () => {
     // data, and lowercasing it makes it unmatchable against every other surface.
     expect(panel()).toContain("TP_BI");
     expect(panel()).not.toContain("tp-bi");
+  });
+
+  it("states a separate_model peril's base and excess parts and its observed split (FR-128)", () => {
+    // Shares of the peril's own figures, dimensionless like the rest of the panel: base 80% and
+    // excess 20% of the modelled peril, 75% and 25% of its observed split.
+    const text = panel();
+    expect(text).toContain("80% / 20%");
+    expect(text).toContain("75% / 25%");
+  });
+
+  it("says why a separate_model peril's observed split is absent (FR-190)", () => {
+    // Withheld for a structure of more than one peril: its observed column is not this peril's.
+    const withheld = {
+      ...RECONCILIATION,
+      perils: RECONCILIATION.perils.map((p) =>
+        p.peril === "TP_BI"
+          ? { ...p, observed_below_attachment: null, observed_above_attachment: null }
+          : p,
+      ),
+    } as unknown as Reconciliation;
+    expect(panel(withheld)).toContain("not split: more than one peril");
+
+    // One peril, and no split: the holdout gave no claim count to cut the rows' average claim.
+    const single = {
+      ...withheld,
+      perils: withheld.perils.filter((p) => p.peril === "TP_BI"),
+    } as unknown as Reconciliation;
+    expect(panel(single)).toContain("not split: no claim count");
+  });
+
+  it("prints no layer amount, which would need a currency (OQ-551)", () => {
+    const text = panel();
+    expect(text).not.toContain("123457");
+    expect(text).not.toContain("654321");
+  });
+
+  it("states no parts for a peril of another kind", () => {
+    const capped = {
+      ...RECONCILIATION,
+      perils: [{ peril: "AD", large_loss_kind: "capped", modelled_burning_cost: 7500 }],
+      modelled_burning_cost: 7500,
+    } as unknown as Reconciliation;
+    expect(panel(capped)).not.toContain("% / ");
   });
 
   it("does not divide by a zero modelled total", () => {

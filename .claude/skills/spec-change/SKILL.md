@@ -82,18 +82,26 @@ or requirement id** — a row that cites nothing cannot be checked against anyth
 
 **Open questions are GitHub issues (ADR-2136, ND-2).** A choice a spec leaves open is a
 decision-needed issue with options, trade-offs and a recommendation; the spec's §10 lists
-its number (`#n`). `docs/open-questions.md` and the `OQ-` mirror are frozen: existing §10
-rows stay as written, nothing new is added to the register, and no mirror check runs. There
-is no gate table to update; the milestone on GitHub carries what is due when.
+its number (`#n`). `docs/open-questions.md` and the `OQ-` mirror are frozen: nothing new is
+added to the register, it is never edited, and no mirror check runs. An existing §10 row stays
+as written until its decision is recorded; the docs pull request that records it then closes
+the row in this form: the id is struck and ticked, the row's `OPEN` and status words are
+struck, the original text is kept whole, and the decision is appended with its date and issue.
+OQ-1910 in `00-overview.md` §10 is the precedent for keeping the text and appending the
+decision. The maintainer's comment of 2026-12-04 on the decided issues says: "The row in the
+specification's open-questions section is closed by the docs pull request that records the
+decisions of 2026-11-15." There is no gate table to update; the milestone on GitHub carries
+what is due when.
 
 **Never silently pick a side on an open design choice.** Record options and a
 recommendation in the decision-needed issue; do not resolve it in prose.
 
-**Deciding one is a requirement.** The issue is closed with a comment starting `Decided:`
-and the date; the pull request that enacts it appends the `FR-` it became and lists the
-decision in its Decisions section. **A decision that appends no requirement usually has not
-been applied.** A decision that binds more than one module is also a record in `docs/adrs/`
-(`adr-write`).
+**Deciding one is a requirement.** The issue is closed with the maintainer's comment, which
+starts `Decided:` and the date (CONTRIBUTING, "Decisions"; this states the form, and a comment
+written earlier is not edited). Recording the decision closes the §10 row. The pull request that
+enacts it cites the comment, appends the `FR-` it became and lists the decision in its
+Decisions section. **A decision that appends no requirement usually has not been applied.**
+A decision that binds more than one module is also a record in `docs/adrs/` (`adr-write`).
 
 ## Specifying a custom objective
 

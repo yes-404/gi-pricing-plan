@@ -622,6 +622,7 @@ async def test_correcting_a_schema_releases_the_replaced_blob(
 
 @pytest.mark.req("FR-29")
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_correcting_a_derived_drafts_schema_keeps_the_parents_reference(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:

@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
+from backend.tests.test_model_jobs import BOOK
 from backend.tests.test_peril_structure_approval import (
     _approver,
     _decide,
@@ -45,7 +46,7 @@ from fastapi.testclient import TestClient
 import app.platform.rating_algorithms as algorithms_module
 from app.platform import prediction as prediction_service
 from app.worker.rating_handlers import register_rating_handlers
-from model_schema import JobStatus, ModelStatus
+from model_schema import JobStatus, LossTreatment, ModelStatus
 from pricing_core.rating.compile import Bundle
 
 _LOOP = asyncio.get_event_loop
@@ -227,8 +228,8 @@ def test_a_stored_structure_that_no_longer_validates_fails_the_compile_job_input
     database: Any, blob_store: Any, principal: Any, workspace_id: UUID,
 ) -> None:
     """Row 3 (b'), backend level: a pinned structure whose stored row a direct `UPDATE` broke
-    fails the compile Job as `BUNDLE_COMPILE_FAILED` (FD 9952 row 1), and the stored error
-    carries no value from the row.
+    fails the compile Job as `STORED_ARTIFACT_PAYLOAD_INVALID` (#1716: it was
+    `BUNDLE_COMPILE_FAILED`), and the stored error carries no value from the row.
 
     `to_structure` re-validates the row on the way out (the resolver's boundary, before
     `compile_bundle` sees a payload), so `compile.py`'s own wrap is reached by a `pricing-core`
@@ -283,10 +284,65 @@ def test_a_stored_structure_that_no_longer_validates_fails_the_compile_job_input
     )
     job = _run_compile_job(client, admin_headers, database, blob_store, row.id)
     assert job.status is JobStatus.FAILED
-    assert job.error["code"] == "BUNDLE_COMPILE_FAILED"
+    assert job.error["code"] == "STORED_ARTIFACT_PAYLOAD_INVALID"
     # The CAUSE, not just the code: the draft reached `to_structure`'s re-validation (an
     # unapproved or missing structure would be `PIN_NOT_APPROVED` or `NOT_FOUND`), and the
-    # detail names the fields at fault.
-    assert "validation error(s) for PerilStructure" in job.error["message"]
+    # detail names the structure and the fields at fault.
+    assert "peril_structure:" in job.error["message"]
+    assert "does not validate as PerilStructure" in job.error["message"]
     assert "perils[0].method" in job.error["message"]
     assert sentinel not in str(job.error)
+
+
+#: Between the seeded book's two claim amounts (100000 and 200000), so it binds on one level.
+_TREATED_CAP = 150_000
+
+
+@pytest.mark.req("FR-127", "FR-240")
+def test_a_version_pinning_a_treated_model_directly_is_refused_at_compile(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Any, blob_store: Any, principal: Any, workspace_id: UUID,
+) -> None:
+    """ADR-2179: a model that declares a loss treatment is reached only through a Peril
+    Structure that states it. The compile Job refuses a direct pin with its own code, which
+    the platform registers (`app.errors.MODELLING_ERROR_CODES`), naming the model.
+
+    **Authored ahead of a database run**, like the tests above."""
+    register_rating_handlers()
+    loop = _LOOP()
+    # The cap must bind: a cap above every claim amount changes nothing, and one below every
+    # amount makes the response constant, which no fit accepts.
+    amounts = [int(line.split(b",")[4]) for line in BOOK.splitlines()[1:]]
+    assert min(amounts) < _TREATED_CAP < max(amounts)
+
+    async def _approved_treated_model() -> str:
+        # The treatment is fitted into the model: a fitted Model's spec cannot be updated.
+        actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+        peril = await _burning_cost_peril(
+            database, blob_store, workspace_id, actor, version_id, area, split,
+            loss_treatment=LossTreatment(
+                kind="capped", cap_minor=_TREATED_CAP, restoration_loading=1.15
+            ),
+        )
+        ref = str(peril.burning_cost_model)
+        await _set_model_status(database, await _model_id(database, ref), ModelStatus.APPROVED)
+        return ref
+
+    component = loop.run_until_complete(_approved_treated_model())
+    body = _glm_algorithm(component, {"area": "area", "exposure_years": "exposure_years"})
+    created = client.post("/api/v1/rating-algorithms", json=body, headers=admin_headers)
+    assert created.status_code == 201, created.text
+    row = loop.run_until_complete(
+        _insert_version(
+            database, workspace_id, principal.id, algorithm_ref="rating_algorithm:glm-score@1",
+            pins={"rate_tables": [], "models": [component], "reference_tables": [],
+                  "custom_objectives": []},
+            slug="direct-treated-rv",
+        )
+    )
+    job = _run_compile_job(client, admin_headers, database, blob_store, row.id)
+    assert job.status is JobStatus.FAILED
+    assert job.error["code"] == "LOSS_TREATMENT_DIRECT_PIN"
+    assert component in job.error["message"]
+    assert "1.15" not in str(job.error)

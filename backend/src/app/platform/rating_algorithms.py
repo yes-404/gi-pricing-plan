@@ -19,10 +19,10 @@ from app.db.models import ModelRow, RatingAlgorithmRow
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import audit
+from app.platform.model_rows import model_spec_of
 from app.platform.modelling import load_factors
 from app.platform.perils import load_structure_by_ref
 from model_schema import (
-    MODEL_SPEC_ADAPTER,
     ArtifactRef,
     FieldError,
     GbmSpec,
@@ -49,6 +49,7 @@ from pricing_core.modelling.factors import (
     required_model_inputs,
 )
 from pricing_core.rating.compile import refuse_control_in_features, validate_algorithm
+from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
@@ -154,7 +155,7 @@ async def _accepted_feature_map_values(
     )
     if row is None:
         return None
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+    spec = model_spec_of(row)
     factors = await load_factors(session, workspace_id=workspace_id, factor_ids=list(spec.factors))
     # FR-88 / FR-240 at save (WK-2113 S3, B2 (i)): the same closure test compile runs, so a model
     # fitted on a `control` Factor (or an interaction crossing one) is refused here, with the
@@ -194,7 +195,9 @@ async def _component_model_refs(
         return None
     components: list[ArtifactRef] = []
     for raw in row.perils:
-        peril = PerilComponent.model_validate(raw)
+        peril = validated(
+            PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
+        )
         for model_ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model):
             if model_ref is not None and model_ref not in components:
                 components.append(model_ref)
@@ -240,7 +243,7 @@ async def _gbm_transformed_factor_slugs(
     )
     if row is None:
         return []
-    spec = MODEL_SPEC_ADAPTER.validate_python(row.spec)
+    spec = model_spec_of(row)
     if not isinstance(spec, GbmSpec):
         return []
     factors = await load_factors(session, workspace_id=workspace_id, factor_ids=list(spec.factors))
@@ -398,7 +401,7 @@ async def get_algorithm(
             404,
             f"No rating algorithm {slug}@{version} in this workspace.",
         )
-    return RatingAlgorithm.model_validate(row.content)
+    return validated(RatingAlgorithm, row.content, artifact=f"rating_algorithm:{slug}@{version}")
 
 
 async def diff_between(

@@ -93,6 +93,12 @@ _INPUT_FREE = {
     # static sentence built in `runtime.py`, never a model's or the engine's own error text.
     ("rating/score.py", "_check_model_call_sentinel"): 1,
     ("rating/runtime.py", "_load_boosters"): 1,  # step id and ref string, no quote
+    ("rating/runtime.py", "_required_slugs"): 1,  # the ref string and a fixed sentence, `from None`
+    # `_grouping_ancestry` (#1947, FR-239, NFR-499): a malformed ancestry record is refused at
+    # load with RATING_VERSION_UNPINNED, like `_glm_scorer`'s sites. The two texts name Grouping
+    # refs and slugs from the stored Bundle (the record's `ancestors`, the carried Groupings'
+    # `slug`), never a quote.
+    ("rating/runtime.py", "_grouping_ancestry"): 2,
     # #1712 row 3 (maintainer 2026-11-15, S7 STOP #2 (a)): the seed-from-model refusals name
     # identifiers only: a Model's Factor slug (through `_named`, cut at `FACTOR_NAME_CAP`, except in
     # the two CONTROL_FACTOR_IN_RATEABLE_PATH texts, which print the stored slugs uncapped, as on
@@ -113,8 +119,16 @@ _INPUT_FREE = {
     # slug, never a quote value (`test_a_level_an_identity_factor_over_a_number_cannot_produce_is_
     # refused_on_both_paths` drives the per-call twin with a sentinel row value and asserts it is
     # absent; `test_a_bundle_whose_glm_term_its_banding_cannot_produce_is_refused_at_load` pins
-    # the load text's parts).
-    ("rating/runtime.py", "_glm_scorer"): 1,
+    # the load text's parts). #1943 adds four more sites, the `RATING_VERSION_UNPINNED` refusals of
+    # a Bundle that does not carry what it pins. `_glm_scorer(ref, payloads)` takes no quote
+    # context and runs at load, so each text is built from the stored Bundle only: (1) the
+    # Bundle ref and the ids of the Factors the spec names but the Bundle lacks; (2) the Bundle
+    # ref and the slug of a Factor whose Banding the Bundle lacks; (3) the same for a Grouping;
+    # (4) the Bundle ref and the offset model's ref. None carries a quote's value
+    # (`test_a_glm_bundle_missing_a_carried_input_is_a_coded_refusal_at_load` and
+    # `test_a_bundle_missing_its_offset_sources_payload_is_a_coded_refusal_at_load` pin the
+    # texts' parts).
+    ("rating/runtime.py", "_glm_scorer"): 5,
     # `_model_call_failure`: step id and the pinned model_type; and, for a Peril Structure pin
     # (PL-1461 Task 4), step id and ref string, no quote; the refusal text of `_ModelCallRefusal`;
     # and, for a GLM or peril component scorer failure (PL-1464, the 2026-10-10 03:20:34 BST
@@ -148,22 +162,37 @@ _INPUT_FREE = {
     # WK-1178 SL-1541 (FR-240): step id, refs, peril, role, feature slugs: authored identifiers
     # at compile time, never a quote
     ("rating/compile.py", "check_model_call_coverage"): 1,
+    # ADR-2179 (FR-127, FR-189, FR-240): compile time over pinned artifacts, never a quote. The
+    # text names a step or peril, artifact refs, a kind and the name of the differing field;
+    # `test_loadings_that_differ_as_decimals_are_a_mismatch` asserts no loading value is echoed
+    ("modelling/loss_treatment.py", "_refuse"): 1,
+    ("modelling/loss_treatment.py", "loss_treatment_of"): 1,  # the safe validation detail only
     # WK-1178 SL-8071 (FR-222, FR-240; the maintainer 2026-10-17 00:07:43 BST): compile time over
     # the model structure, before any quote exists: step id, pinned model ref, Factor slug and kind
     # only (`test_the_gbm_factor_refusal_message_is_exactly_its_structural_fields` pins the text)
     ("rating/compile.py", "check_model_call_gbm_factors"): 1,
     ("rating/compile.py", "_refuse_peril_model_calls"): 1,  # :815 step id, ref, names
-    ("rating/compile.py", "_resolve_peril_components"): 3,  # refs, fields at fault, peril, status
+    ("rating/compile.py", "_resolve_peril_components"): 2,  # refs, peril, status
+    # #1716 (FR-240, NFR-499): the one stored-payload refusal names the artifact and the safe
+    # validation detail, never a stored value (`test_rating_stored_payload_refusal.py` plants a
+    # sentinel at every site)
+    ("rating/stored_payload.py", "validated"): 1,
+    ("rating/stored_payload.py", "stored_field"): 1,
+    ("rating/stored_payload.py", "stored_payload"): 1,
+    ("rating/stored_payload.py", "stored_fit_result"): 1,
     # mount point, port and value names (WK-1250 Slice 2)
     ("rating/compile.py", "_refuse_mount_port_type_mismatch"): 1,
     ("rating/compile.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)
+    # one Grouping ref (slug@version) and a fixed phrase, authored identifiers at compile time,
+    # never a quote
+    ("rating/compile.py", "_carry_glm_inputs"): 1,
     # WK-1250 Slice 2 (SL-1340), `inline.py`: each at compile and load time over pinned artifacts,
     # never a quote. The text names a mount point, a port or a step id (authored identifiers), an
     # artifact ref, or the first graph-invariant message (step ids and value names).
     ("rating/inline.py", "_raise_named"): 1,  # the constructor helper itself (`from None`)
     ("rating/inline.py", "_port_mapping"): 4,  # mount point and port names
     ("rating/inline.py", "_inline_one"): 1,  # mount point and port names
-    ("rating/inline.py", "mounted_fragments"): 3,  # mount point, artifact ref
+    ("rating/inline.py", "mounted_fragments"): 2,  # mount point, artifact ref
     ("rating/inline.py", "inline_mounts"): 3,  # mount point, artifact ref, namespaced names
 }
 #: The functions holding the quote-input sites, whose count must equal the cases.

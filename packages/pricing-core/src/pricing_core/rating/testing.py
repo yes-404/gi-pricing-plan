@@ -14,6 +14,7 @@ or was stopped on a limit (condition 5). It is plain `def`, on the synchronous
 from __future__ import annotations
 
 import contextlib
+import re
 import string
 from collections.abc import Callable, Sequence
 from datetime import date, datetime
@@ -70,13 +71,25 @@ _EFFECTIVE_DATE = date(2026, 1, 1)
 _DEFAULT_BOUND = 1_000_000
 
 
+#: The generator's own revision (FR-261). Raised whenever a change to how contexts are drawn
+#: makes the same seed regenerate different cases: 2 is the string input that declares a
+#: `domain`, drawn from it (and filtered by its `pattern`) instead of as arbitrary text.
+GENERATOR_REVISION = 2
+
+
+def generator_version() -> str:
+    """The identity a run records and `generate_contexts` compares: the installed
+    `hypothesis` version and this generator's revision, `<version>+gen<revision>`."""
+    return f"{hypothesis.__version__}+gen{GENERATOR_REVISION}"
+
+
 class GeneratorVersionMismatch(ValueError):  # noqa: N818 - declared name, 03 §5.2
-    """The installed `hypothesis` is not the version a run was generated under (condition 3)."""
+    """The installed generator is not the one a run was generated under (condition 3)."""
 
     def __init__(self, expected: str, actual: str) -> None:
         super().__init__(
-            f"generator version mismatch: the run recorded hypothesis {expected!r}, "
-            f"but hypothesis {actual!r} is installed"
+            f"generator version mismatch: the run recorded generator {expected!r}, "
+            f"but generator {actual!r} is installed"
         )
         self.expected = expected
         self.actual = actual
@@ -143,6 +156,17 @@ def _field_strategy(field: InputContractField) -> st.SearchStrategy[Any]:
         base = st.dates(min_value=date(2000, 1, 1), max_value=date(2100, 12, 31)).map(
             lambda d: d.isoformat()
         )
+    elif field.domain:
+        values = [
+            v for v in field.domain
+            if field.pattern is None or re.fullmatch(field.pattern, v) is not None
+        ]
+        if not values:
+            raise ValueError(
+                f"string input {field.name!r}: no value of its domain matches its pattern, "
+                "so the domain and the pattern cannot both hold"
+            )
+        base = st.sampled_from(values)
     elif field.pattern is not None:
         base = st.from_regex(field.pattern, fullmatch=True)
     else:
@@ -186,12 +210,13 @@ def generate_contexts(
     """`n` Quote Contexts sampled from `contract` under the persisted `seed` (FR-261).
 
     Same seed, same `hypothesis` version and same contract give the same list in every
-    process. `expect_version`, when given, must equal the installed `hypothesis` version
-    or `GeneratorVersionMismatch` is raised before anything is drawn. A contract whose
+    process. `expect_version`, when given, must equal `generator_version()` (the installed
+    `hypothesis` version and this generator's revision) or `GeneratorVersionMismatch` is
+    raised before anything is drawn. A contract whose
     domain holds fewer than `n` distinct examples returns fewer.
     """
-    if expect_version is not None and expect_version != hypothesis.__version__:
-        raise GeneratorVersionMismatch(expect_version, hypothesis.__version__)
+    if expect_version is not None and expect_version != generator_version():
+        raise GeneratorVersionMismatch(expect_version, generator_version())
     return _draw_contexts(contract, n, seed)
 
 
@@ -311,7 +336,7 @@ def run_regression(
     run = build_run(
         suite=suite, bundle_hash=bundle.content_hash, rating_version_ref=rating_version_ref,
         started_at=started_at, finished_at=now(),
-        generation=RunGeneration(seed=seed, cases=n, hypothesis_version=hypothesis.__version__),
+        generation=RunGeneration(seed=seed, cases=n, hypothesis_version=generator_version()),
         cases=log, golden_results=golden, property_results=results,
     )
     return run, log

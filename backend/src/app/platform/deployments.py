@@ -144,12 +144,14 @@ async def _authorised_environment(
 
 async def _approved_compiled_version(
     session: AsyncSession, *, workspace_id: UUID, ref: ArtifactRef
-) -> tuple[RatingVersionRow, str]:
-    """The `approved` Rating Version `ref` names and its Bundle hash (FR-238, FR-239).
+) -> tuple[RatingVersionRow, str, str]:
+    """The `approved` Rating Version `ref` names, its Bundle hash and its payload digest
+    (FR-238, FR-239, FR-243).
 
     **Compiled only** (`RL-1401` item 2): a version whose `bundle` metadata is absent or has no
-    `content_hash` has no hash to record. It is refused after the `approved` check, so a draft
-    reports its status first.
+    `content_hash` has no hash to record, and one with no `blob_sha256` has no payload digest to
+    name at PREPARE. Each is refused after the `approved` check, so a draft reports its status
+    first.
     """
     row = (
         await session.execute(
@@ -181,7 +183,17 @@ async def _approved_compiled_version(
             "`RL-1401`). It cannot be compiled once it has left `draft` (`RL-1379`): the way "
             "forward is a new draft version.",
         )
-    return row, str(content_hash)
+    payload_sha256 = (row.bundle or {}).get("blob_sha256")
+    if not payload_sha256:
+        raise PlatformError(
+            "BUNDLE_COMPILE_FAILED",
+            "The Rating Version has no compiled Bundle",
+            409,
+            f"{ref} records no payload digest (`blob_sha256`), so the deployment switch has no "
+            "digest to name (FR-243). It cannot be compiled once it has left `draft` (`RL-1379`): "
+            "the way forward is a new draft version.",
+        )
+    return row, str(content_hash), str(payload_sha256)
 
 
 async def _predecessor_deployment(
@@ -501,6 +513,7 @@ async def _prepare(
     deployment_id: UUID,
     ref: ArtifactRef,
     bundle_hash: str,
+    payload_sha256: str,
 ) -> tuple[PrepareOutcome, SwitchMessage | None]:
     """PREPARE (`PL-1766` D5.9): the processes that hydrated the bundle, and the COMMIT message
     to send after the transaction commits. A short round raises `DEPLOY_SWITCH_INCOMPLETE`,
@@ -515,6 +528,7 @@ async def _prepare(
         deployment_id=deployment_id,
         rating_version_ref=str(ref),
         bundle_hash=bundle_hash,
+        payload_sha256=payload_sha256,
     )
     try:
         outcome = await prepare_round(
@@ -563,7 +577,9 @@ async def deploy(
         slug=environment,
         count_management=count_management,
     )
-    _, bundle_hash = await _approved_compiled_version(session, workspace_id=workspace_id, ref=ref)
+    _, bundle_hash, payload_sha256 = await _approved_compiled_version(
+        session, workspace_id=workspace_id, ref=ref
+    )
     await revalidate(session, ref=ref)
 
     entry = (await approvals.policy_for(session, workspace_id)).entry_for("deployment", env.slug)
@@ -648,6 +664,7 @@ async def deploy(
         deployment_id=deployment_id,
         ref=ref,
         bundle_hash=bundle_hash,
+        payload_sha256=payload_sha256,
     )
     row = DeploymentRow(
         id=deployment_id,
@@ -783,6 +800,10 @@ async def rollback(
         )
     ).scalar_one()
     await revalidate(session, ref=ref)
+    # The target version is approved, so its row's digest is held by the content guard (ADR-2157).
+    _, _, payload_sha256 = await _approved_compiled_version(
+        session, workspace_id=workspace_id, ref=ref
+    )
     deployment_id = new_uuid7()
     prepare, commit_message = await _prepare(
         switch,
@@ -791,6 +812,7 @@ async def rollback(
         deployment_id=deployment_id,
         ref=ref,
         bundle_hash=target.bundle_hash,
+        payload_sha256=payload_sha256,
     )
     row = DeploymentRow(
         id=deployment_id,

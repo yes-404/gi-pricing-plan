@@ -1,9 +1,10 @@
 """The audit checks ADR-2136 keeps are still red on a planted fault.
 
-Each case copies the audited part of the tree to a scratch directory, plants one fault, runs
-that copy's `audit-docs.py` and requires the named check to print a failure, while the
-unplanted copy passes. A check that has never printed a failure has not been tested
-(CLAUDE.md §13).
+The audited part of the tree is copied once per module. Each case plants one fault in that
+copy, runs its `audit-docs.py` and requires the named check to print a failure, while the
+unplanted copy passes; the copy is then reset to its base commit for the next case, so a run
+holds one copy (about 21 MB), not one per case. A check that has never printed a failure has not
+been tested (CLAUDE.md §13).
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,20 @@ def _audit(tree: Path) -> subprocess.CompletedProcess[str]:
         capture_output=True, text=True, cwd=tree,
         env={**os.environ, "AUDIT_DOCS_BASE": base},
     )
+
+
+def _restore(tree: Path) -> None:
+    """Undo whatever a case planted and committed: back to the base commit, nothing untracked."""
+    base = _git(tree, "rev-list", "--max-parents=0", "HEAD")
+    _git(tree, "reset", "-q", "--hard", base)
+    _git(tree, "clean", "-qfd")
+
+
+@pytest.fixture
+def case_tree(pristine: Path) -> Iterator[Path]:
+    """The one shared copy, as the base commit left it, and again as the case leaves it."""
+    yield pristine
+    _restore(pristine)
 
 
 def _write(rel: str, text: str) -> Callable[[Path], None]:
@@ -203,35 +218,43 @@ GREEN: dict[str, Callable[[Path], None]] = {
 }
 
 
-def test_the_unplanted_copy_passes(pristine: Path) -> None:
-    result = _audit(pristine)
+def test_the_unplanted_copy_passes(case_tree: Path) -> None:
+    result = _audit(case_tree)
     assert result.returncode == 0, result.stdout[-2000:] + result.stderr[-500:]
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
-def test_a_planted_fault_reds_its_check(pristine: Path, tmp_path: Path, case: str) -> None:
+def test_a_planted_fault_reds_its_check(case_tree: Path, case: str) -> None:
     number, plant = CASES[case]
-    work = tmp_path / "tree"
-    shutil.copytree(pristine, work)
-    plant(work)
-    result = _audit(work)
+    plant(case_tree)
+    result = _audit(case_tree)
     assert result.returncode != 0, case
     lines = [ln for ln in result.stdout.splitlines() if ln.startswith(f"  - check {number}:")]
     assert lines, (case, result.stdout[-1500:])
 
 
 @pytest.mark.parametrize("case", sorted(GREEN))
-def test_the_same_fault_outside_the_governed_families_is_green(
-    pristine: Path, tmp_path: Path, case: str
-) -> None:
-    work = tmp_path / "tree"
-    shutil.copytree(pristine, work)
-    GREEN[case](work)
-    result = _audit(work)
+def test_the_same_fault_outside_the_governed_families_is_green(case_tree: Path, case: str) -> None:
+    GREEN[case](case_tree)
+    result = _audit(case_tree)
     assert result.returncode == 0, (case, result.stdout[-1500:])
 
 
-def test_pre_existing_residue_is_counted_not_failed(pristine: Path) -> None:
-    result = _audit(pristine)
+def test_pre_existing_residue_is_counted_not_failed(case_tree: Path) -> None:
+    result = _audit(case_tree)
     assert re.search(r"check 30: [1-9]\d* pre-existing violation", result.stdout), result.stdout
     assert re.search(r"check 36: [1-9]\d* pre-existing violation", result.stdout), result.stdout
+
+
+def test_a_case_leaves_the_shared_tree_as_it_found_it(pristine: Path) -> None:
+    base = _git(pristine, "rev-parse", "HEAD")
+    _write("docs/specs/98-planted.md", "# a spec\n")(pristine)
+    _audit(pristine)  # commits the plant, so a reset alone would remove it
+    leftover = pristine / "left-behind" / "note.txt"
+    leftover.parent.mkdir()
+    leftover.write_text("untracked, in a new directory\n", encoding="utf-8")
+    _restore(pristine)
+    assert _git(pristine, "rev-parse", "HEAD") == base
+    assert _git(pristine, "status", "--porcelain") == ""
+    assert not (pristine / "docs/specs/98-planted.md").exists()
+    assert not leftover.parent.exists()

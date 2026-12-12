@@ -42,9 +42,9 @@ from app.api.deps import DEV_PRINCIPAL_HEADER, Caller
 from app.config import Settings
 from app.db.models import JobRow, ScoringTraceRow
 from app.main import create_app
+from app.platform import bundle_hydration, traces
 from app.platform import jobs as job_service
 from app.platform import settings as settings_service
-from app.platform import traces
 from app.platform.deployment_switch import LiveRefs
 from app.worker.rating_handlers import register_rating_handlers
 from app.worker.tasks import execute_job
@@ -64,6 +64,14 @@ SCORE_URL = "/api/v1/score"
 #: a ref naming a version the fixture does not create would 404, and a 404 in the happy
 #: path reads like a broken resolver rather than a wrong constant.
 SCORED_REF = "rating_version:minimal-rv@1"
+# The float path's fee is `premium_in + 0.5`, so every form of it (the float, its int, its
+# floor or ceiling, a half-even or half-up rounding, a formatted string) holds the input or
+# the input plus one. The input ends in 5, so both hold its first 13 digits, and the guard
+# looks for those. No hyphenated uuid holds a run of 13 digits. The 500 body's `trace_id` is
+# `token_hex(16)`, 32 hex characters with no hyphen: it holds a given 13-digit run with a
+# chance of about 20 x 16^-13 = 4.4e-15 a run.
+INPUT_SENTINEL = 98_765_432_101_235
+INPUT_GUARD = str(INPUT_SENTINEL)[:13]
 
 
 @pytest.fixture
@@ -580,6 +588,34 @@ def test_a_plain_value_error_wearing_a_per_quote_code_is_not_mapped(
     assert "SENTINEL-quote-input-f3" not in response.text
 
 
+@pytest.mark.req("FR-239")
+@pytest.mark.req("FR-243")
+def test_a_stored_bundle_that_does_not_carry_what_it_pins_is_a_409_not_a_500(
+    client: TestClient,
+    scoring_headers: dict[str, str],
+    compiled_version: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1943 D3: `load_bundle` refuses a stored Bundle with `RATING_VERSION_UNPINNED` (a pinned
+    payload is absent, FR-239). The route answers that load refusal by name, 409; it was a 500
+    `INTERNAL_ERROR` because the code was not a load-guard code. The refusal is the real
+    `CodedError` class `load_bundle` raises, so the mapping under test is the route's."""
+
+    def _refuse(_bundle: Any) -> Any:
+        raise CodedError(
+            "RATING_VERSION_UNPINNED: step 's_risk' names model:motor-freq@1, which the bundle "
+            "does not carry (FR-237)"
+        )
+
+    monkeypatch.setattr(bundle_hydration, "load_bundle", _refuse)
+    response = client.post(
+        SCORE_URL, json=_quote({"rating_version_ref": SCORED_REF}), headers=scoring_headers
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "RATING_VERSION_UNPINNED"
+
+
 @pytest.mark.req("FR-250")
 @pytest.mark.req("FR-251")
 def test_a_quote_scores_over_http_against_an_explicit_ref(
@@ -646,6 +682,7 @@ def test_an_already_served_ref_survives_metadata_storage_failing(
     client: TestClient,
     scoring_headers: dict[str, str],
     compiled_version: Any,
+    workspace_id: UUID,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """RL-882's acceptance item 2 — the degraded read, end to end over HTTP.
@@ -662,7 +699,7 @@ def test_an_already_served_ref_survives_metadata_storage_failing(
     body = _quote({"rating_version_ref": SCORED_REF})
     assert client.post(SCORE_URL, json=body, headers=scoring_headers).status_code == 200
 
-    class _StorageDownError(RuntimeError):
+    class _StorageDownError(ConnectionError):
         """Not a `PlatformError`: the store failed to answer, rather than answering 'no'."""
 
     async def _down(*_args: Any, **_kwargs: Any) -> Any:
@@ -696,8 +733,8 @@ def test_an_already_served_ref_survives_metadata_storage_failing(
     # from a status: the worker never learned a hash for this ref, so there was nothing it
     # could have served even if the refusal above had been reached some other way.
     slot = client.app.state.bundle_slot  # type: ignore[attr-defined]
-    assert slot.hash_for(unseen_ref) is None
-    assert slot.hash_for(ArtifactRef.model_validate(SCORED_REF)) is not None, (
+    assert slot.held_for(workspace_id, unseen_ref) is None
+    assert slot.held_for(workspace_id, ArtifactRef.model_validate(SCORED_REF)) is not None, (
         "the served ref must still be memoed — otherwise the 200 above proves nothing "
         "about the memo and the degraded read was reached by some other path"
     )
@@ -717,13 +754,9 @@ def test_a_repeat_request_does_not_re_read_the_blob_store(
     the object store for it — the `_fetch_bundle`/blob primary-key lookup/`Bundle.
     model_validate_json` path RL-921 §1 measured at ~60% of the handler's own cost.
 
-    **The wrapper delegates to the real `read` rather than raising**, and deliberately so:
-    an earlier version of this test raised from the patch, which `_compiled_for`'s own
-    `except Exception` degradation branch (NFR-497) silently caught and served from the
-    **ref**-keyed memo instead — a real 200, for a real reason, but not the one this test
-    means to prove, and it passed unchanged against the pre-Ruling-41 code too. Counting a
-    delegating call isolates the **content-hash** shortcut this fix adds from that
-    pre-existing, unrelated fallback.
+    **The wrapper delegates to the real `read` and counts the call.** The held bundle answers
+    only when the row could not be read (NFR-497); once the row is in hand, a hit on its pair
+    is what skips the object store, and that is what the count isolates.
     """
     body = _quote({"rating_version_ref": SCORED_REF})
     first = client.post(SCORE_URL, json=body, headers=scoring_headers)
@@ -1462,12 +1495,12 @@ def test_the_float_path_fails_the_route_level_fee_assert(
     from pricing_core.rating import score as core_score
 
     monkeypatch.setattr(core_score, "_exact", lambda result, name: None)
-    body = {**_quote({"rating_version_ref": SCORED_REF}), "inputs": {"premium_in": 1234}}
+    body = {**_quote({"rating_version_ref": SCORED_REF}), "inputs": {"premium_in": INPUT_SENTINEL}}
     response = client.post(SCORE_URL, json=body, headers=scoring_headers)
     assert response.status_code == 500, response.text
     assert response.json()["code"] == "INTERNAL_ERROR"
     assert response.json()["code"] not in score_module._PER_QUOTE_CODES
-    assert "1234" not in response.text
+    assert INPUT_GUARD not in response.text
 
 
 # --------------------------------------------------------------------------------------
@@ -1582,11 +1615,39 @@ OTHER_SLUG_REF = "rating_version:another-rv@3"
 _LIVE_APPS: list[Any] = []
 
 
+async def recorded_bundle_hash(database: Any, workspace_id: Any, ref: str) -> str:
+    """The `content_hash` the compile recorded on `ref`'s own row: what the deploy route
+    copies into a Deployment, and what a bundle load compares the bytes against."""
+    from app.db.models import RatingVersionRow
+
+    parsed = ArtifactRef.parse(ref)
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                select(RatingVersionRow).where(
+                    RatingVersionRow.workspace_id == workspace_id,
+                    RatingVersionRow.slug == parsed.slug,
+                    RatingVersionRow.version == parsed.version,
+                )
+            )
+        ).scalar_one()
+    assert row.bundle is not None, f"{ref} has not compiled"
+    return str(row.bundle["content_hash"])
+
+
 async def plant_deployment(
-    database: Any, workspace_id: Any, environment: str, ref: str, *, deployed_by: Any = None
+    database: Any,
+    workspace_id: Any,
+    environment: str,
+    ref: str,
+    *,
+    deployed_by: Any = None,
+    bundle_hash: str | None = None,
 ) -> UUID:
     """One Deployment row of `ref` in `environment`, written the way the deploy route writes
-    it (never updated, never deleted). Returns its id."""
+    it (never updated, never deleted). Returns its id. A test whose `ref` is a compiled
+    version passes `bundle_hash=await recorded_bundle_hash(...)`; the stub-only tests leave
+    it and get a placeholder no bundle load ever compares."""
     from app.db.models import DeploymentRow, EnvironmentRow
     from model_schema import new_uuid7
 
@@ -1600,7 +1661,7 @@ async def plant_deployment(
             workspace_id=workspace_id,
             environment_id=env_id,
             rating_version_ref=ref,
-            bundle_hash="sha256:" + "a" * 64,
+            bundle_hash=bundle_hash or "sha256:" + "a" * 64,
             deployed_by=deployed_by or new_uuid7(),
             reason="test",
         )
@@ -1944,7 +2005,12 @@ def test_a_default_live_quote_is_scored_by_the_real_evaluator_against_the_live_v
 ) -> None:
     """No ref in the body, a live Deployment, nothing stubbed: 200, and the result reports the
     deployed version. On the base source this is 422 INPUT_CONTRACT_VIOLATION."""
-    _run(plant_deployment(database, workspace_id, "uat", SCORED_REF))
+    _run(
+        plant_deployment(
+            database, workspace_id, "uat", SCORED_REF,
+            bundle_hash=_run(recorded_bundle_hash(database, workspace_id, SCORED_REF)),
+        )
+    )
 
     response = client.post(
         SCORE_URL, json=_quote({"rating_version_ref": None}), headers=scoring_headers
@@ -1965,7 +2031,12 @@ def test_a_default_live_quote_with_no_options_object_is_scored_by_the_real_evalu
     database: Any,
     workspace_id: Any,
 ) -> None:
-    _run(plant_deployment(database, workspace_id, "uat", SCORED_REF))
+    _run(
+        plant_deployment(
+            database, workspace_id, "uat", SCORED_REF,
+            bundle_hash=_run(recorded_bundle_hash(database, workspace_id, SCORED_REF)),
+        )
+    )
 
     response = client.post(
         SCORE_URL, json=_quote(omit_options=True), headers=scoring_headers
@@ -1987,7 +2058,12 @@ def test_a_sampled_default_live_trace_records_and_reproduces_the_resolved_versio
     """The stored Quote Context carries the resolved ref, so the off-path re-score is not
     refused for the same gap."""
     register_trace_handlers()
-    _run(plant_deployment(database, workspace_id, "uat", SCORED_REF))
+    _run(
+        plant_deployment(
+            database, workspace_id, "uat", SCORED_REF,
+            bundle_hash=_run(recorded_bundle_hash(database, workspace_id, SCORED_REF)),
+        )
+    )
     _run(_set_trace_sample_rate(database, workspace_id, 1.0))
 
     served = client.post(

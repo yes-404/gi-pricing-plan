@@ -161,6 +161,20 @@ def test_a_non_object_body_is_validation_failed(api_client: TestClient, headers)
 # --- acceptance 5: the two create routes and immutability -------------------------------------
 
 
+def test_a_nested_mount_submitted_to_the_versions_route_is_validation_failed(
+    api_client: TestClient, headers
+) -> None:
+    """The depth rule answers on the request path of both write routes: 422, never the owned
+    stored-payload code."""
+    assert api_client.post("/api/v1/sub-graphs", json=create(), headers=headers).status_code == 201
+    response = api_client.post(
+        "/api/v1/sub-graphs/ncd-ladder/versions",
+        json={**body(), "change_note": "two", "sub_graphs": [{"ref": "sub_graph:x@1"}]},
+        headers=headers,
+    )
+    assert (response.status_code, response.json()["code"]) == (422, "VALIDATION_FAILED")
+
+
 def test_create_then_revise_then_read_and_list(api_client: TestClient, headers) -> None:
     first = api_client.post("/api/v1/sub-graphs", json=create(), headers=headers)
     assert first.status_code == 201, first.text
@@ -408,3 +422,29 @@ def test_a_sub_graph_port_feeding_money_minor_into_decimal_is_refused(
     response = api_client.post("/api/v1/sub-graphs", json=bad, headers=headers)
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "RATING_TYPE_MISMATCH"
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/v1/sub-graphs/nested@1", "/api/v1/sub-graphs/nested/versions"],
+    ids=["get", "list"],
+)
+async def test_a_stored_row_that_mounts_another_is_a_409_on_the_read_routes_and_names_no_value(
+    api_client: TestClient, headers, database: Database, workspace_id: UUID, path: str
+) -> None:
+    """The API refuses to save a nested mount (the request path answers 422), so a stored row
+    that holds one is corrupt: the owned code on the read routes, the planted value in no byte of
+    the response."""
+    async with database.unit_of_work() as session:
+        session.add(
+            SubGraphVersionRow(
+                workspace_id=workspace_id, slug="nested", version=1,
+                content={"sub_graphs": [{"ref": "SENTINEL-3f9a"}]}, change_note="n",
+                created_by=new_uuid7(),
+            )
+        )
+    response = api_client.get(path, headers=headers)
+    assert (response.status_code, response.json()["code"]) == (
+        409, "STORED_ARTIFACT_PAYLOAD_INVALID"
+    )
+    assert "sub_graph:nested@1" in response.text
+    assert "SENTINEL-3f9a" not in response.text

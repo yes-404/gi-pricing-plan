@@ -139,6 +139,10 @@ PAYABLE: Final = "payable_premium_minor"
 
 EFFECTIVE_FROM: Final = "2020-01-01"
 BEFORE_EFFECTIVE_FROM: Final = "2019-06-01"
+#: The setting the demo pins in its own environment (`03` FR-259): at 1 every quoted score writes
+#: its trace, so the journey's row count is the same on every run. The product default (0.01) is
+#: untouched.
+TRACE_SAMPLE_RATE_KEY: Final = "rating.trace_sample_rate"
 #: One region's loading rises to 1.05 on this date, after every golden and demo quote date; a
 #: quote on a later date in that region is the earlier premium x 1.05 (the multiply is observable).
 LOADING_RISES_ON: Final = "2027-01-01"
@@ -1207,6 +1211,41 @@ class _Journey:
         self.skip("D9")
 
     # -- Deploy and the served quote -------------------------------------------------------
+    def trace_rate(self) -> Any:
+        """The effective `rating.trace_sample_rate` of the prod environment, as reported."""
+        listed = self.req("S1", "admin", "GET", "/environments/prod/settings", expect=200)
+        return next(r["effective_value"] for r in listed if r["key"] == TRACE_SAMPLE_RATE_KEY)
+
+    def set_trace_rate(self, value: Any) -> None:
+        self.req(
+            "S1",
+            "admin",
+            "PUT",
+            "/environments/prod/settings",
+            expect=200,
+            json={"values": {TRACE_SAMPLE_RATE_KEY: value}},
+        )
+
+    def with_trace_rate_pinned(self, body: Callable[[], None]) -> None:
+        """Run `body` with every quoted score in the prod environment writing its trace, so the
+        row count of a run does not depend on a 1 % roll, then put the rate back to the value it
+        had (two audited calls through the settings route; the value, not the layer it came from,
+        is put back: the route has no unset). When `body` fails the restore is still tried, and
+        its own failure is logged without hiding the step's."""
+        found = self.trace_rate()
+        self.set_trace_rate(1.0)
+        try:
+            body()
+        except BaseException:
+            # The step's own failure is the one the caller must see: a restore that fails too is
+            # reported beside it, never in place of it.
+            try:
+                self.set_trace_rate(found)
+            except Exception as restore:
+                self.log(f"  S1   the trace rate could not be put back to {found!r}: {restore}")
+            raise
+        self.set_trace_rate(found)
+
     def deploy_and_score(self) -> None:
         ref = f"rating_version:{self.rv3['slug']}@{self.rv3['version']}"
         for env in ("dev", "uat"):
@@ -1247,6 +1286,9 @@ class _Journey:
                 raise JourneyStepFailed("DEP", "NOT_LISTED")
         self.done("DEP", "dev, uat, then prod through a decided Deployment Request (FR-429)")
 
+        self.with_trace_rate_pinned(self.score_prod)
+
+    def score_prod(self) -> None:
         account = self.req(
             "S1",
             "admin",

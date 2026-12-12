@@ -52,6 +52,7 @@ __all__ = [
     "safe_error_detail",
     "safe_error_text",
     "safe_exc_info",
+    "safe_field_path",
     "safe_validation_message",
 ]
 
@@ -144,6 +145,25 @@ def _safe_location(loc: tuple[int | str, ...], declared: frozenset[str]) -> str:
         for part in loc
     ]
     return ".".join(parts).replace(".[", "[") or "<root>"
+
+
+def safe_field_path(loc: tuple[int | str, ...]) -> str:
+    """The path a 422 names for one failing field, with no submitted dictionary key in it.
+
+    `loc` is a pydantic error location whose first segment is the part of the request it came
+    from (`body`, `query`, ...). That segment is dropped. In a `body` location a name that no
+    loaded model declares is a key the sender chose (a column name in a data dictionary, an
+    unknown extra key) and is shown as `<key>`; a declared name is kept. A list index stays a
+    dotted integer (`edits.0.relativity`), the form the rate-table editor parses. A `query`,
+    `path` or `header` location names a parameter the route declares, so it is kept whole.
+    """
+    source, rest = loc[0], loc[1:]
+    if source != "body":
+        return ".".join(str(part) for part in rest) or str(source)
+    declared = _declared_field_names()
+    return ".".join(
+        str(part) if isinstance(part, int) or part in declared else "<key>" for part in rest
+    ) or str(source)
 
 
 def safe_validation_message(error: Mapping[str, Any]) -> str | None:

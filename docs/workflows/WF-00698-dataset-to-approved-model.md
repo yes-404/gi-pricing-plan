@@ -127,7 +127,7 @@ possible. Before this point it was not, and there was no way to make it so.
 | Analyst tries to fit on a `draft` version | `DATASET_NOT_VALIDATED` — no override exists | `01` §1.3 |
 | GLM fails to converge | `GLM_DID_NOT_CONVERGE` with suspect factors named; not retried (deterministic failure) | `02` FR-115, `07` FR-403 |
 | GBM early stopping without a holdout | `EARLY_STOPPING_REQUIRES_HOLDOUT` | `02` FR-124 |
-| GBM submitted without a transparency artifact | `TRANSPARENCY_ARTIFACT_REQUIRED` at submission | `02` R3 |
+| GBM submitted without a transparency artifact | `EVIDENCE_INCOMPLETE` at submission | `02` R3 |
 | A rule set change later fails the version | Version returns to `draft`; every model fitted on it is flagged `dataset_invalidated` and cannot advance to `approved` | `01` FR-53, `02` FR-205 |
 | Fit exceeds its memory budget | Job terminated with `JOB_RESOURCE_BUDGET_EXCEEDED` naming the budget, not an opaque OOM kill | `07` FR-412 |
 

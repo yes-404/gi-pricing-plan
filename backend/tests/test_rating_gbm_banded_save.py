@@ -56,6 +56,7 @@ def _gbm_row(factors: tuple[Factor, ...]) -> Any:
         factors=tuple(factor.id for factor in factors),
     )
     return SimpleNamespace(
+        model_family_slug=spec.model_family_slug, version=1,
         spec=spec.model_dump(mode="json"),
         fit_result={
             "model_type": "xgboost",
@@ -71,6 +72,7 @@ def _glm_row(factors: tuple[Factor, ...]) -> Any:
         factors=tuple(factor.id for factor in factors), family="gamma", link="log",
     )
     return SimpleNamespace(
+        model_family_slug=spec.model_family_slug, version=1,
         spec=spec.model_dump(mode="json"),
         fit_result={
             "model_type": "glm",

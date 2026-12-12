@@ -76,7 +76,13 @@ from app.platform import settings as settings_service
 from app.platform import shadow as shadow_service
 from app.platform import traces as traces_service
 from app.platform.blobs import BlobStore, to_ref
-from app.platform.bundle_hydration import hydrate
+from app.platform.bundle_hydration import (
+    hydrate,
+    judged_bundle_metadata,
+    load_stored_bundle,
+    stored_bytes_unreadable,
+    verify_prepare_digest,
+)
 from app.platform.bundle_slot import BundleSlot
 from app.platform.deployment_switch import LiveRefs, SwitchMessage
 from app.platform.safe_exception import safe_job_exc_info
@@ -93,7 +99,6 @@ from model_schema import (
     ScoreComparison,
     ScoringResult,
 )
-from pricing_core.rating.compile import Bundle
 from pricing_core.rating.runtime import CompiledBundle
 from pricing_core.rating.score import decimals_as_floats, score_one
 from pricing_core.rating.trace_diff import diff_traces
@@ -261,7 +266,7 @@ def _required_ref(ctx: QuoteContext, live_ref: ArtifactRef | None = None) -> Art
 
 def _serving_ref(
     live_refs: LiveRefs, caller: Caller, ctx: QuoteContext
-) -> tuple[ArtifactRef, UUID | None]:
+) -> tuple[ArtifactRef, UUID | None, str | None]:
     """The ref to score and the Deployment that serves it, resolved together and once.
 
     `live` is this process's own reference (`platform.deployment_switch.LiveRefs`), read once
@@ -287,10 +292,9 @@ def _serving_ref(
         else None
     )
     ref = _required_ref(ctx, ArtifactRef.parse(entry.rating_version_ref) if entry else None)
-    served_by = (
-        entry.deployment_id if entry is not None and entry.rating_version_ref == str(ref) else None
-    )
-    return ref, served_by
+    if entry is None or entry.rating_version_ref != str(ref):
+        return ref, None, None
+    return ref, entry.deployment_id, entry.bundle_hash
 
 
 def _names_no_version(ctx: QuoteContext) -> bool:
@@ -370,7 +374,11 @@ async def _shadow_score(
     precedent, sanitised because the failing call carries the quote context, NFR-499)."""
     try:
         compiled = await _compiled_for(
-            database, blob_store, slot, database=database, workspace_id=workspace_id,
+            database,
+            blob_store,
+            slot,
+            database=database,
+            workspace_id=workspace_id,
             ref=candidate_ref,
         )
         options = (ctx.options or QuoteContextOptions()).model_copy(
@@ -444,9 +452,49 @@ async def _fetch_bundle(
     workspace_id: UUID,
     ref: ArtifactRef,
     requester: Principal | None = None,
+    deployment_hash: str | None = None,
 ) -> CompiledBundle:
-    """Resolve a ref to its hydrated `CompiledBundle`: one metadata read, then either a
-    slot hit or the blob store (RL-921,
+    """The hydrated bundle for `ref` (`_fetch_held` without the digest)."""
+    compiled, _digest = await _fetch_held(
+        source,
+        blob_store,
+        slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+        deployment_hash=deployment_hash,
+    )
+    return compiled
+
+
+async def _read_row(
+    source: Database | AsyncSession, *, workspace_id: UUID, ref: ArtifactRef
+) -> Any:
+    """The version's `bundle` metadata as the row holds it: the one read whose failure degrades
+    (`_compiled_held_for`). Nothing is judged here; `judged_bundle_metadata` judges it after the
+    guard."""
+    async with reading(source) as session:
+        row = await rating_versions_service.resolve_rating_version_ref(
+            session, workspace_id=workspace_id, ref=ref
+        )
+        return row.bundle
+
+
+async def _fetch_held(
+    source: Database | AsyncSession,
+    blob_store: BlobStore,
+    slot: BundleSlot,
+    *,
+    database: Database,
+    workspace_id: UUID,
+    ref: ArtifactRef,
+    requester: Principal | None = None,
+    deployment_hash: str | None = None,
+    row: dict[str, Any] | None = None,
+) -> tuple[CompiledBundle, str]:
+    """Resolve a ref to its hydrated `CompiledBundle` **and the payload digest it is held
+    under**: one metadata read, then either a slot hit or the blob store (RL-921,
     `docs/plans/2026-08-30-w11-reopen-hooks-and-bundle-resolution-rulings.md`).
 
     The blob key lives on the version's own metadata (RL-915), so this is a single
@@ -454,13 +502,14 @@ async def _fetch_bundle(
     would put an un-indexed JSONB lookup inside NFR-489's budget and, worse, decide
     *which* compiled artifact a version is inside a query nobody had to defend.
 
-    **The content hash is read from that same row and checked against the slot before the
-    blob is touched at all.** RL-921 found `compile_rating_version` already writes
-    `content_hash` into `row.bundle` and this function used to discard it, paying the blob
+    **The content hash and the payload digest are read from that same row and checked against
+    the slot, as a pair (FR-243, ADR-2178), before the blob is touched at all.** RL-921 found
+    `compile_rating_version` already writes `content_hash` into `row.bundle` and this function
+    used to discard it, paying the blob
     primary-key lookup, a ~2 MB object-store read and a full `Bundle.model_validate_json`
     on every request even when this worker already holds the exact bundle that hash names.
-    **This carries zero staleness window** — unlike `slot.hash_for(ref)` (used only in
-    `_compiled_for`'s degradation branch below), the hash checked here was re-derived from
+    **This carries zero staleness window** — unlike `slot.held_for(workspace_id, ref)` (used only in
+    `_compiled_held_for`'s degradation branch), the hash checked here was re-derived from
     the authoritative row on *this* call, never served from a memo of an earlier one. A
     slot hit still calls `slot.put` to refresh the ref→hash memo `_compiled_for`'s
     degradation path depends on; a miss falls through to the blob read exactly as before.
@@ -470,40 +519,57 @@ async def _fetch_bundle(
     `database` is always the `Database`: a refused bundle's Audit Event is written in its own
     transaction there (`bundle_hydration.hydrate`, FD-1495 B1), and the only path that puts a
     bundle into `slot` is this function's, so the slot holds only what passed the guard.
+
+    **The digest is returned with the bundle, from the row this call read.** A caller that
+    needs it (the batch Job's scratch key, PREPARE's comparison) takes it from here and never
+    asks the slot's ref memo afterwards: another request's eviction between the `put` and that
+    question would drop the memo and leave the bundle without its digest (#1947, `07` §5.1).
     """
+    metadata = row or judged_bundle_metadata(
+        await _read_row(source, workspace_id=workspace_id, ref=ref), ref
+    )
+    content_hash: str | None = metadata.get("content_hash")
+    blob_sha256: str = metadata["blob_sha256"]
+    if content_hash is not None:
+        compiled = slot.get(workspace_id, content_hash, blob_sha256)
+        if compiled is not None:
+            slot.put(workspace_id, ref, compiled, blob_sha256)
+            return compiled, blob_sha256
+
+    # The row is in hand and names a pair this process does not hold: the stored bytes are read,
+    # and a failure to read them refuses. A held bundle of another pair never answers.
     async with reading(source) as session:
-        row = await rating_versions_service.resolve_rating_version_ref(
-            session, workspace_id=workspace_id, ref=ref
-        )
-        metadata = row.bundle or {}
-        content_hash = metadata.get("content_hash")
-        blob_sha256 = metadata.get("blob_sha256")
-        if not blob_sha256:
-            raise PlatformError(
-                "BUNDLE_COMPILE_FAILED",
-                "Rating version is not compiled",
-                409,
-                f"{ref} has no compiled bundle to score against. Compile it first.",
+        try:
+            blob_row = await session.get(BlobRow, blob_sha256)
+            if blob_row is None:
+                raise PlatformError(
+                    "BUNDLE_COMPILE_FAILED",
+                    "Compiled bundle is missing",
+                    409,
+                    f"{ref}'s compiled bundle is no longer in the blob store.",
+                )
+            payload = await blob_store.read(to_ref(blob_row))
+        except PlatformError:
+            raise
+        except Exception as exc:
+            _log.error(
+                "the stored bundle's bytes could not be read",
+                extra={"rating_version_ref": str(ref), "error_class": type(exc).__name__},
             )
+            raise stored_bytes_unreadable(ref) from exc
 
-        if content_hash is not None:
-            compiled = slot.get(content_hash)
-            if compiled is not None:
-                slot.put(ref, compiled)
-                return compiled
-
-        blob_row = await session.get(BlobRow, blob_sha256)
-        if blob_row is None:
-            raise PlatformError(
-                "BUNDLE_COMPILE_FAILED",
-                "Compiled bundle is missing",
-                409,
-                f"{ref}'s compiled bundle is no longer in the blob store.",
-            )
-        payload = await blob_store.read(to_ref(blob_row))
-
-    bundle = Bundle.model_validate_json(payload)
-    compiled = slot.get(bundle.content_hash)
+    bundle = await load_stored_bundle(
+        payload,
+        payload_sha256=blob_sha256,
+        recorded=content_hash,
+        deployment=deployment_hash,
+        slot=slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+    )
+    compiled = slot.get(workspace_id, bundle.content_hash, blob_sha256)
     if compiled is None:
         compiled = await hydrate(
             bundle,
@@ -512,9 +578,10 @@ async def _fetch_bundle(
             workspace_id=workspace_id,
             ref=ref,
             requester=requester,
+            payload_sha256=blob_sha256,
         )
-    slot.put(ref, compiled)
-    return compiled
+    slot.put(workspace_id, ref, compiled, blob_sha256)
+    return compiled, blob_sha256
 
 
 async def hydrate_for_switch(
@@ -523,13 +590,14 @@ async def hydrate_for_switch(
     """PREPARE's hydration (`PL-1766` D5.9): load the bundle a Deployment names into this
     process's slot, and refuse (so the process does not acknowledge) when what was loaded is
     not the bundle the Deployment recorded."""
-    compiled = await _fetch_bundle(
+    compiled, digest = await _fetch_held(
         database,
         blob_store,
         slot,
         database=database,
         workspace_id=message.workspace_id,
         ref=ArtifactRef.parse(message.rating_version_ref),
+        deployment_hash=message.bundle_hash,
     )
     if f"sha256:{compiled.content_hash.removeprefix('sha256:')}" != message.bundle_hash:
         raise PlatformError(
@@ -539,6 +607,18 @@ async def hydrate_for_switch(
             f"{message.rating_version_ref} hydrated to {compiled.content_hash}, but the "
             f"Deployment records {message.bundle_hash}.",
         )
+    # `_fetch_held` returns the digest the bundle is held under, the row's: the process
+    # acknowledges only when that is the digest PREPARE names.
+    ref = ArtifactRef.parse(message.rating_version_ref)
+    await verify_prepare_digest(
+        held=digest,
+        named=message.payload_sha256,
+        content_hash=compiled.content_hash,
+        slot=slot,
+        database=database,
+        workspace_id=message.workspace_id,
+        ref=ref,
+    )
 
 
 async def _compiled_for(
@@ -550,38 +630,67 @@ async def _compiled_for(
     workspace_id: UUID,
     ref: ArtifactRef,
     requester: Principal | None = None,
+    deployment_hash: str | None = None,
 ) -> CompiledBundle:
-    """The hydrated bundle for `ref`, degrading to the slot when metadata storage is down.
+    """The hydrated bundle for `ref` (`_compiled_held_for` without the digest)."""
+    compiled, _digest = await _compiled_held_for(
+        source,
+        blob_store,
+        slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+        deployment_hash=deployment_hash,
+    )
+    return compiled
+
+
+async def _compiled_held_for(
+    source: Database | AsyncSession,
+    blob_store: BlobStore,
+    slot: BundleSlot,
+    *,
+    database: Database,
+    workspace_id: UUID,
+    ref: ArtifactRef,
+    requester: Principal | None = None,
+    deployment_hash: str | None = None,
+) -> tuple[CompiledBundle, str]:
+    """The hydrated bundle for `ref` and the payload digest it is held under, degrading to the
+    slot when metadata storage is down.
 
     NFR-497 requires degradation to *"the last-known-good cached bundle if metadata
     storage is unavailable"*, and the slot's ref-to-hash memo is what makes that reachable:
     the request carries a ref, and ref to hash is itself a metadata read.
 
-    **Only an unexpected failure degrades.** A `PlatformError` is a *decided* answer — the
-    store was reachable and said the version does not exist, or is not compiled — and
-    serving a held bundle over a decided refusal would be answering a question the caller
-    did not ask. A raw exception means the store failed to answer at all, and that is the
-    condition the requirement names. A ref this worker has never resolved is refused either
-    way: serving one would not be degradation, it would be invention.
+    **Only a failed read of the row degrades.** A `PlatformError` is a *decided* answer and is
+    raised. Once the row is in hand a held bundle serves only when it is the row's pair (a slot
+    hit); otherwise the stored bundle is loaded or the request is refused, and any other failure
+    is raised. A ref this worker has never resolved is refused either way: serving one would not
+    be degradation, it would be invention.
     """
     try:
-        return await _fetch_bundle(
-            source,
-            blob_store,
-            slot,
-            database=database,
-            workspace_id=workspace_id,
-            ref=ref,
-            requester=requester,
-        )
+        metadata = await _read_row(source, workspace_id=workspace_id, ref=ref)
     except PlatformError:
         raise
     except Exception:
-        held_hash = slot.hash_for(ref)
-        compiled = slot.get(held_hash) if held_hash is not None else None
-        if compiled is None:
+        held = slot.held_for(workspace_id, ref)
+        compiled = slot.get(workspace_id, *held) if held is not None else None
+        if held is None or compiled is None:
             raise
-        return compiled
+        return compiled, held[1]
+    return await _fetch_held(
+        source,
+        blob_store,
+        slot,
+        database=database,
+        workspace_id=workspace_id,
+        ref=ref,
+        requester=requester,
+        deployment_hash=deployment_hash,
+        row=judged_bundle_metadata(metadata, ref),
+    )
 
 
 def _as_platform_error(exc: ValueError) -> PlatformError | None:
@@ -645,10 +754,11 @@ async def score(
     A decline is **not** an error: `build_scoring_result` sets `outcome = "declined"` with a
     populated ladder, and FR-256 makes that a 200.
     """
-    ref, deployment_id = _serving_ref(live_refs, caller, ctx)
+    ref, deployment_id, deployment_hash = _serving_ref(live_refs, caller, ctx)
     routed = await _routed(session, settings, caller, ctx)
     if routed is not None:
         ref, deployment_id = routed
+        deployment_hash = None
     compiled = await _compiled_for(
         session,
         blob_store,
@@ -657,6 +767,7 @@ async def score(
         workspace_id=caller.workspace_id,
         ref=ref,
         requester=caller.principal,
+        deployment_hash=deployment_hash,
     )
     trace = ctx.options.trace if ctx.options is not None else False
     # `score_one` refuses a context without `options.rating_version_ref` and reads the ref it

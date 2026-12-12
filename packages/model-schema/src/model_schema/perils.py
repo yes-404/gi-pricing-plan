@@ -43,7 +43,12 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from model_schema.input_free import InputFreeError, identifier
-from model_schema.money import DecimalStr, MoneyMinor, SchemaDecimal
+from model_schema.money import (
+    MONEY_MINOR_FLOAT_EXACT_MAX,
+    DecimalStr,
+    MoneyMinor,
+    SchemaDecimal,
+)
 from model_schema.refs import ArtifactRef, BlobRef, Slug
 
 __all__ = [
@@ -161,7 +166,12 @@ class LargeLossTreatment(BaseModel):
 
     #: `separate_model`
     excess_model: ArtifactRef | None = None
-    attachment_minor: MoneyMinor | None = None
+    #: Greater than 0 and at most `MONEY_MINOR_FLOAT_EXACT_MAX`, as on `LossTreatment`
+    #: (FR-127 as amended 2026-12-04, item 1).
+    attachment_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
+    #: `separate_model` only: the width of the layer, equal to the excess model's own limit
+    #: (FR-189 as amended 2026-12-04, item 2); absent, the layer has no top.
+    limit_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
 
     #: `flat_loading`
     loading_factor: DecimalStr | None = None
@@ -187,6 +197,7 @@ class LargeLossTreatment(BaseModel):
             "restoration_loading",
             "excess_model",
             "attachment_minor",
+            "limit_minor",
             "loading_factor",
             "evidence_blob",
         )
@@ -199,12 +210,20 @@ class LargeLossTreatment(BaseModel):
                     "loading_factor or evidence_blob is unset"
                 )
         for name in parameters:
-            if name not in needed and getattr(self, name) is not None:
+            optional = name == "limit_minor" and self.kind is LargeLossKind.SEPARATE_MODEL
+            if name not in needed and not optional and getattr(self, name) is not None:
                 raise InputFreeError(
                     "a large-loss treatment sets a parameter its kind does not read (cap_minor, "
-                    "restoration_loading, excess_model, attachment_minor, loading_factor or "
-                    "evidence_blob); a parameter that is read by nothing reads as one that is"
+                    "restoration_loading, excess_model, attachment_minor, limit_minor, "
+                    "loading_factor or evidence_blob); a parameter that is read by nothing "
+                    "reads as one that is"
                 )
+        if (self.attachment_minor is not None and self.limit_minor is not None
+                and self.attachment_minor + self.limit_minor > MONEY_MINOR_FLOAT_EXACT_MAX):
+            raise InputFreeError(
+                "attachment_minor plus limit_minor is above the largest integer a float64 "
+                "holds exactly (FR-127): the top of the layer would compare unequal to itself"
+            )
         if self.restoration_loading is not None and self.restoration_loading < 1:
             raise InputFreeError(
                 "restoration_loading is below 1. Restoration puts the capped mean back (FR-189); "
@@ -297,6 +316,50 @@ class ReconciledPeril(BaseModel):
     peril: PerilCode
     large_loss_kind: LargeLossKind
     modelled_burning_cost: MoneyMinor = Field(ge=0)
+    #: `separate_model` only (FR-128, FR-189; Work #1507 slice 5): the base part and the excess
+    #: model's part, each rounded from its own unrounded mean, so they need not sum to
+    #: `modelled_burning_cost`; the layer they were cut at beside them; and the holdout's
+    #: observed experience cut at the same layer by the average claim, absent where the
+    #: observed column is not this peril's alone.
+    base_modelled_burning_cost: MoneyMinor | None = Field(default=None, ge=0)
+    excess_modelled_burning_cost: MoneyMinor | None = Field(default=None, ge=0)
+    attachment_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
+    limit_minor: MoneyMinor | None = Field(default=None, gt=0, le=MONEY_MINOR_FLOAT_EXACT_MAX)
+    observed_below_attachment: MoneyMinor | None = Field(default=None, ge=0)
+    observed_above_attachment: MoneyMinor | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _the_parts_belong_to_a_separate_model_peril(self) -> Self:
+        parts = (
+            self.base_modelled_burning_cost,
+            self.excess_modelled_burning_cost,
+            self.attachment_minor,
+        )
+        layer_only = (
+            self.limit_minor,
+            self.observed_below_attachment,
+            self.observed_above_attachment,
+        )
+        if self.large_loss_kind is LargeLossKind.SEPARATE_MODEL:
+            if any(value is None for value in parts):
+                raise InputFreeError(
+                    "a separate_model peril states its base part, its excess part and its "
+                    "attachment (FR-128); one of base_modelled_burning_cost, "
+                    "excess_modelled_burning_cost or attachment_minor is unset"
+                )
+            if (self.observed_below_attachment is None) != (
+                self.observed_above_attachment is None
+            ):
+                raise InputFreeError(
+                    "observed_below_attachment and observed_above_attachment are stated "
+                    "together or not at all (FR-128)"
+                )
+        elif any(value is not None for value in (*parts, *layer_only)):
+            raise InputFreeError(
+                "only a separate_model peril states base and excess parts, a layer or an "
+                "observed split (FR-128); a figure read by nothing reads as one that is"
+            )
+        return self
 
 
 class Reconciliation(BaseModel):

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only sweep of stored Rating Version bundles for a `control`-intent operand (FD-1495 B1).
+"""Read-only sweep of stored Rating Version bundles for a `control`-intent operand (FD-1495 B1)
+and for a loss treatment that does not agree (ADR-2179).
 
     uv run python scripts/sweep-stored-bundles.py [--dsn DSN] [--workspace UUID]
 
@@ -8,25 +9,30 @@ Run it BEFORE upgrading to the build that refuses such a bundle at load (`load_b
 produce): it names every stored version that build will refuse, so an
 operator knows which versions need a NEW version (a compiled version is never mutated).
 
-Each version with a stored bundle gets both halves of the check:
+Each version with a stored bundle gets three halves of the check:
 
 * **load**: the stored Bundle through `load_bundle`, the exact call that will refuse it;
 * **keys / gbm**: the version's pins re-resolved through `check_rateable_intent`, for the rate
-  table keys and the GBM features a Bundle does not carry.
+  table keys and the GBM features a Bundle does not carry;
+* **loss**: the stored Bundle through `check_bundle_loss_treatments`, the compile check that a
+  model with a loss treatment is reached only through a Peril Structure that states the same
+  treatment (`02` FR-127, FR-189; `03` FR-240). It is not a load guard: a version it lists keeps
+  loading and pricing as it did, and each listed version is reissued as a new version.
 
 Output, in this order (a zero over an empty corpus is vacuous, so the denominators come first):
 
     versions: N            every Rating Version read
     with a bundle: M       those whose row names a bundle (a content hash)
     checked: K             those whose bundle was read and checked (M minus unreadable)
-    OFFENDER <ref> status=<s> hash=<h> half=<load|keys> <refusal text>   (one per offender)
+    OFFENDER <ref> status=<s> hash=<h> half=<load|keys|loss> <refusal text>   (one per half)
     UNREADABLE <ref> status=<s> hash=<h> <why>                           (one per version)
     unreadable: U
-    offenders: J
+    offenders: J           versions with an OFFENDER line (each version counted once)
 
-Exit code: 0 = every version with a bundle was checked and none offends; 1 = an offender; 2 = a
-version whose bundle could not be read (fail closed: an unchecked version is not a clean one;
-wins over 1); 64 = usage. One read-only transaction; nothing is written.
+Exit code: 0 = every version with a bundle was checked and none offends; 1 = an offender (kept and
+counted even when a later half of the check could not run for it: the failure is reported as
+UNREADABLE beside it); 2 = nothing offends but a version could not be read (fail closed: an
+unchecked version is not a clean one); 64 = usage. One read-only transaction; nothing is written.
 """
 
 from __future__ import annotations
@@ -37,7 +43,8 @@ import sys
 from collections.abc import Callable
 from typing import Any, TextIO
 
-from pricing_core.rating.compile import Bundle
+from pricing_core.modelling.loss_treatment import ROUTE_CODES
+from pricing_core.rating.compile import Bundle, check_bundle_loss_treatments
 from pricing_core.rating.runtime import load_bundle
 from pricing_core.safe_error import CodedError
 
@@ -66,6 +73,7 @@ def sweep(
     with_bundle = [v for v in versions if v["bundle_hash"] is not None or v["bundle"] is not None]
     offenders: list[str] = []
     unreadable: list[str] = []
+    offending_versions = 0
     for each in with_bundle:
         where = f"{each['slug']}@{each['version']} status={each['status']}"
         row_hash = each["bundle_hash"]
@@ -81,38 +89,52 @@ def sweep(
                 f"UNREADABLE {where} hash={row_hash} not a Bundle ({type(exc).__name__})"
             )
             continue
-        hit = None
+        hit: tuple[str, str] | None = None
+        loss_hit: tuple[str, str] | None = None
+        failure: str | None = None
         try:
             load_bundle(bundle)
         except CodedError as exc:
             text = _refusal(exc)
             if text is None:
-                unreadable.append(
-                    f"UNREADABLE {where} hash={row_hash} {str(exc).partition(':')[0]}"
-                )
-                continue
-            hit = ("load", text)
+                failure = str(exc).partition(":")[0]
+            else:
+                hit = ("load", text)
+        try:
+            check_bundle_loss_treatments(bundle)
+        except CodedError as exc:
+            code, _, text = str(exc).partition(": ")
+            if code in ROUTE_CODES:
+                loss_hit = ("loss", f"{code} {text}")
+            else:
+                failure = failure or code
+        except Exception as exc:
+            failure = failure or f"loss check failed ({type(exc).__name__})"
         if hit is None and intent_check is not None:
             try:
                 text = intent_check(each)
             except Exception as exc:
-                unreadable.append(
-                    f"UNREADABLE {where} hash={row_hash} re-resolution failed "
-                    f"({type(exc).__name__})"
-                )
-                continue
-            if text is not None:
-                hit = ("keys", text)
-        if hit is not None:
-            offenders.append(f"OFFENDER {where} hash={row_hash} half={hit[0]} {hit[1]}")
+                failure = failure or f"re-resolution failed ({type(exc).__name__})"
+            else:
+                if text is not None:
+                    hit = ("keys", text)
+        # An offender already found is kept when a later half could not run: it is printed and
+        # counted, and the failure is reported beside it.
+        found_here = [f for f in (hit, loss_hit) if f is not None]
+        for half, refusal in found_here:
+            offenders.append(f"OFFENDER {where} hash={row_hash} half={half} {refusal}")
+        if found_here:
+            offending_versions += 1
+        if failure is not None:
+            unreadable.append(f"UNREADABLE {where} hash={row_hash} {failure}")
     print(f"versions: {len(versions)}", file=out)
     print(f"with a bundle: {len(with_bundle)}", file=out)
     print(f"checked: {len(with_bundle) - len(unreadable)}", file=out)
     for line in (*offenders, *unreadable):
         print(line, file=out)
     print(f"unreadable: {len(unreadable)}", file=out)
-    print(f"offenders: {len(offenders)}", file=out)
-    return 2 if unreadable else (1 if offenders else 0)
+    print(f"offenders: {offending_versions}", file=out)
+    return 1 if offenders else (2 if unreadable else 0)
 
 
 async def _read_versions(dsn: str | None, workspace: str | None) -> list[dict[str, Any]]:

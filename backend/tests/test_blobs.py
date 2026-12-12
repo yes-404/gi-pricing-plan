@@ -192,6 +192,7 @@ async def test_retaining_a_missing_blob_is_a_typed_error(database: Database) -> 
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_defaults_to_dry_run_and_deletes_nothing(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
@@ -214,16 +215,24 @@ async def test_gc_defaults_to_dry_run_and_deletes_nothing(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_spares_a_referenced_blob(
-    database: Database, owner_database: Database, blob_store: BlobStore, workspace_id, principal
+    database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
-    """Negative: collecting a referenced blob deletes a dataset someone still points at."""
+    """Negative: collecting a referenced blob deletes a dataset someone still points at.
+
+    The blob is named the way a writer of a blob-in-a-blob names it: its parent is put and the
+    edge is recorded with `record_edges`, in the same transaction. An aged blob that no place
+    names is one the collector holds (`BLOB_GC_UNNAMED_BLOB`), which is not what this test is about.
+    """
     async with database.unit_of_work() as session:
         ref = await blob_store.put(session, unique(b"still referenced"), "text/plain")
+        parent = await blob_store.put(session, unique(b"its referrer"), "text/plain")
+        await blobs.record_edges(session, parent.sha256, [ref.sha256])
     await _age_blob(database, ref.sha256, days=60)
 
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert ref.sha256 not in report.deleted
@@ -232,8 +241,9 @@ async def test_gc_spares_a_referenced_blob(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_spares_a_young_unreferenced_blob(
-    database: Database, owner_database: Database, blob_store: BlobStore, workspace_id, principal
+    database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
     """A blob exists before the artifact that references it — the grace period is that gap."""
     async with database.unit_of_work() as session:
@@ -241,7 +251,7 @@ async def test_gc_spares_a_young_unreferenced_blob(
         await blobs.release(session, ref.sha256)
 
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert ref.sha256 not in report.deleted
@@ -250,18 +260,19 @@ async def test_gc_spares_a_young_unreferenced_blob(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_gc_deletes_an_old_unreferenced_blob_and_audits_it(
-    database: Database, owner_database: Database, blob_store: BlobStore, workspace_id, principal
+    database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:
-    """The sweep deletes, and the census grants the application role no DELETE on `blobs`
-    (OQ-1943: which role runs FR-420 garbage collection), so it runs on the owner."""
+    """The sweep deletes, as the application's login role: the row delete goes through the
+    owner-owned definer function (#1550 (c)), since the role has no DELETE on `blobs`."""
     async with database.unit_of_work() as session:
         ref = await blob_store.put(session, unique(b"collect me"), "text/plain")
         await blobs.release(session, ref.sha256)
     await _age_blob(database, ref.sha256, days=60)
 
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert ref.sha256 in report.deleted

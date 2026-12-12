@@ -31,6 +31,7 @@ from test_rating_score import _compiled
 from test_rating_score_batch import _contexts, _ctx_to_row
 
 from model_schema.input_free import InputFreeError, identifier
+from pricing_core import safe_error
 from pricing_core.rating.score import _batch_error_code, score_batch
 from pricing_core.safe_error import (
     _AUTHORED_TEXT,
@@ -491,3 +492,32 @@ def test_an_expression_error_keeps_its_text_and_its_position() -> None:
     assert safe_error_detail(ExpressionError("no position")) == "no position"
     # A library error with the same message shape is still reduced to its type.
     assert safe_error_detail(ValueError("'+' is refused")) == ""
+
+
+# The two models give the names `edits`, `data_dictionary` and `relativity` a declaring model,
+# as the request models of the real routes do.
+class _Entry(BaseModel):
+    relativity: int = 0
+
+
+class _Edits(BaseModel):
+    edits: list[_Entry] = []
+    data_dictionary: dict[str, _Entry] = {}
+
+
+@pytest.mark.req("NFR-499")
+def test_a_422_field_path_drops_the_source_masks_a_body_key_and_keeps_a_declared_name() -> None:
+    assert safe_error.safe_field_path(("body", "data_dictionary", _SENTINEL, "relativity")) == (
+        "data_dictionary.<key>.relativity"
+    )
+    assert safe_error.safe_field_path(("body", "data_dictionary", _SENTINEL + "-extra")) == (
+        "data_dictionary.<key>"
+    )
+
+
+@pytest.mark.req("NFR-499")
+def test_a_422_field_path_keeps_a_list_index_dotted_and_a_non_body_name_whole() -> None:
+    assert safe_error.safe_field_path(("body", "edits", 0, "relativity")) == "edits.0.relativity"
+    assert safe_error.safe_field_path(("query", "limit")) == "limit"
+    assert safe_error.safe_field_path(("path", "slug")) == "slug"
+    assert safe_error.safe_field_path(("body",)) == "body"

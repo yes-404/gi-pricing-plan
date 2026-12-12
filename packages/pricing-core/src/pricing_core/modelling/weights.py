@@ -26,6 +26,7 @@ import numpy.typing as npt
 import polars as pl
 
 from model_schema import ModelSpecCommon, ResponseKind
+from pricing_core.modelling.loss_treatment import recovered_amounts
 
 #: The platform error code for a weight column that cannot be fitted on (`02` §5.1).
 WEIGHT_INVALID_CODE = "DECLARED_WEIGHT_INVALID"
@@ -46,6 +47,21 @@ class WeightExclusion:
     #: Rows removed because the response is unknown (FR-111, SL-1543): `None` when the spec
     #: is not a `claim_severity` fit, where the rule does not apply.
     excluded_unknown: int | None = None
+    #: Rows removed because their average claim is at or below an `excess` attachment (FR-127
+    #: item 3): `None` unless the spec is an `excess` severity fit.
+    excluded_at_or_below_attachment: int | None = None
+    #: Rows, of those kept, whose claim count exceeds 1 under an `excess` treatment: the layer
+    #: of such a row is the layer of its average claim, an approximation an approver is told of
+    #: (FR-127 item 4). `None` where the rule does not apply or its column is not in the frame.
+    multi_claim_rows: int | None = None
+    #: Rows, of those kept, whose burning-cost response times exposure is further than 1e-6 from an
+    #: integer of minor units under an `excess` treatment: rounded and counted, never silently
+    #: (FR-127 item 3). `None` where the rule does not apply.
+    non_integer_amount_rows: int | None = None
+    #: Rows, of those otherwise kept, whose average claim is above a `spliced` splice point: left
+    #: out of the lower part's fit and counted (FR-127 item 2). `None` unless the spec is a
+    #: `spliced` severity fit.
+    excluded_above_splice_point: int | None = None
 
     def take(self, array: np.ndarray | None) -> np.ndarray | None:
         """`array` restricted to the kept rows; `None` stays `None`.
@@ -87,12 +103,87 @@ def _exclude(
         unknown_rows = keep & null
         unknown = int(np.count_nonzero(unknown_rows))
         keep = keep & ~null
+    below: int | None = None
+    above: int | None = None
+    treatment = spec.loss_treatment
+    if (
+        treatment.kind == "spliced"
+        and spec.response is ResponseKind.CLAIM_SEVERITY
+        and spec.response_column in data.columns
+    ):
+        # FR-127 item 2: the lower part of a splice is fitted on the rows whose average claim is at
+        # or below the splice point; the rows above it are the other two parts' (the probability
+        # model's observations, the upper model's population).
+        average_claim = data[spec.response_column].cast(pl.Float64).to_numpy()
+        with np.errstate(invalid="ignore"):
+            over = keep & (average_claim > float(treatment.attachment_minor or 0))
+        above = int(np.count_nonzero(over))
+        keep = keep & ~over
+    if (
+        treatment.kind == "excess"
+        and spec.response is ResponseKind.CLAIM_SEVERITY
+        and spec.response_column in data.columns
+    ):
+        # FR-127 item 3: the rows whose average claim (a severity row's response) is at or below
+        # the attachment carry no excess. Only a known amount that is positive is cut here; a
+        # recorded zero or negative is FR-111's to refuse, never dropped by this rule.
+        average_claim = data[spec.response_column].cast(pl.Float64).to_numpy()
+        with np.errstate(invalid="ignore"):
+            attachment = float(treatment.attachment_minor or 0)
+            cut = keep & (average_claim > 0.0) & (average_claim <= attachment)
+        below = int(np.count_nonzero(cut))
+        keep = keep & ~cut
     return WeightExclusion(
         data=data.filter(pl.Series(keep)) if not keep.all() else data,
         keep=keep,
         excluded=zero_weight,
         excluded_unknown=unknown,
+        excluded_at_or_below_attachment=below,
+        multi_claim_rows=_multi_claim_rows(data, keep, spec),
+        non_integer_amount_rows=_non_integer_amount_rows(data, keep, spec),
+        excluded_above_splice_point=above,
     )
+
+
+def _non_integer_amount_rows(
+    data: pl.DataFrame, keep: npt.NDArray[np.bool_], spec: ModelSpecCommon
+) -> int | None:
+    """FR-127 item 3: kept rows whose amount is not an integer (`excess`, burning cost)."""
+    if spec.loss_treatment.kind != "excess" or spec.response is not ResponseKind.BURNING_COST:
+        return None
+    if spec.response_column not in data.columns or spec.weight.kind != "column":
+        # No declared weight: the spec's validator and the fit refuse it (`weight`), never read 1.
+        return None
+    exposure = _weights(data, spec)
+    assert exposure is not None
+    response = data[spec.response_column].cast(pl.Float64).to_numpy()
+    _, off = recovered_amounts(response, exposure)
+    return int(np.count_nonzero(keep & off))
+
+
+def _multi_claim_rows(
+    data: pl.DataFrame, keep: npt.NDArray[np.bool_], spec: ModelSpecCommon
+) -> int | None:
+    """FR-127 item 4's count: kept rows with a claim count above 1, under `excess` or `spliced`.
+
+    A severity row's claim count is its declared weight; a burning-cost row's is the
+    `claim_count_column`. `None` where the treatment is neither `excess` nor `spliced`, where a
+    severity spec declares no weight, or where a burning-cost row's `claim_count_column` is absent
+    from the frame.
+    """
+    treatment = spec.loss_treatment
+    if treatment.kind not in {"excess", "spliced"}:
+        return None
+    if spec.response is ResponseKind.CLAIM_SEVERITY:
+        counts = _weights(data, spec)
+    elif treatment.claim_count_column in data.columns:
+        counts = data[str(treatment.claim_count_column)].cast(pl.Float64).to_numpy()
+    else:
+        return None
+    if counts is None:
+        return None
+    with np.errstate(invalid="ignore"):
+        return int(np.count_nonzero(keep & (counts > 1.0)))
 
 
 def drop_zero_weight_rows(data: pl.DataFrame, spec: ModelSpecCommon) -> WeightExclusion:
@@ -138,11 +229,16 @@ def require_usable_weights(
         )
 
     kept = _exclude(data, weights != 0.0, spec)
+    # Known limit: when every row is above a `spliced` fit's splice point (or at or below an
+    # `excess` attachment) nothing is left, and the refusal below is this code. Its text names
+    # weight 0, an unknown severity amount and an `excess` attachment together, so for a spliced
+    # fit it names none of the exclusions that emptied the frame.
     if kept.data.height == 0:
         raise error(
             WEIGHT_INVALID_CODE,
-            f"every row of {what} was excluded (FR-111): for weight 0, or for an unknown "
-            f"severity amount. The declared weight column {column!r} leaves nothing else to "
-            "fit. Nothing was estimated.",
+            f"every row of {what} was excluded (FR-111, FR-127): for weight 0, for an unknown "
+            f"severity amount, or for an average claim at or below an `excess` attachment. "
+            f"The declared weight column {column!r} leaves nothing else to fit. "
+            "Nothing was estimated.",
         )
     return kept

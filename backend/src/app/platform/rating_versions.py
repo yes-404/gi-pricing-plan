@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from decimal import Decimal
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -92,8 +92,9 @@ from model_schema.rating import (
 )
 from pricing_core.rating.compile import Bundle, ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import CompiledBundle
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID, validated
 from pricing_core.rating.testing import evaluate_golden_quotes
-from pricing_core.safe_error import safe_error_detail
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 #: `reference.rows_as_at`'s default `limit` (200) is a UI page size. A compiled Bundle
 #: must be self-contained (FR-239) and embed a pinned reference table's rows in full —
@@ -324,7 +325,11 @@ async def create_rating_version(
     if algorithm_row is not None:
         try:
             check_model_reference_mode(
-                to_schema(row), RatingAlgorithm.model_validate(algorithm_row.content)
+                to_schema(row), validated(
+                    RatingAlgorithm,
+                    algorithm_row.content,
+                    artifact=f"rating_algorithm:{algorithm_row.slug}@{algorithm_row.version}",
+                )
             )
         except ModelReferenceModeError as exc:
             # Authored from the step id and the two declared modes, so input-free by class.
@@ -334,10 +339,13 @@ async def create_rating_version(
                 422,
                 str(exc),
             ) from exc
+        except CodedError:
+            # A stored algorithm that no longer validates is the owned refusal, 409 (FR-240); this
+            # route re-codes nothing else of a stored payload, so it passes through unchanged.
+            raise
         except ValueError as exc:
-            # FD-1589 row 7 (NFR-499): a stored algorithm that no longer validates. The code is
-            # kept (RL Q2 (a)); its `ValidationError` text prints the failing input, so the
-            # detail is the allow-listed text only.
+            # FD-1589 row 7 (NFR-499): any other `ValueError` of the mode check. The code is
+            # kept (RL Q2 (a)); the detail is the allow-listed text only.
             raise PlatformError(
                 "MODEL_REFERENCE_MODE_INCONSISTENT",
                 "Model reference mode inconsistent",
@@ -654,7 +662,12 @@ class WorkspaceResolver:
                 )
             )
             if algo is None:
-                raise PlatformError("NOT_FOUND", "Rating algorithm not found", 404)
+                raise PlatformError(
+                    "NOT_FOUND",
+                    "Rating algorithm not found",
+                    404,
+                    f"{ref} resolves to no rating algorithm in this workspace.",
+                )
             # RL-859
             # (docs/rulings/RL-00859-the-remainder-splits-and-the-split-is-the-answer.md):
             # `RatingAlgorithmRow` has no `status` column, so `"approved"` was an invented
@@ -673,7 +686,12 @@ class WorkspaceResolver:
                 )
             )
             if model is None:
-                raise PlatformError("NOT_FOUND", "Model not found", 404)
+                raise PlatformError(
+                    "NOT_FOUND",
+                    "Model not found",
+                    404,
+                    f"{ref} resolves to no model in this workspace.",
+                )
             model_obj = to_model(model)
             payload = model_obj.model_dump(mode="json")
             if isinstance(model_obj.fit_result, GbmFitResult):
@@ -835,6 +853,29 @@ class WorkspaceResolver:
         )
 
 
+#: A code a compile refuses with a status other than 422. The request is well formed and the
+#: stored state is what refuses it, so one code has one status on every route (FR-240).
+_COMPILE_REFUSAL_STATUS: Final[dict[str, int]] = {STORED_PAYLOAD_INVALID: 409}
+
+
+def compile_refusal(exc: ValueError) -> PlatformError:
+    """The answer to a compile that raised `exc`: its own code when it carries one, else the
+    generic `BUNDLE_COMPILE_FAILED`.
+
+    FD-1589 row 1 (NFR-499): `str(exc)` of a pydantic `ValidationError` prints the failing
+    input, and this detail is stored in the Job error that `GET /jobs/{id}` serves. The
+    allow-list renders a `CodedError` as `CODE: message` (the form partitioned below) and a
+    `ValidationError` input-free; any other `ValueError` keeps only its type name.
+    """
+    text = safe_error_detail(exc) or type(exc).__name__
+    code, _, detail = text.partition(": ")
+    if not (code.isupper() and "_" in code):
+        code, detail = "BUNDLE_COMPILE_FAILED", text
+    return PlatformError(
+        code, code.replace("_", " ").title(), _COMPILE_REFUSAL_STATUS.get(code, 422), detail
+    )
+
+
 async def compile_rating_version(
     session: AsyncSession,
     *,
@@ -862,17 +903,7 @@ async def compile_rating_version(
             schema, WorkspaceResolver(session, workspace_id, blob_store)
         )
     except ValueError as exc:
-        # FD-1589 row 1 (NFR-499): `str(exc)` of a pydantic `ValidationError` prints the failing
-        # input, and this detail is stored in the Job error that `GET /jobs/{id}` serves. The
-        # allow-list renders a `CodedError` as `CODE: message` (the form partitioned below) and a
-        # `ValidationError` input-free; any other `ValueError` keeps only its type name.
-        text = safe_error_detail(exc) or type(exc).__name__
-        code, _, detail = text.partition(": ")
-        if not (code.isupper() and "_" in code):
-            code, detail = "BUNDLE_COMPILE_FAILED", text
-        raise PlatformError(
-            code, code.replace("_", " ").title(), 422, detail
-        ) from exc
+        raise compile_refusal(exc) from exc
     row.bundle = {
         "content_hash": bundle.content_hash,
         "bytes": len(bundle.model_dump_json().encode()),
@@ -1244,7 +1275,15 @@ async def _algorithm_of(
             RatingAlgorithmRow.version == algorithm_ref.version,
         )
     )
-    return None if saved is None else RatingAlgorithm.model_validate(saved.content)
+    return (
+        None
+        if saved is None
+        else validated(
+            RatingAlgorithm,
+            saved.content,
+            artifact=f"rating_algorithm:{saved.slug}@{saved.version}",
+        )
+    )
 
 
 async def _structural_diff_gate(

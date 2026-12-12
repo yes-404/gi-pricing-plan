@@ -722,12 +722,15 @@ def linear_predictor_row(
     groupings: Mapping[UUID, Grouping] | None = None,
     seen: Mapping[str, frozenset[str]] | None = None,
     plan: GlmRowPlan | None = None,
+    ancestors: Mapping[UUID, Sequence[Grouping]] | None = None,
 ) -> npt.NDArray[np.float64]:
     """`linear_predictor` for one quote, as a shape-`(1,)` array, with no frame rebuilt.
 
     `seen` is `fitted_levels(fit)` built once by a caller that scores many quotes; `plan` is the
     scorer's `GlmRowPlan`, built once, which supplies the per-model checks (and the parsed terms)
-    so that a quote does not re-derive them.
+    so that a quote does not re-derive them. `ancestors`, when given, is each chained Grouping's
+    ancestors by id, read in place of walking `groupings` (`resolve_factor_columns`); the rating
+    runtime passes the Bundle's record (FR-239).
 
     Scoring one row through `linear_predictor` costs a lazy `with_columns` + `collect` in
     `resolve_factors` per call (FD-1797 (filed in D21): ~16.9 ms a quote on a loaded box, 59% of a
@@ -739,7 +742,9 @@ def linear_predictor_row(
     `test_glm_scalar_predict.py` holds exactly.
     """
     frame = _row_frame(row)
-    resolved = resolve_factor_columns(frame, factors, bandings=bandings, groupings=groupings)
+    resolved = resolve_factor_columns(
+        frame, factors, bandings=bandings, groupings=groupings, ancestors=ancestors
+    )
     return _accumulate(
         _design_columns(
             fit, resolved.terms, lambda name: resolved.column(frame, name), 1, factors, seen,
@@ -761,6 +766,7 @@ def predict_glm_row(
     groupings: Mapping[UUID, Grouping] | None = None,
     seen: Mapping[str, frozenset[str]] | None = None,
     plan: GlmRowPlan | None = None,
+    ancestors: Mapping[UUID, Sequence[Grouping]] | None = None,
 ) -> float:
     """`μ` for one quote: `predict_glm`'s value for a one-row frame, as a `float` (FR-193).
 
@@ -769,7 +775,7 @@ def predict_glm_row(
     """
     eta = linear_predictor_row(
         fit, row, factors, spec, model_offset=model_offset, bandings=bandings,
-        groupings=groupings, seen=seen, plan=plan,
+        groupings=groupings, seen=seen, plan=plan, ancestors=ancestors,
     )
     return float(_inverse_link(eta, spec.link)[0])
 

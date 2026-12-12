@@ -16,6 +16,7 @@ from model_schema import (
     Banding,
     BandingMethod,
     BandingMinimums,
+    BlobRef,
     EbmCategoricalBins,
     EbmFeatureBins,
     EbmFitResult,
@@ -24,6 +25,7 @@ from model_schema import (
     Factor,
     FactorType,
     LossTreatment,
+    ResponseKind,
     SplitRef,
     UnseenLevelBehaviour,
     WeightSpec,
@@ -583,16 +585,60 @@ def test_a_capped_ebm_spec_is_fitted_on_the_capped_response() -> None:
     assert not np.allclose(_scores(treated), _scores(uncapped), rtol=0, atol=1e-6)
 
 
+def _new_kind_treatment(kind: str) -> LossTreatment:
+    """A `spliced` or `excess` treatment in the shape `02` FR-127 (2026-12-04) gives it."""
+    evidence = BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf")
+    if kind == "excess":
+        return LossTreatment(kind="excess", attachment_minor=3, evidence_blob=evidence)
+    return LossTreatment(kind="spliced", attachment_minor=3, excess_model="model:upper@1",
+                         exceed_model="model:exceed@1", evidence_blob=evidence)
+
+
 @pytest.mark.req("FR-127")
-@pytest.mark.parametrize("kind", ["spliced", "excess"])
-def test_an_ebm_loss_treatment_this_slice_does_not_implement_is_refused_by_name(
-    kind: str,
-) -> None:
-    """R4, refusal limb: `EbmFitError`, code `LOSS_TREATMENT_UNIMPLEMENTED`, kind named."""
-    spec = _spec(loss_treatment=LossTreatment(kind=kind, cap_minor=CAP))
-    with pytest.raises(EbmFitError, match=kind) as refused:
-        fit_ebm(_book(), spec, FACTORS, bandings=BANDINGS)
-    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+def test_an_ebm_spliced_lower_part_is_fitted_on_the_rows_at_or_below_the_splice_point() -> None:
+    """FR-127 item 2: every term score of the spliced fit equals that of `none` fitted on the rows
+    at or below the splice point. Before this slice the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`."""
+    data = _book()
+    spec = _spec(
+        response=ResponseKind.CLAIM_SEVERITY, loss_treatment=_new_kind_treatment("spliced")
+    )
+    kept = data.filter(pl.col("claim_count") <= 3.0)
+    assert 0 < kept.height < data.height
+    treated = fit_ebm(data, spec, FACTORS, bandings=BANDINGS)
+    by_hand = fit_ebm(
+        kept, _spec(response=ResponseKind.CLAIM_SEVERITY), FACTORS, bandings=BANDINGS
+    )
+    assert _scores(treated).tolist() == _scores(by_hand).tolist()
+    assert treated.rows == kept.height
+    assert treated.rows_excluded_above_splice_point == data.height - kept.height
+    assert by_hand.rows_excluded_above_splice_point is None
+
+
+@pytest.mark.req("FR-127")
+def test_an_excess_ebm_spec_is_fitted_on_the_layer_response() -> None:
+    """The capped test's equivalence for `excess` (severity: rows at or below the attachment are
+    left out, the rest carry `min(s - a, L)`): every term score equals the hand-transformed
+    fit's and differs from the untreated one's. Before this commit the subject raises
+    `LOSS_TREATMENT_UNIMPLEMENTED`."""
+    data = _book()
+    treatment = LossTreatment(
+        kind="excess", attachment_minor=1, limit_minor=3,
+        evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+    )
+    spec = _spec(response=ResponseKind.CLAIM_SEVERITY, loss_treatment=treatment)
+    kept = data.filter(~((pl.col("claim_count") > 0.0) & (pl.col("claim_count") <= 1.0)))
+    assert 0 < kept.height < data.height
+    by_hand = fit_ebm(
+        kept.with_columns(pl.col("claim_count").sub(1.0).clip(0.0, 3.0)),
+        _spec(response=ResponseKind.CLAIM_SEVERITY), FACTORS, bandings=BANDINGS)
+    treated = fit_ebm(data, spec, FACTORS, bandings=BANDINGS)
+    untreated = fit_ebm(
+        data, _spec(response=ResponseKind.CLAIM_SEVERITY), FACTORS, bandings=BANDINGS
+    )
+    assert _scores(treated).tolist() == _scores(by_hand).tolist()
+    assert not np.allclose(_scores(treated), _scores(untreated), rtol=0, atol=1e-6)
+    assert treated.rows_excluded_at_or_below_attachment == data.height - kept.height
 
 
 # --------------------------------------------------------------------------------------

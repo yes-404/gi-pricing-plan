@@ -147,3 +147,166 @@ def test_a_glm_level_its_factor_cannot_produce_is_an_offender_not_unreadable() -
     assert offender.count("region_x_yoa[C | 2011]") == 1
     assert "unreadable: 0" in lines
 
+
+
+# -- ADR-2179: the loss half ----------------------------------------------------------------------
+
+LOSS_FIXTURES = ROOT / "packages" / "pricing-core" / "tests" / "fixtures" / "loss_route"
+
+
+def _loss_version(slug: str, fixture: str) -> dict[str, Any]:
+    bundle = json.loads((LOSS_FIXTURES / f"{fixture}.bundle.json").read_text())
+    return {
+        "slug": slug,
+        "version": 1,
+        "status": "approved",
+        "bundle_hash": bundle["content_hash"],
+        "bundle": bundle,
+    }
+
+
+@pytest.mark.req("FR-240")
+def test_a_stored_direct_pin_of_a_treated_model_is_listed_and_exits_one() -> None:
+    rc, lines = _run([_loss_version("pinned-capped", "a_direct_capped")])
+    assert rc == 1
+    hit = [line for line in lines if line.startswith("OFFENDER")]
+    assert len(hit) == 1
+    assert "half=loss" in hit[0]
+    assert "LOSS_TREATMENT_DIRECT_PIN" in hit[0]
+    assert "model:sev-capped@1" in hit[0]
+    assert "'s_rp'" in hit[0]
+    assert "offenders: 1" in lines
+
+
+@pytest.mark.req("FR-240")
+def test_a_stored_structure_that_does_not_state_its_models_treatment_is_listed() -> None:
+    rc, lines = _run([_loss_version("none-structure", "b_none_structure")])
+    assert rc == 1
+    hit = [line for line in lines if line.startswith("OFFENDER")]
+    assert len(hit) == 1
+    assert "half=loss" in hit[0]
+    assert "LOSS_TREATMENT_MISMATCH" in hit[0]
+    assert "(kind differs)" in hit[0]
+
+
+@pytest.mark.req("FR-240")
+def test_stored_bundles_that_state_the_same_treatment_exit_zero_after_a_denominator() -> None:
+    rc, lines = _run(
+        [
+            _loss_version("agreeing", "iii_capped_structure"),
+            _loss_version("untreated", "d_direct_uncapped"),
+        ]
+    )
+    assert rc == 0
+    assert lines[:3] == ["versions: 2", "with a bundle: 2", "checked: 2"]
+    assert lines[-1] == "offenders: 0"
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+def test_a_loss_line_carries_no_cap_loading_or_price() -> None:
+    _, lines = _run(
+        [
+            _loss_version("pinned-capped", "a_direct_capped"),
+            _loss_version("none-structure", "b_none_structure"),
+        ]
+    )
+    offender_lines = [ln for ln in lines if ln.startswith("OFFENDER")]
+    # A sweep that printed nothing would pass the loop below vacuously: the expected lines first.
+    assert len(offender_lines) == 2
+    assert "LOSS_TREATMENT_DIRECT_PIN" in offender_lines[0]
+    assert "pinned-capped@1" in offender_lines[0]
+    assert "LOSS_TREATMENT_MISMATCH" in offender_lines[1]
+    assert "none-structure@1" in offender_lines[1]
+    for line in offender_lines:
+        for shown in ("10000", "1.15", "2519", "1102"):
+            assert shown not in line
+
+
+@pytest.mark.req("FR-240")
+def test_an_offender_is_kept_when_a_later_half_of_the_check_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The load half finds the offender; the loss half then raises. The offender is printed and
+    counted, the failure is UNREADABLE beside it, and the exit is 1, never 2."""
+
+    def broken(bundle: Any) -> None:
+        raise RuntimeError("the loss half cannot run")
+
+    monkeypatch.setattr(sweep_module, "check_bundle_loss_treatments", broken)
+    rc, lines = _run([_version("motor-freq", 3, "offender.bundle.json")])
+    assert rc == 1
+    assert len([ln for ln in lines if ln.startswith("OFFENDER")]) == 1
+    assert any(ln.startswith("UNREADABLE") and "motor-freq@3" in ln for ln in lines)
+    assert "offenders: 1" in lines
+    assert "unreadable: 1" in lines
+
+
+@pytest.mark.req("FR-240")
+def test_an_offender_is_kept_when_the_key_re_resolution_cannot_run() -> None:
+    def broken(each: dict[str, Any]) -> str | None:
+        raise RuntimeError("re-resolution cannot run")
+
+    out = io.StringIO()
+    rc = sweep_module.sweep([_loss_version("pinned-capped", "a_direct_capped")], out, broken)
+    lines = out.getvalue().splitlines()
+    assert rc == 1
+    assert len([ln for ln in lines if ln.startswith("OFFENDER")]) == 1
+    assert any(ln.startswith("UNREADABLE") for ln in lines)
+
+
+@pytest.mark.req("FR-240")
+def test_a_version_that_cannot_be_read_and_offends_nowhere_exits_two() -> None:
+    def broken(each: dict[str, Any]) -> str | None:
+        raise RuntimeError("re-resolution cannot run")
+
+    out = io.StringIO()
+    rc = sweep_module.sweep([_version("motor-clean", 1, "clean.bundle.json")], out, broken)
+    assert rc == 2
+    assert "offenders: 0" in out.getvalue().splitlines()
+
+
+@pytest.mark.req("FR-240")
+def test_the_offender_count_is_of_versions_one_line_per_half() -> None:
+    """A version offending in two halves prints two lines and counts once."""
+    out = io.StringIO()
+    rc = sweep_module.sweep(
+        [_loss_version("pinned-capped", "a_direct_capped")],
+        out,
+        lambda each: "a rate table key is not in the data",
+    )
+    lines = out.getvalue().splitlines()
+    assert rc == 1
+    halves = sorted(ln.split("half=")[1].split(" ")[0] for ln in lines if ln.startswith("OFFENDER"))
+    assert halves == ["keys", "loss"]
+    assert "offenders: 1" in lines
+
+
+@pytest.mark.req("FR-240", "NFR-499")
+@pytest.mark.parametrize("case", ["a-string", "a-list", "null", "an-unknown-model-type"])
+def test_a_carried_fit_result_that_cannot_be_read_is_an_offender_and_carries_no_value(
+    case: str,
+) -> None:
+    """The sweep lists the stored bundle as an offender of the load half, does not crash, and its
+    output holds no part of the stored value."""
+    raw = json.loads((FIXTURES / "clean.bundle.json").read_text())
+    key = next(k for k in raw["resolved_payloads"] if k.startswith("model:"))
+    payload = raw["resolved_payloads"][key]
+    marker = "SENTINEL-8c41"
+    fit = {
+        "a-string": marker,
+        "a-list": [marker],
+        "null": None,
+        "an-unknown-model-type": {**payload["fit_result"], "model_type": marker},
+    }[case]
+    raw["resolved_payloads"][key] = {**payload, "fit_result": fit}
+    row = {"slug": "motor-freq", "version": 4, "status": "approved",
+           "bundle_hash": raw["content_hash"], "bundle": raw}
+
+    rc, lines = _run([row])
+
+    hits = [line for line in lines if line.startswith("OFFENDER")]
+    assert rc != 0
+    assert len(hits) == 1
+    assert "half=load" in hits[0]
+    assert "the stored payload of model:" in hits[0]
+    assert all(marker not in line for line in lines)

@@ -18,13 +18,20 @@ repeatedly. RL-921 §4's own note: *"with capacity 1 and more than one ref in pl
 slot thrashes and every request pays the full path"* — this script's numbers describe the
 single-ref workload it runs, not a multi-tenant one.
 
-Two conditions, same tree, same host, same run, same compiled bundle:
+Three conditions, same tree, same host, same run (the third is #1947's, see below):
 
 - **hit**: one `BundleSlot`, pre-warmed by a first call, then `n` repeat calls against the
   same ref. Every call after the first is a genuine slot hit on a freshly re-read hash.
 - **full path**: a fresh `BundleSlot()` per call, forcing a cold miss every time — the path
   every request paid before RL-921 §2, and what a first-ever request to a worker still
   pays today.
+
+- **alternating** (#1947, the maintainer's decision on #1909): two Rating Versions of identical
+  content, so one content hash and two payload digests (their stored bytes differ in
+  `compiled_at`), scored in turn through one capacity-1 `BundleSlot`. The slot is keyed by the
+  pair (ADR-2178), so each call evicts the other's entry and pays a blob read and a hydrate.
+  This is the cost the pair key adds for that workload, printed as the figure the decision asked
+  for; the script prints the two hashes and digests so a reader sees the premise held.
 
 No HTTP, no FastAPI — `_compiled_for` measured directly, the same reason `bench-rating.py`
 measures `score_one` directly rather than through a route: a route's own overhead is not
@@ -50,6 +57,8 @@ import sys
 import time
 from pathlib import Path
 from uuid import UUID
+
+from sqlalchemy import select
 
 if str(Path(__file__).resolve().parent) not in sys.path:  # _gitenv: any loader (#1913)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -98,16 +107,12 @@ def _algorithm_payload() -> dict:
     }
 
 
-async def _setup(database: Database, blob_store: BlobStore) -> tuple[UUID, ArtifactRef]:
-    """One workspace, one compiled Rating Version. Returns (workspace_id, ref)."""
-    workspace_id = new_uuid7()
-    created_by = new_uuid7()
-
-    bench = Principal(kind=ActorKind.USER, id=created_by, display="bench")
-    await create_algorithm(database, workspace_id, bench, _algorithm_payload())
-
+async def _compile_version(
+    database: Database, blob_store: BlobStore, *, workspace_id: UUID, created_by: UUID, version: int
+) -> ArtifactRef:
+    """One compiled Rating Version `version` of the bench algorithm, its blob recorded."""
     row = RatingVersionRow(
-        workspace_id=workspace_id, slug="bench-compiled-for", version=1, status="draft",
+        workspace_id=workspace_id, slug="bench-compiled-for", version=version, status="draft",
         dataset_version_id=new_uuid7(), model_ref="model:motor-ad-frequency@7",
         created_by=created_by, algorithm_ref="rating_algorithm:bench-compiled-for@1",
         pins={"rate_tables": [], "models": [], "reference_tables": [], "custom_objectives": []},
@@ -129,7 +134,52 @@ async def _setup(database: Database, blob_store: BlobStore) -> tuple[UUID, Artif
             blob_sha256=ref.sha256,
         )
 
-    return workspace_id, ArtifactRef.model_validate("rating_version:bench-compiled-for@1")
+    return ArtifactRef.model_validate(f"rating_version:bench-compiled-for@{version}")
+
+
+async def _setup(database: Database, blob_store: BlobStore) -> tuple[UUID, UUID, ArtifactRef]:
+    """One workspace, one compiled Rating Version. Returns (workspace_id, created_by, ref)."""
+    workspace_id = new_uuid7()
+    created_by = new_uuid7()
+
+    bench = Principal(kind=ActorKind.USER, id=created_by, display="bench")
+    await create_algorithm(database, workspace_id, bench, _algorithm_payload())
+    ref = await _compile_version(
+        database, blob_store, workspace_id=workspace_id, created_by=created_by, version=1
+    )
+    return workspace_id, created_by, ref
+
+
+async def _time_alternating(
+    database: Database, blob_store: BlobStore, slot: BundleSlot, *,
+    workspace_id: UUID, refs: tuple[ArtifactRef, ArtifactRef], n: int,
+) -> list[float]:
+    """`n` calls through ONE slot, the two refs in turn (the #1947 alternating condition)."""
+    samples: list[float] = []
+    for i in range(n):
+        t0 = time.perf_counter()
+        await _compiled_for(
+            database, blob_store, slot, database=database, workspace_id=workspace_id,
+            ref=refs[i % 2],
+        )
+        samples.append((time.perf_counter() - t0) * 1000)
+    return samples
+
+
+async def _hash_and_digest(
+    database: Database, *, workspace_id: UUID, ref: ArtifactRef
+) -> tuple[str, str]:
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                select(RatingVersionRow.bundle).where(
+                    RatingVersionRow.workspace_id == workspace_id,
+                    RatingVersionRow.version == ref.version,
+                    RatingVersionRow.slug == ref.slug,
+                )
+            )
+        ).scalar_one()
+    return str(row["content_hash"]), str(row["blob_sha256"])
 
 
 async def _time_calls(
@@ -198,7 +248,10 @@ async def main(n: int) -> None:
     blob_store = BlobStore(Settings(database_url=DEFAULT_DSN, blob_bucket=BUCKET))
     await blob_store.ensure_bucket()
 
-    workspace_id, ref = await _setup(database, blob_store)
+    workspace_id, created_by, ref = await _setup(database, blob_store)
+    ref2 = await _compile_version(
+        database, blob_store, workspace_id=workspace_id, created_by=created_by, version=2
+    )
 
     warm_slot = BundleSlot()
     # Prime it: the first call is always a miss regardless of condition, so it is excluded
@@ -216,12 +269,24 @@ async def main(n: int) -> None:
         n=n, fresh_slot_per_call=True,
     )
 
+    (hash_1, digest_1), (hash_2, digest_2) = [
+        await _hash_and_digest(database, workspace_id=workspace_id, ref=r) for r in (ref, ref2)
+    ]
+    alternating_samples = await _time_alternating(
+        database, blob_store, BundleSlot(), workspace_id=workspace_id, refs=(ref, ref2), n=n
+    )
+
     print(f"host: {_host_summary()}")
     print(f"pass count: 1 (one run of this script; each condition below is {n} calls in it)")
     print("ref cardinality: 1 (one compiled Rating Version, bundle_slot_capacity=1, unraised)")
     print()
     _report("hit", hit_samples)
     _report("full path", full_path_samples)
+    _report("alternate", alternating_samples)
+    print(
+        f"alternating premise: same content hash: {hash_1 == hash_2} ({hash_1}); "
+        f"different payload digests: {digest_1 != digest_2} ({digest_1[:12]} / {digest_2[:12]})"
+    )
     print()
     print(
         f"delta (mean): {statistics.mean(full_path_samples) - statistics.mean(hit_samples):.3f} ms"

@@ -9,6 +9,7 @@ transaction (`06` FR-368). Pinning, inlining and compiling a Sub-graph are Slice
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from uuid import UUID
 
@@ -29,6 +30,7 @@ from app.platform.rating_algorithms import (
 )
 from model_schema import ArtifactRef, JobSource, Principal, SubGraph, SubGraphBody, SubGraphCreate
 from pricing_core.rating.compile import fragment_output_type_issues
+from pricing_core.rating.stored_payload import validated
 
 __all__ = [
     "create_sub_graph",
@@ -47,7 +49,14 @@ def _check(body: SubGraphBody) -> None:
 
 
 def _to_model(row: SubGraphVersionRow) -> SubGraph:
-    return SubGraph.model_validate({"slug": row.slug, "version": row.version, **row.content})
+    """A stored row as a `SubGraph`. A row that does not validate, one that mounts another
+    sub-graph included (the API refuses to save one, FR-217), is a corrupt stored row (FR-240)."""
+    content = row.content if isinstance(row.content, Mapping) else {}
+    return validated(
+        SubGraph,
+        {"slug": row.slug, "version": row.version, **content},
+        artifact=f"sub_graph:{row.slug}@{row.version}",
+    )
 
 
 async def _latest_version(session: AsyncSession, workspace_id: UUID, slug: str) -> int | None:

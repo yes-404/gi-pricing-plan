@@ -576,6 +576,7 @@ async def test_wf01_dataset_to_approved_model(
         reserved = await peril_service.request_reconciliation(
             session, workspace_id=workspace_id, actor=analyst,
             structure_id=structure_id, tolerance=Decimal("0.9"),
+            exposure_column="exposure_years",
         )
         reconcile_payload = peril_service.reconcile_payload(
             reserved,

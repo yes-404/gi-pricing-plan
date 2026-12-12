@@ -1,0 +1,548 @@
+{
+ "algorithm_ref": "rating_algorithm:probe@1",
+ "compiled_at": "2026-11-22T10:58:44.410907Z",
+ "content_hash": "sha256:fcf53adab344dca221458f365b87098cf16e2450de756db942b8901a2bfe745c",
+ "graph": {
+  "input_contract": [
+   {
+    "description": null,
+    "domain": null,
+    "max": 99,
+    "min": 17,
+    "name": "driver_age",
+    "nullable": false,
+    "pattern": null,
+    "type": "int"
+   },
+   {
+    "description": null,
+    "domain": null,
+    "max": null,
+    "min": null,
+    "name": "exposure_years",
+    "nullable": false,
+    "pattern": null,
+    "type": "decimal"
+   }
+  ],
+  "nodes": {
+   "s_age": {
+    "consumes": [],
+    "input_name": "driver_age",
+    "label": "Age",
+    "note": null,
+    "on_missing": "error",
+    "produces": [
+     "driver_age"
+    ],
+    "type": "input"
+   },
+   "s_exp": {
+    "consumes": [],
+    "input_name": "exposure_years",
+    "label": "Exp",
+    "note": null,
+    "on_missing": "error",
+    "produces": [
+     "exposure_years"
+    ],
+    "type": "input"
+   },
+   "s_out": {
+    "consumes": [
+     "risk"
+    ],
+    "label": "Risk",
+    "note": null,
+    "output_name": "risk_out",
+    "produces": [],
+    "rounding": {
+     "dp": 6,
+     "mode": "half_even"
+    },
+    "type": "output"
+   },
+   "s_rp": {
+    "consumes": [
+     "driver_age",
+     "exposure_years"
+    ],
+    "feature_map": {
+     "driver_age": "age_years",
+     "exposure_years": "exposure_years"
+    },
+    "label": "Risk",
+    "mode": "exact",
+    "model_ref": null,
+    "note": null,
+    "peril_structure_ref": "peril_structure:probe-perils@1",
+    "produces": [
+     "risk"
+    ],
+    "result_type": "decimal",
+    "type": "model_call"
+   }
+  },
+  "outputs": [
+   {
+    "name": "risk_out",
+    "required": true,
+    "type": "decimal"
+   }
+  ],
+  "slug": "probe",
+  "version": 1
+ },
+ "pins": {
+  "custom_objectives": [],
+  "models": [
+   "peril_structure:probe-perils@1"
+  ],
+  "rate_tables": [],
+  "reference_tables": []
+ },
+ "resolved_payloads": {
+  "banding:age-steps@1": {
+   "above_range": "error",
+   "band_stats": [],
+   "below_range": "error",
+   "boundaries": [
+    17.0,
+    38.0,
+    58.0,
+    100.0
+   ],
+   "closed": "left",
+   "column": "driver_age",
+   "dataset_id": "6b01b926-5dd0-41bc-96ce-d968cd078d2c",
+   "derived_on_dataset_version_id": null,
+   "id": "53e386d9-3fef-41d8-9e5a-f7aa99628c84",
+   "labels": [
+    "17-37",
+    "38-57",
+    "58+"
+   ],
+   "method": "manual",
+   "method_params": {},
+   "minimums": {
+    "min_claims_per_band": 0,
+    "min_exposure_per_band": "0",
+    "on_violation": "warn"
+   },
+   "null_level": null,
+   "slug": "age-steps",
+   "source_expression": null,
+   "version": 1
+  },
+  "factor:age_years@1": {
+   "banding_id": "53e386d9-3fef-41d8-9e5a-f7aa99628c84",
+   "base_level": null,
+   "base_level_method": "largest_exposure",
+   "dataset_id": "6b01b926-5dd0-41bc-96ce-d968cd078d2c",
+   "expression": null,
+   "grouping_id": null,
+   "id": "9fe97f84-4ada-44a5-91c2-0fbff6048262",
+   "intent": "risk",
+   "monotonic_direction": "none",
+   "monotonic_rationale": null,
+   "operand_factor_ids": [],
+   "prohibited": false,
+   "prohibited_reason": null,
+   "slug": "age_years",
+   "source_columns": [
+    "driver_age"
+   ],
+   "type": "banding",
+   "unseen_level_behaviour": null,
+   "version": 1
+  },
+  "model:freq@1": {
+   "approval_request_id": null,
+   "change_reason": null,
+   "dataset_version_id": "6b01b926-5dd0-41bc-96ce-d968cd078d2c",
+   "diagnostics_id": null,
+   "fit_result": {
+    "banding_warnings": [],
+    "coefficients": [
+     {
+      "ci_95": [
+       -1.4193159768114652,
+       -0.23404116955747079
+      ],
+      "estimate": -0.8266785731844679,
+      "p_value": 0.006257338926886171,
+      "relativity": 0.4375,
+      "std_error": 0.30237157840738166,
+      "term": "intercept",
+      "z": -2.733982398539765
+     },
+     {
+      "ci_95": [
+       -0.8381158537788777,
+       0.8381158537788777
+      ],
+      "estimate": 0.0,
+      "p_value": 1.0,
+      "relativity": 1.0,
+      "std_error": 0.42761798705987897,
+      "term": "age_years[17-37]",
+      "z": 0.0
+     },
+     {
+      "ci_95": [
+       -0.8381158537788777,
+       0.8381158537788777
+      ],
+      "estimate": 0.0,
+      "p_value": 1.0,
+      "relativity": 1.0,
+      "std_error": 0.42761798705987897,
+      "term": "age_years[38-57]",
+      "z": 0.0
+     }
+    ],
+    "converged": true,
+    "covariance_blob": {
+     "bytes_": 260,
+     "media_type": "application/json",
+     "part_count": null,
+     "sha256": "ac906e3a40276fe0f6f1dea7341676588fac48d134ba9242ae976c88223b7530"
+    },
+    "deviance": null,
+    "dispersion": 0.5744680851063829,
+    "fit_seconds": 0.041,
+    "iterations": 0,
+    "library_versions": {
+     "glum": "3.4.1",
+     "polars": "1.44.2"
+    },
+    "model_type": "glm",
+    "offset_model_ref": null,
+    "relativities": {
+     "age_years": [
+      {
+       "estimate": 0.0,
+       "exposure": 16.0,
+       "is_base": true,
+       "level": "58+",
+       "relativity": 1.0
+      },
+      {
+       "estimate": 0.0,
+       "exposure": 16.0,
+       "is_base": false,
+       "level": "17-37",
+       "relativity": 1.0
+      },
+      {
+       "estimate": 0.0,
+       "exposure": 16.0,
+       "is_base": false,
+       "level": "38-57",
+       "relativity": 1.0
+      }
+     ]
+    },
+    "rows": 48,
+    "tweedie": null,
+    "unseen_cell_reports": [],
+    "unseen_level_gaps": []
+   },
+   "flags": [],
+   "id": "db16d884-3a32-4281-9841-20075341ec69",
+   "model_family_slug": "freq",
+   "parent_model_id": null,
+   "spec": {
+    "alpha": 0.0,
+    "approximates_model": null,
+    "approximates_model_id": null,
+    "cv": null,
+    "dataset_version_id": "6b01b926-5dd0-41bc-96ce-d968cd078d2c",
+    "factors": [
+     "9fe97f84-4ada-44a5-91c2-0fbff6048262"
+    ],
+    "family": "poisson",
+    "family_params": {},
+    "l1_ratio": 0.0,
+    "link": "log",
+    "loss_treatment": {
+     "cap_minor": null,
+     "evidence_blob": null,
+     "kind": "none",
+     "restoration_loading": null
+    },
+    "max_iter": 200,
+    "model_family_slug": "freq",
+    "model_type": "glm",
+    "offset": {
+     "column": "exposure_years",
+     "kind": "log_column",
+     "offset_model_ref": null
+    },
+    "peril": null,
+    "response": null,
+    "response_column": "claim_count",
+    "seed": 0,
+    "select_by": "fixed",
+    "split_ref": null,
+    "tolerance": 1e-08,
+    "tweedie": null,
+    "weight": {
+     "column": null,
+     "kind": "none"
+    }
+   },
+   "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+   "status": "approved",
+   "version": 1
+  },
+  "model:sev-capped@1": {
+   "approval_request_id": null,
+   "change_reason": null,
+   "dataset_version_id": "6b01b926-5dd0-41bc-96ce-d968cd078d2c",
+   "diagnostics_id": null,
+   "fit_result": {
+    "banding_warnings": [],
+    "coefficients": [
+     {
+      "ci_95": [
+       7.697256676972523,
+       8.60674317607317
+      ],
+      "estimate": 8.151999926522846,
+      "p_value": 1.936503974252219e-270,
+      "relativity": 3470.312499999997,
+      "std_error": 0.23201612536622104,
+      "term": "intercept",
+      "z": 35.13548859440477
+     },
+     {
+      "ci_95": [
+       -0.9633378635630989,
+       0.3228702782602613
+      ],
+      "estimate": -0.32023379265141877,
+      "p_value": 0.3290820897688157,
+      "relativity": 0.7259792886087333,
+      "std_error": 0.3281203511821661,
+      "term": "age_years[17-37]",
+      "z": -0.9759644334698129
+     },
+     {
+      "ci_95": [
+       -0.6431040709116798,
+       0.6431040709116804
+      ],
+      "estimate": 2.8826718563897887e-16,
+      "p_value": 0.9999999999999993,
+      "relativity": 1.0000000000000002,
+      "std_error": 0.3281203511821661,
+      "term": "age_years[38-57]",
+      "z": 8.7854101277289715e-16
+     }
+    ],
+    "converged": true,
+    "covariance_blob": {
+     "bytes_": 255,
+     "media_type": "application/json",
+     "part_count": null,
+     "sha256": "c182d379d7e58e4b47487d5bfb874eae71d7c002e3912356184cd14fdf70dd84"
+    },
+    "deviance": null,
+    "dispersion": 0.7731117157493388,
+    "fit_seconds": 0.375,
+    "iterations": 4,
+    "library_versions": {
+     "glum": "3.4.1",
+     "polars": "1.44.2"
+    },
+    "model_type": "glm",
+    "offset_model_ref": null,
+    "relativities": {
+     "age_years": [
+      {
+       "estimate": 0.0,
+       "exposure": null,
+       "is_base": true,
+       "level": "58+",
+       "relativity": 1.0
+      },
+      {
+       "estimate": -0.32023379265141877,
+       "exposure": null,
+       "is_base": false,
+       "level": "17-37",
+       "relativity": 0.7259792886087333
+      },
+      {
+       "estimate": 2.8826718563897887e-16,
+       "exposure": null,
+       "is_base": false,
+       "level": "38-57",
+       "relativity": 1.0000000000000002
+      }
+     ]
+    },
+    "rows": 48,
+    "tweedie": null,
+    "unseen_cell_reports": [],
+    "unseen_level_gaps": []
+   },
+   "flags": [],
+   "id": "f5452f7b-9d98-4465-b084-b393ef757b18",
+   "model_family_slug": "sev-capped",
+   "parent_model_id": null,
+   "spec": {
+    "alpha": 0.0,
+    "approximates_model": null,
+    "approximates_model_id": null,
+    "cv": null,
+    "dataset_version_id": "6b01b926-5dd0-41bc-96ce-d968cd078d2c",
+    "factors": [
+     "9fe97f84-4ada-44a5-91c2-0fbff6048262"
+    ],
+    "family": "gamma",
+    "family_params": {},
+    "l1_ratio": 0.0,
+    "link": "log",
+    "loss_treatment": {
+     "cap_minor": 10000,
+     "evidence_blob": {
+      "bytes_": 10,
+      "media_type": "application/json",
+      "part_count": null,
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+     },
+     "kind": "capped",
+     "restoration_loading": 1.15
+    },
+    "max_iter": 200,
+    "model_family_slug": "sev-capped",
+    "model_type": "glm",
+    "offset": {
+     "column": null,
+     "kind": "none",
+     "offset_model_ref": null
+    },
+    "peril": null,
+    "response": null,
+    "response_column": "severity_minor",
+    "seed": 0,
+    "select_by": "fixed",
+    "split_ref": null,
+    "tolerance": 1e-08,
+    "tweedie": null,
+    "weight": {
+     "column": null,
+     "kind": "none"
+    }
+   },
+   "spec_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+   "status": "approved",
+   "version": 1
+  },
+  "peril_structure:probe-perils@1": {
+   "created_at": "2026-11-22T00:00:00Z",
+   "excluded_perils": [],
+   "id": "7b1b1353-624d-47e8-9bbd-ac22e1dc79a1",
+   "perils": [
+    {
+     "burning_cost_model": null,
+     "frequency_model": "model:freq@1",
+     "large_loss": {
+      "attachment_minor": null,
+      "cap_minor": null,
+      "evidence_blob": null,
+      "excess_model": null,
+      "kind": "none",
+      "loading_factor": null,
+      "restoration_loading": null
+     },
+     "method": "frequency_severity",
+     "peril": "AD",
+     "severity_model": "model:sev-capped@1"
+    }
+   ],
+   "reconciliation": null,
+   "slug": "probe-perils",
+   "status": "draft",
+   "version": 1
+  },
+  "rating_algorithm:probe@1": {
+   "input_contract": [
+    {
+     "max": 99,
+     "min": 17,
+     "name": "driver_age",
+     "nullable": false,
+     "type": "int"
+    },
+    {
+     "name": "exposure_years",
+     "nullable": false,
+     "type": "decimal"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "risk_out",
+     "required": true,
+     "type": "decimal"
+    }
+   ],
+   "slug": "probe",
+   "steps": [
+    {
+     "input_name": "driver_age",
+     "label": "Age",
+     "on_missing": "error",
+     "produces": "driver_age",
+     "step_id": "s_age",
+     "type": "input"
+    },
+    {
+     "input_name": "exposure_years",
+     "label": "Exp",
+     "on_missing": "error",
+     "produces": "exposure_years",
+     "step_id": "s_exp",
+     "type": "input"
+    },
+    {
+     "consumes": [
+      "driver_age",
+      "exposure_years"
+     ],
+     "feature_map": {
+      "driver_age": "age_years",
+      "exposure_years": "exposure_years"
+     },
+     "label": "Risk",
+     "mode": "exact",
+     "peril_structure_ref": "peril_structure:probe-perils@1",
+     "produces": [
+      "risk"
+     ],
+     "result_type": "decimal",
+     "step_id": "s_rp",
+     "type": "model_call"
+    },
+    {
+     "consumes": [
+      "risk"
+     ],
+     "label": "Risk",
+     "output_name": "risk_out",
+     "rounding": {
+      "dp": 6,
+      "mode": "half_even"
+     },
+     "step_id": "s_out",
+     "type": "output"
+    }
+   ],
+   "sub_graphs": [],
+   "version": 1
+  }
+ }
+}

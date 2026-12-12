@@ -23,7 +23,7 @@ from typing import Any
 
 from sqlalchemy.exc import DBAPIError
 
-from app.errors import PlatformError, is_registered_code
+from app.errors import DEADLOCK_SQLSTATE, PlatformError, is_registered_code
 from pricing_core.safe_error import (
     CodedError,
     safe_error_detail,
@@ -64,6 +64,23 @@ def coded_job_error(exc: BaseException) -> tuple[str, str] | None:
     unregistered code returns `None`, as does anything that is not a `CodedError`; the caller
     then stores `JOB_HANDLER_FAILED` as before.
     """
+    if isinstance(exc, DBAPIError):
+        # A deadlock victim (SQLSTATE 40P01, #1888 option (d)): a named refusal. The text says
+        # only what holds for every handler: the transaction that lost was rolled back, and an
+        # earlier unit of work of the Job may have committed, so what the Job already wrote is
+        # checked before it is submitted again. `retryable` on the Job's error stays False: it
+        # says whether the platform will try again, and nothing here does. The text is ours and
+        # carries no driver text.
+        orig: Any = exc.orig
+        holders = (orig, getattr(orig, "__cause__", None))
+        if any(getattr(h, "sqlstate", None) == DEADLOCK_SQLSTATE for h in holders):
+            return (
+                "CONCURRENT_WRITE_RETRY",
+                "Another write to the same data won and the transaction that lost was rolled back. "
+                "Earlier steps of this Job may have committed: check what it already wrote before "
+                "submitting it again.",
+            )
+        return None
     if not isinstance(exc, CodedError):
         return None
     code, sep, message = safe_error_detail(exc).partition(": ")

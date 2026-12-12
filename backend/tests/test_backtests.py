@@ -30,9 +30,12 @@ import pytest
 from backend.tests.test_contracts import OPENAPI, _load
 from backend.tests.test_data_jobs import _ingest, _validate
 from backend.tests.test_model_jobs import (
+    FINE_BOOK,
     _actuary,
+    _chained_grouping_factor,
     _dataset,
     _factor,
+    _fit_through_the_job,
     _spec,
     _split,
     _validated_version,
@@ -40,6 +43,7 @@ from backend.tests.test_model_jobs import (
 from backend.tests.test_model_offset_jobs import (
     _RESIDUAL_CAST_RECIPE,
     _residual_book,
+    _residual_spec,
 )
 from backend.tests.test_prediction import _fitted_residual_pair
 from sqlalchemy import select, text
@@ -55,6 +59,7 @@ from model_schema import (
     MODEL_SPEC_ADAPTER,
     JobKind,
     JobStatus,
+    OffsetSpec,
     Principal,
     SplitRef,
 )
@@ -527,6 +532,75 @@ async def test_a_refusal_from_the_offset_model_fails_the_backtest_job_with_its_c
     assert stored is None
 
 
+@pytest.mark.req("FR-116")
+async def test_a_backtest_of_a_two_level_offset_model_fails_the_job_with_the_refusals_code(
+    database: Database, blob_store, workspace_id
+) -> None:
+    """#1943 point 2: model C is offset from B, which is offset from A. The fit refuses C, so C is
+    a row written by hand past the fit (as `test_rating_version_compile.py` does). Its backtest
+    Job fails with `MODEL_OFFSET_REF_INVALID` (the base answered `MODEL_OFFSET_MISSING`) and
+    stores no backtest."""
+    from app.db.models import JobRow
+
+    pair = await _fitted_residual_pair(database, blob_store, workspace_id)
+    async with database.session() as session:
+        v2 = await session.get(DatasetVersionRow, pair.v2_id)
+    assert v2 is not None
+    later = await _later_residual_period(
+        database, blob_store, workspace_id, pair.actor, v2.dataset_id
+    )
+    async with database.unit_of_work() as session:
+        b_row = await session.get(ModelRow, pair.residual_id)
+        assert b_row is not None
+        c_row, _ = await model_service.reserve_model(
+            session,
+            workspace_id=workspace_id,
+            actor=pair.actor,
+            spec=_residual_spec(
+                pair.v2_id,
+                pair.resid_flag_id,
+                pair.split2,
+                ref=f"model:{b_row.model_family_slug}@{b_row.version}",
+            ),
+        )
+        c_row.fit_result = b_row.fit_result
+        c_row.diagnostics_id = b_row.diagnostics_id
+        c_row.status = "fitted"
+        c_id = c_row.id
+
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session,
+            workspace_id=workspace_id,
+            actor=pair.actor,
+            model_id=c_id,
+            dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": pair.actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            pair.actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+        stored = (
+            await session.execute(select(BacktestRow.id).where(BacktestRow.job_id == job_id))
+        ).scalar_one_or_none()
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "MODEL_OFFSET_REF_INVALID"
+    assert stored is None
+
+
 @pytest.mark.req("FR-2143")
 async def test_a_refusal_scoring_the_period_fails_the_backtest_job_with_its_code_and_a_step(
     database: Database, blob_store, workspace_id, monkeypatch
@@ -580,6 +654,280 @@ async def test_a_refusal_scoring_the_period_fails_the_backtest_job_with_its_code
     assert "map to base" not in job_row.error["message"]
     assert "holdout" not in job_row.error["message"]
     assert "SENTINEL-6a2f" not in str(job_row.error)
+
+
+@pytest.mark.req("FR-127")
+async def test_a_backtest_frame_without_the_claim_count_column_fails_the_job_with_its_code(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """FR-127 item 3 (Work #1507, slice 3): a burning-cost `excess` model backtested on a frame
+    that lacks its claim-count column is refused by name at the worker's backtest catch site. Red
+    first: the code is not registered on the unfixed tree, so the `PlatformError` the catch site
+    builds from it cannot be made and the Job stores the generic `JOB_HANDLER_FAILED`."""
+    import pricing_core.modelling as modelling
+    from app.db.models import JobRow
+    from pricing_core.modelling.predict import PredictionError
+
+    pair = await _fitted_residual_pair(database, blob_store, workspace_id)
+    async with database.session() as session:
+        v2 = await session.get(DatasetVersionRow, pair.v2_id)
+    assert v2 is not None
+    later = await _later_residual_period(
+        database, blob_store, workspace_id, pair.actor, v2.dataset_id
+    )
+
+    def refuse(*args, **kwargs):
+        raise PredictionError(
+            "LOSS_TREATMENT_CLAIM_COUNT_MISSING",
+            "the frame has no column for the declared `claim_count_column` (SENTINEL-71c3)",
+            terms=["excess"],
+        )
+
+    monkeypatch.setattr(modelling, "backtest_model", refuse)
+
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session, workspace_id=workspace_id, actor=pair.actor,
+            model_id=pair.residual_id, dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": pair.actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            pair.actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+        stored = (
+            await session.execute(select(BacktestRow.id).where(BacktestRow.job_id == job_id))
+        ).scalar_one_or_none()
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "LOSS_TREATMENT_CLAIM_COUNT_MISSING"
+    assert "SENTINEL-71c3" not in str(job_row.error)
+    assert stored is None
+
+
+@pytest.mark.req("FR-2143")
+async def test_a_value_at_an_ancestor_level_in_the_backtest_data_fails_the_job_with_its_code(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """FR-109: a value at an ancestor's level of a Grouping's chain in the backtest data is a
+    `ModellingError`, not a `PredictionError`; the job fails under its own code, never
+    `JOB_HANDLER_FAILED`, with a fixed sentence that carries no value."""
+    import pricing_core.modelling as modelling
+    from app.db.models import JobRow
+    from pricing_core.modelling.errors import GroupingAncestorLevelError
+
+    pair = await _fitted_residual_pair(database, blob_store, workspace_id)
+    async with database.session() as session:
+        v2 = await session.get(DatasetVersionRow, pair.v2_id)
+    assert v2 is not None
+    later = await _later_residual_period(
+        database, blob_store, workspace_id, pair.actor, v2.dataset_id
+    )
+
+    def refuse(*args, **kwargs):
+        raise GroupingAncestorLevelError(
+            "GROUPING_VALUE_AT_ANCESTOR_LEVEL",
+            "grouping 'region'@2 has the parent chain 'region'@1, and a value in 'area' is a "
+            "source level of an ancestor grouping, not of this one (FR-109).",
+        )
+
+    monkeypatch.setattr(modelling, "backtest_model", refuse)
+
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session, workspace_id=workspace_id, actor=pair.actor,
+            model_id=pair.residual_id, dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": pair.actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            pair.actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "GROUPING_VALUE_AT_ANCESTOR_LEVEL"
+    # The fixed sentence, whole: a narrowed catch lets the error reach `execute_job`'s generic
+    # clause and the Job fails as `JOB_HANDLER_FAILED`; the whole-sentence assertion is the
+    # stronger form.
+    from app.worker import model_handlers
+
+    assert job_row.error["message"] == model_handlers._backtest_refusal(
+        GroupingAncestorLevelError("GROUPING_VALUE_AT_ANCESTOR_LEVEL", "x")
+    ).detail
+    assert "'area'" not in job_row.error["message"]
+
+
+@pytest.mark.req("FR-109")
+async def test_a_real_chain_value_at_an_ancestor_level_fails_the_backtest_with_its_code(
+    database: Database, blob_store, workspace_id
+) -> None:
+    """FR-109, with no patch: a GLM fitted on a chained Grouping under `map_to_default`, and a
+    later period whose rows carry a value at the parent's source level (`u1`). The real
+    `backtest_model` raises `GroupingAncestorLevelError`; the Job fails under its own code,
+    never `JOB_HANDLER_FAILED`, with the fixed sentence and no submitted value."""
+    from app.db.models import JobRow
+
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id
+    )
+    factor = await _chained_grouping_factor(database, workspace_id, actor, dataset_id)
+    split = await _split(database, blob_store, workspace_id, actor, version_id)
+    async with database.unit_of_work() as session:
+        row, _ = await model_service.reserve_model(
+            session, workspace_id=workspace_id, actor=actor,
+            spec=_spec(version_id, (factor,), split_ref=split),
+        )
+        model_id = row.id
+        fit = await job_service.submit(
+            session, JobKind.MODEL_FIT,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(model_id)},
+            actor, workspace_id=workspace_id,
+        )
+    assert await execute_job(database, fit.id, blob_store) is JobStatus.SUCCEEDED
+
+    later = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id, FINE_BOOK
+    )
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session, workspace_id=workspace_id, actor=actor,
+            model_id=model_id, dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "GROUPING_VALUE_AT_ANCESTOR_LEVEL"
+    # The fixed sentence, whole: a narrowed catch lets the error reach `execute_job`'s generic
+    # clause and the Job fails as `JOB_HANDLER_FAILED`; the whole-sentence assertion is the
+    # stronger form.
+    from app.worker import model_handlers
+    from pricing_core.modelling.errors import GroupingAncestorLevelError
+
+    assert job_row.error["message"] == model_handlers._backtest_refusal(
+        GroupingAncestorLevelError("GROUPING_VALUE_AT_ANCESTOR_LEVEL", "x")
+    ).detail
+    assert "u1" not in str(job_row.error)
+
+
+@pytest.mark.req("FR-109")
+async def test_a_real_chain_value_at_an_ancestor_level_fails_an_offset_backtest_with_its_code(
+    database: Database, blob_store, workspace_id
+) -> None:
+    """FR-109 at the offset model of a backtest, with no patch: model A is fitted on a chained
+    Grouping, model B is offset from A and fits on a clean book, and B is backtested on a later
+    period whose rows carry a value at the parent's source level (`u1`). B's offset is A's linear
+    predictor on that period, which raises `GroupingAncestorLevelError`: the Job fails under its
+    own code with the fixed sentence about the offset model, never `JOB_HANDLER_FAILED`, and no
+    submitted value is in the stored error."""
+    from app.db.models import JobRow
+
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id
+    )
+    chained = await _chained_grouping_factor(database, workspace_id, actor, dataset_id)
+    area = await _factor(database, workspace_id, actor, dataset_id, "area", "area")
+    split = await _split(database, blob_store, workspace_id, actor, version_id)
+
+    a_id, _, a_status = await _fit_through_the_job(
+        database, blob_store, workspace_id, actor,
+        _spec(version_id, (chained,), split_ref=split),
+    )
+    assert a_status is JobStatus.SUCCEEDED
+    async with database.session() as session:
+        a_row = await session.get(ModelRow, a_id)
+    assert a_row is not None
+    b_id, _, b_status = await _fit_through_the_job(
+        database, blob_store, workspace_id, actor,
+        _spec(
+            version_id, (area,), split_ref=split,
+            offset=OffsetSpec(
+                kind="model",
+                offset_model_ref=f"model:{a_row.model_family_slug}@{a_row.version}",
+            ),
+        ),
+    )
+    assert b_status is JobStatus.SUCCEEDED
+
+    later = await _validated_version(
+        database, blob_store, workspace_id, actor, dataset_id, FINE_BOOK
+    )
+    async with database.unit_of_work() as session:
+        model, version = await service.request_backtest(
+            session, workspace_id=workspace_id, actor=actor,
+            model_id=b_id, dataset_version_id=later,
+        )
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_BACKTEST,
+            {
+                "workspace_id": str(workspace_id),
+                "actor": actor.model_dump(mode="json"),
+                **service.backtest_payload(model, version),
+            },
+            actor,
+            workspace_id=workspace_id,
+        )
+        job_id = job.id
+
+    assert await execute_job(database, job_id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job_id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "GROUPING_VALUE_AT_ANCESTOR_LEVEL"
+    # The fixed sentence, whole: a narrowed catch lets the error reach `execute_job`'s generic
+    # clause and the Job fails as `JOB_HANDLER_FAILED`; the whole-sentence assertion is the
+    # stronger form.
+    from app.worker import model_handlers
+    from pricing_core.modelling.errors import GroupingAncestorLevelError
+
+    assert job_row.error["message"] == model_handlers._offset_refusal(
+        GroupingAncestorLevelError("GROUPING_VALUE_AT_ANCESTOR_LEVEL", "x"),
+        where="the backtest data",
+    ).detail
+    assert "u1" not in str(job_row.error)
 
 
 # -- The whole path -------------------------------------------------------------------------
@@ -675,6 +1023,51 @@ async def test_a_second_backtest_of_the_same_pair_is_refused_by_the_database(
                     payload=payload,
                 )
             )
+
+
+@pytest.mark.req("FR-127")
+async def test_request_backtest_refuses_a_spliced_model_before_any_job_exists(
+    database: Database, blob_store, workspace_id, monkeypatch
+) -> None:
+    """The request itself refuses a `spliced` model by name (FR-127 item 2, follow-up (d)): a model
+    fitted through the real Job, its stored spec read back as a spliced one, is refused `409
+    LOSS_TREATMENT_UNIMPLEMENTED` at `request_backtest`, the service the route calls, so no Job is
+    queued for a figure that would price every row at the lower part's mean."""
+    from sqlalchemy import func
+
+    from app.db.models import JobRow
+    from model_schema import BlobRef, LossTreatment
+
+    actor, model_id, dataset_id, _version_id, _split = await _fitted_model(
+        database, blob_store, workspace_id
+    )
+    later = await _later_period(database, blob_store, workspace_id, actor, dataset_id)
+    real = service.model_spec_of
+
+    def _spliced_on_read(row):
+        spec = real(row)
+        treatment = LossTreatment.model_construct(
+            kind="spliced", attachment_minor=500, excess_model="model:u@1",
+            exceed_model="model:e@1",
+            evidence_blob=BlobRef(sha256="a" * 64, bytes=10, media_type="application/pdf"),
+        )
+        return spec.model_copy(update={"loss_treatment": treatment})
+
+    async def jobs() -> int:
+        async with database.session() as session:
+            return int(await session.scalar(select(func.count()).select_from(JobRow)) or 0)
+
+    jobs_before = await jobs()
+    monkeypatch.setattr(service, "model_spec_of", _spliced_on_read)
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_backtest(
+                session, workspace_id=workspace_id, actor=actor, model_id=model_id,
+                dataset_version_id=later,
+            )
+    assert refused.value.code == "LOSS_TREATMENT_UNIMPLEMENTED"
+    assert refused.value.status_code == 409
+    assert await jobs() == jobs_before
 
 
 # -- The published contract ----------------------------------------------------------------

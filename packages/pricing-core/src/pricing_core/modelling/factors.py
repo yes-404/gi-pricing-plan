@@ -51,8 +51,8 @@ from pricing_core.data.expressions import (
     parse_expression,
 )
 from pricing_core.modelling.bandings import apply_banding
-from pricing_core.modelling.errors import FactorResolutionError
-from pricing_core.modelling.groupings import apply_grouping
+from pricing_core.modelling.errors import FactorResolutionError, GroupingAncestorLevelError
+from pricing_core.modelling.groupings import apply_grouping, grouping_ancestors
 from pricing_core.safe_error import safe_error_text
 
 #: FR-83 arms refused **permanently** rather than pending a slice, so the refusal must
@@ -149,12 +149,17 @@ def resolve_factor_columns(
     *,
     bandings: Mapping[UUID, Banding] | None = None,
     groupings: Mapping[UUID, Grouping] | None = None,
+    ancestors: Mapping[UUID, Sequence[Grouping]] | None = None,
 ) -> FactorColumns:
     """Resolve `factors` against this frame: the one resolution every caller shares.
 
     Returns what the factors **add** — `resolve_factors` appends it to a frame, a one-row
     scorer reads it directly (`predict_glm_row`). Every refusal below is raised from here, so
     the two cannot disagree about what is refused.
+
+    `ancestors` maps a Grouping's id to its ancestors, parent first. `None` walks `groupings`
+    (`grouping_ancestors`), which stored-data callers fill with the stored chain; a map is read
+    as it is, and a Grouping it does not list has none (a Bundle's record, `03` FR-239).
 
     `bandings` and `groupings` are the artifacts the factors pin, passed in by id for the
     same reason `fit_glm` takes its factors explicitly: resolving an id needs a database,
@@ -237,7 +242,17 @@ def resolve_factor_columns(
         elif factor.type is FactorType.GROUPING:
             grouping = _grouping(groupings, factor)
             _column_matches(grouping.column, source, factor, kind="grouping")
-            series = apply_grouping(frame[source], grouping)
+            try:
+                chain = (
+                    grouping_ancestors(grouping, groupings)
+                    if ancestors is None
+                    else tuple(ancestors.get(grouping.id, ()))
+                )
+                series = apply_grouping(frame[source], grouping, chain)
+            except GroupingAncestorLevelError as refused:
+                raise GroupingAncestorLevelError(
+                    refused.code, f"factor {factor.slug!r}: {refused}"
+                ) from None
         elif factor.type in SUPERSEDED_FACTOR_TYPES:
             raise FactorResolutionError(
                 f"factor {factor.slug!r} is of type {factor.type.value!r}, which is "

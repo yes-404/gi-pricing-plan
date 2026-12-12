@@ -13,6 +13,8 @@ import AeByFactorChart from "@/components/AeByFactorChart.vue";
 import CalibrationChart from "@/components/CalibrationChart.vue";
 import LiftChart from "@/components/LiftChart.vue";
 import PartitionTable from "@/components/PartitionTable.vue";
+import UnseenLevelRows from "@/components/UnseenLevelRows.vue";
+import ProvenanceBadge from "@/components/ProvenanceBadge.vue";
 
 const props = defineProps<{ slug: string; backtestId: string }>();
 
@@ -90,6 +92,24 @@ const residuals = computed(() => {
   }));
 });
 
+/**
+ * FR-2143: the rows the backtest leaves out because a factor that does not declare “map to base”
+ * carries a level the fit has no relativity for. A GLM's fit only: a GBM or an EBM refuses such a
+ * level whatever is declared and its backtest never records the counts, so "not recorded" would
+ * be false for it. `null` is "not recorded", `0` is "none".
+ */
+const unseenNotes = computed(() => {
+  const partitionOf = backtest.value?.summary.partition;
+  if (!partitionOf || model.value?.spec.model_type !== "glm") return [];
+  return [
+    {
+      label: "Backtest",
+      rows: partitionOf.rows_excluded_unseen_level ?? null,
+      exposure: partitionOf.exposure_excluded_unseen_level ?? null,
+    },
+  ];
+});
+
 onMounted(async () => {
   try {
     // The backtest is addressed by its own id (FR-94); the model is fetched only for
@@ -149,6 +169,8 @@ onMounted(async () => {
     </p>
 
     <template v-else-if="backtest">
+      <ProvenanceBadge :provenance="backtest.provenance" />
+
       <section class="mt-8">
         <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-500">
           What was measured
@@ -207,6 +229,12 @@ onMounted(async () => {
           title="Headline metrics"
           :columns="['Backtest']"
           :rows="headline"
+        />
+
+        <UnseenLevelRows
+          v-if="unseenNotes.length"
+          :notes="unseenNotes"
+          note="A quote with such a level is refused, unless the factor declares “map to base”."
         />
 
         <AeByFactorChart :partitions="partition" />

@@ -20,13 +20,17 @@ import pytest
 from backend.tests.conftest_db import seed_as_owner
 from botocore.exceptions import ClientError, EndpointConnectionError
 from sqlalchemy import select, text, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditEventRow, BlobRow, BlobUploadRow, ScoringTraceRow
 from app.db.session import Database
-from app.platform import blobs, traces
+from app.errors import PlatformError
+from app.platform import audit, blobs, traces
 from app.platform.blobs import BlobStore, blob_key
-from model_schema import BlobRef, Principal, Trace, TraceStep, new_uuid7
+from model_schema import BlobRef, JobSource, Principal, Trace, TraceStep, new_uuid7
+
+pytestmark = pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 
 
 def _unique(label: bytes) -> bytes:
@@ -69,16 +73,21 @@ async def _object_exists(blob_store: BlobStore, digest: str) -> bool:
     return await asyncio.to_thread(blob_store._object_exists, blob_key(digest))
 
 
-async def _wait_for_a_blocked_backend(database: Database) -> None:
-    """Return once some other backend of this database waits on a lock."""
+async def _wait_for_a_blocked_backend(database: Database, *, running: str | None = None) -> None:
+    """Return once some other backend of this database waits on a lock. With `running`, only a
+    backend whose current statement contains that text counts (a blocked backend that is not the
+    one under test, such as a writer's, would otherwise end the wait early)."""
     for _ in range(200):
         async with database.session() as session:
             blocked = (
                 await session.execute(
                     text(
                         "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
-                        "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'"
-                    )
+                        "AND pid <> pg_backend_pid() AND wait_event_type = 'Lock' "
+                        "AND (CAST(:running AS text) IS NULL "
+                        "OR query LIKE '%' || CAST(:running AS text) || '%')"
+                    ),
+                    {"running": running},
                 )
             ).scalar_one()
         if blocked:
@@ -90,7 +99,6 @@ async def _wait_for_a_blocked_backend(database: Database) -> None:
 @pytest.mark.req("FR-420")
 async def test_a_failed_object_delete_after_the_commit_leaves_an_orphan_never_a_dangling_row(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -106,7 +114,7 @@ async def test_a_failed_object_delete_after_the_commit_leaves_an_orphan_never_a_
 
     monkeypatch.setattr(blob_store._client, "delete_object", _boom)
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert digest in report.deleted
@@ -118,7 +126,6 @@ async def test_a_failed_object_delete_after_the_commit_leaves_an_orphan_never_a_
 @pytest.mark.req("FR-420")
 async def test_a_retain_that_commits_while_the_delete_waits_keeps_the_blob(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -137,12 +144,11 @@ async def test_a_retain_that_commits_while_the_delete_waits_keeps_the_blob(
         await blob_store.put(session, content, row.media_type)  # ref_count 1, uncommitted
         collector = asyncio.create_task(
             blob_store.collect_garbage(
-                owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+                database, actor=principal, workspace_id=workspace_id, dry_run=False
             )
         )
-        # The collector runs as the owner, and a role sees another role's wait state only through
-        # `pg_read_all_stats`: the probe is the owner's connection, not the login role's.
-        await _wait_for_a_blocked_backend(owner_database)
+        # The collector and the probe are both the login role: it sees its own sessions' waits.
+        await _wait_for_a_blocked_backend(database)
         assert not collector.done()
     report = await collector
 
@@ -157,7 +163,6 @@ async def test_a_retain_that_commits_while_the_delete_waits_keeps_the_blob(
 @pytest.mark.req("FR-420")
 async def test_a_blob_an_owner_row_names_is_not_collected_even_at_ref_count_zero(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -191,7 +196,7 @@ async def test_a_blob_an_owner_row_names_is_not_collected_even_at_ref_count_zero
     await _backdate(digest)
 
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert digest not in report.deleted
@@ -203,7 +208,6 @@ async def test_a_blob_an_owner_row_names_is_not_collected_even_at_ref_count_zero
 @pytest.mark.req("FR-420")
 async def test_an_owner_row_that_commits_while_the_delete_waits_keeps_the_blob(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -251,10 +255,10 @@ async def test_an_owner_row_that_commits_while_the_delete_waits_keeps_the_blob(
     await asyncio.wait_for(holding.wait(), timeout=30)
     collector = asyncio.create_task(
         blob_store.collect_garbage(
-            owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+            database, actor=principal, workspace_id=workspace_id, dry_run=False
         )
     )
-    await _wait_for_a_blocked_backend(owner_database)  # the collector waits on the put's row lock
+    await _wait_for_a_blocked_backend(database)  # the collector waits on the put's row lock
     await _owner_row_without_a_reference()  # committed while it waits
     release.set()
     await put_task
@@ -302,7 +306,6 @@ async def test_the_object_step_skips_a_digest_a_concurrent_put_is_re_storing(
 @pytest.mark.req("FR-420")
 async def test_a_put_that_commits_between_the_row_commit_and_the_object_step_keeps_the_object(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -326,7 +329,7 @@ async def test_a_put_that_commits_between_the_row_commit_and_the_object_step_kee
     monkeypatch.setattr(blob_store, "_delete_object_if_unreferenced", _after_a_put)
     collector = asyncio.create_task(
         blob_store.collect_garbage(
-            owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+            database, actor=principal, workspace_id=workspace_id, dry_run=False
         )
     )
     await asyncio.wait_for(row_committed.wait(), timeout=30)
@@ -390,24 +393,33 @@ async def test_a_put_that_starts_during_the_object_step_waits_then_writes_the_ob
 @pytest.mark.req("FR-420")
 async def test_a_null_owner_digest_does_not_stop_the_collector_taking_an_unowned_blob(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Red-first for `NOT EXISTS`. An owner place that yields a NULL digest (a model with no
-    covariance blob, an unpromoted upload) is planted as one extra NULL row in the owner query.
-    The red (the base form, `NOT IN`): `x NOT IN (..., NULL)` is never true, so the DELETE
-    matches nothing and collection halts silently, with no error, for as long as any owner place
-    holds a NULL. With `NOT EXISTS` an unowned blob is still taken."""
+    """Red-first for `NOT EXISTS`, against the real function. An owner place that yields a NULL
+    digest is a real row: a Blob Upload not yet promoted has `sha256` NULL, and `blob_uploads` is
+    an owner place. The red (the function's `DELETE` written with `NOT IN`): `x NOT IN (..., NULL)`
+    is never true, so the `DELETE` matches nothing and collection halts silently, with no error,
+    for as long as any owner place holds a NULL. With `NOT EXISTS` an unowned blob is still
+    taken."""
     digest = await _aged_unreferenced_blob(database, blob_store)
-    monkeypatch.setattr(
-        blobs, "_OWNER_ROWS_SQL", f"{blobs._OWNER_ROWS_SQL} UNION ALL (SELECT NULL::text AS sha256)"
-    )
+    async with database.unit_of_work() as session:
+        session.add(
+            BlobUploadRow(
+                id=new_uuid7(),
+                workspace_id=workspace_id,
+                principal_id=principal.id,
+                staging_key=f"staging/{new_uuid7()}",
+                s3_upload_id=None,
+                part_count=1,
+                media_type="text/plain",
+                complete_by=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )  # sha256 stays NULL: the NULL owner digest
 
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert digest in report.deleted
@@ -525,9 +537,75 @@ async def test_promote_upload_falls_through_when_the_row_is_deleted_before_its_r
 
 
 @pytest.mark.req("FR-420")
+async def test_promote_upload_copies_again_when_the_collector_took_the_object_after_its_first_phase(
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal: Principal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit D4: the first phase of `promote_upload` saw a stored row and skipped its copy; then
+    a whole collector run (row delete and the real object step) completes before the final unit
+    of work takes its digest lock. The final unit finds no row and no object, and must copy the
+    object back, or the promoted blob names bytes that do not exist. The pause is placed on the
+    final unit's first `_lock_digest` call; the collector uses the exclusive form and is not held.
+    Red: remove the `_object_exists` recheck in the final unit and the object is missing."""
+    content = _unique(b"promote-collected")
+    digest = await _aged_unreferenced_blob(database, blob_store, content)
+    staging_key = f"staging/{new_uuid7()}"
+    await asyncio.to_thread(
+        blob_store._client.put_object, Bucket=blob_store._bucket, Key=staging_key, Body=content
+    )
+    upload_id = new_uuid7()
+    async with database.unit_of_work() as session:
+        session.add(
+            BlobUploadRow(
+                id=upload_id,
+                workspace_id=workspace_id,
+                principal_id=principal.id,
+                staging_key=staging_key,
+                s3_upload_id=None,
+                part_count=1,
+                media_type="text/plain",
+                complete_by=datetime.now(UTC) + timedelta(hours=1),
+            )
+        )
+    at_final_unit, release_promote = asyncio.Event(), asyncio.Event()
+    original_lock = blobs._lock_digest
+    paused = False
+
+    async def _lock_after_the_collector(session: AsyncSession, sha256: str, **kwargs) -> None:
+        nonlocal paused
+        if kwargs.get("shared") and not paused:
+            paused = True
+            at_final_unit.set()
+            await release_promote.wait()
+        await original_lock(session, sha256, **kwargs)
+
+    monkeypatch.setattr(blobs, "_lock_digest", _lock_after_the_collector)
+    promote = asyncio.create_task(blob_store.promote_upload(database, upload_id))
+    await asyncio.wait_for(at_final_unit.wait(), timeout=30)
+
+    report = await blob_store.collect_garbage(
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
+    )
+    assert digest in report.deleted
+    assert not await _object_exists(blob_store, digest)
+
+    release_promote.set()
+    ref = await promote
+
+    assert ref.sha256 == digest
+    assert await _object_exists(blob_store, digest)
+    async with database.session() as session:
+        row = await session.get(BlobRow, digest)
+    assert row is not None
+    assert row.ref_count == 1
+
+
+@pytest.mark.req("FR-420")
 async def test_a_storage_error_that_is_not_a_client_error_leaves_an_orphan_and_keeps_the_report(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -544,13 +622,213 @@ async def test_a_storage_error_that_is_not_a_client_error_leaves_an_orphan_and_k
 
     monkeypatch.setattr(blob_store._client, "delete_object", _unreachable)
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert digest in report.deleted
     async with database.session() as session:
         assert await session.get(BlobRow, digest) is None
     assert await _object_exists(blob_store, digest)
+
+
+@pytest.mark.req("FR-420")
+async def test_a_caller_holding_the_audit_lock_gets_a_coded_error_not_a_hang(
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal: Principal,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1855 (v): the caller breaks the contract. Its open transaction has recorded an audit event
+    for the workspace, so it holds the workspace's audit lock, idle on the client side; the
+    collector's own unit of work needs that lock for its audit event. PostgreSQL does not call
+    that a deadlock, so without a bound the call never returns: the test's `wait_for` ends it and
+    fails the test (the red against 3a). With the lock timeout the collector rolls back and raises
+    `BLOB_GC_LOCK_TIMEOUT`."""
+    monkeypatch.setattr(blobs, "_GC_LOCK_TIMEOUT_MS", 1000)
+    async with database.unit_of_work() as session:
+        await audit.record(
+            session,
+            workspace_id=workspace_id,
+            actor=principal,
+            source=JobSource.SYSTEM,
+            action="probe.audit_lock_held",
+            entity_ref="probe:audit-lock@1",
+            after={"probe": True},
+        )
+        with pytest.raises(PlatformError) as raised:
+            await asyncio.wait_for(
+                blob_store.collect_garbage(
+                    database, actor=principal, workspace_id=workspace_id, dry_run=True
+                ),
+                timeout=30,
+            )
+    assert raised.value.code == "BLOB_GC_LOCK_TIMEOUT"
+    assert raised.value.status_code == 503
+
+
+@pytest.mark.req("FR-420")
+async def test_a_writer_that_put_the_blob_and_then_audits_aborts_the_collector_and_loses_nothing(
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal: Principal,
+) -> None:
+    """The deadlock the audit-lock-first order adds (#1901). A writer takes a reference to a
+    candidate blob with `put` (it holds the row lock until its commit) and only then records an
+    audit event for the workspace. A collector run that starts in between takes the audit lock
+    first, then waits for the writer's row lock; the writer then asks for the audit lock.
+    PostgreSQL ends the wait by aborting one of them after its deadlock timeout (about 1 s): the
+    collector. The writer commits, the collector deleted nothing, and the row keeps its reference
+    and its object.
+
+    Ordered by reading `pg_stat_activity` for the blocked collector, never by a fixed sleep: the
+    writer asks for the audit lock only after the collector is blocked on the row, so the
+    deadlock is certain and the 10 s lock timeout (which would otherwise end the wait with
+    `BLOB_GC_LOCK_TIMEOUT`) never comes first. With the audit lock taken last (the order before
+    this change) the collector waits on the row, the writer takes the free audit lock and
+    commits, and the run finishes: this test then fails."""
+    content = _unique(b"deadlock-victim")
+    digest = await _aged_unreferenced_blob(database, blob_store, content)
+    put_done, collector_blocked = asyncio.Event(), asyncio.Event()
+
+    async def _writer() -> None:
+        async with database.unit_of_work() as session:
+            await blob_store.put(session, content, "text/plain")
+            # the writer names what it put, as a real one does, in the same transaction: the
+            # blob stays aged (the collector selects only aged rows, so it must be one to wait on
+            # the writer's row lock), and once the writer commits it is named, not held
+            parent = await blob_store.put(session, _unique(b"deadlock-referrer"), "text/plain")
+            await blobs.record_edges(session, parent.sha256, [digest])
+            put_done.set()
+            await asyncio.wait_for(collector_blocked.wait(), timeout=30)
+            await audit.record(
+                session,
+                workspace_id=workspace_id,
+                actor=principal,
+                source=JobSource.SYSTEM,
+                action="probe.writer_audits",
+                entity_ref="probe:audit-lock@1",
+                after={"probe": True},
+            )
+
+    writer = asyncio.create_task(_writer())
+    await asyncio.wait_for(put_done.wait(), timeout=30)
+    collector = asyncio.create_task(
+        blob_store.collect_garbage(
+            database, actor=principal, workspace_id=workspace_id, dry_run=False
+        )
+    )
+    # the collector's own backend, running its delete function, waits for the writer's row lock
+    await _wait_for_a_blocked_backend(database, running="blob_gc_delete_unreferenced")
+    collector_blocked.set()
+
+    await asyncio.wait_for(writer, timeout=30)  # the writer commits: it is not the victim
+    with pytest.raises(DBAPIError) as aborted:
+        await asyncio.wait_for(collector, timeout=30)
+    assert getattr(aborted.value.orig, "sqlstate", None) == "40P01"
+    async with database.session() as session:
+        row = await session.get(BlobRow, digest)
+    assert row is not None
+    assert row.ref_count == 1
+    assert await _object_exists(blob_store, digest)
+
+    # a second run, after the deadlock, completes, and the writer's row and object are still there
+    report = await blob_store.collect_garbage(
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
+    )
+    assert digest not in report.deleted
+    async with database.session() as session:
+        row = await session.get(BlobRow, digest)
+    assert row is not None
+    assert row.ref_count == 1
+    assert await _object_exists(blob_store, digest)
+
+
+@pytest.mark.req("FR-420")
+async def test_an_owner_row_that_commits_while_the_run_waits_for_the_audit_lock_keeps_the_blob(
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal: Principal,
+) -> None:
+    """#1901 review, point 1: another transaction holds the workspace's audit lock, so the run
+    waits for it. While it waits, an owner row naming the digest commits WITHOUT taking a
+    reference. The wait must come BEFORE anything is selected or deleted (the audit lock is the
+    run's first lock), so that when the lock is released the function's statements read the owner
+    row and keep the blob. With the audit event recorded after the function, the rows were already
+    deleted when the owner row committed, and the run then committed the deletion and removed the
+    object: the red on the earlier order."""
+    digest = await _aged_unreferenced_blob(database, blob_store)
+    holding, release = asyncio.Event(), asyncio.Event()
+
+    async def _hold_the_audit_lock() -> None:
+        async with database.unit_of_work() as session:
+            await audit.record(
+                session,
+                workspace_id=workspace_id,
+                actor=principal,
+                source=JobSource.SYSTEM,
+                action="probe.audit_lock_held",
+                entity_ref="probe:audit-lock@1",
+                after={"probe": True},
+            )
+            holding.set()
+            await release.wait()
+
+    async def _owner_row_without_a_reference() -> None:
+        async with database.unit_of_work() as session:
+            session.add(
+                ScoringTraceRow(
+                    workspace_id=new_uuid7(),
+                    quote_id=f"quote-{new_uuid7()}",
+                    rating_version_ref="rating_version:motor-gb@3",
+                    bundle_hash="sha256:" + "0" * 64,
+                    sample_reason="rate",
+                    blob_sha256=digest,
+                    status="complete",
+                )
+            )
+
+    holder = asyncio.create_task(_hold_the_audit_lock())
+    await asyncio.wait_for(holding.wait(), timeout=30)
+    collector = asyncio.create_task(
+        blob_store.collect_garbage(
+            database, actor=principal, workspace_id=workspace_id, dry_run=False
+        )
+    )
+    await _wait_for_a_blocked_backend(database)  # the run waits for the audit lock
+    await _owner_row_without_a_reference()  # committed during the wait
+    release.set()
+    await holder
+    report = await asyncio.wait_for(collector, timeout=30)
+
+    assert digest not in report.deleted
+    async with database.session() as session:
+        assert await session.get(BlobRow, digest) is not None
+    assert await _object_exists(blob_store, digest)
+
+
+@pytest.mark.req("FR-420")
+async def test_the_workspace_audit_lock_is_re_entrant_within_one_transaction(
+    database: Database, workspace_id, principal: Principal
+) -> None:
+    """The collector takes the lock with `audit.lock_workspace` and `audit.record` takes it again
+    in the same unit of work; the second take must return at once, not wait on the first."""
+    async with database.unit_of_work() as session:
+        await audit.lock_workspace(session, workspace_id)
+        await asyncio.wait_for(
+            audit.record(
+                session,
+                workspace_id=workspace_id,
+                actor=principal,
+                source=JobSource.SYSTEM,
+                action="probe.audit_lock_reentrant",
+                entity_ref="probe:audit-lock@1",
+                after={"probe": True},
+            ),
+            timeout=5,
+        )
 
 
 @pytest.mark.req("FR-420")
@@ -617,18 +895,27 @@ async def test_a_dry_run_deletes_nothing_and_is_audited(
             await session.execute(
                 select(AuditEventRow).where(
                     AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "blob.garbage_collection_previewed",
+                )
+            )
+        ).scalars().all()
+        deletions = (
+            await session.execute(
+                select(AuditEventRow).where(
+                    AuditEventRow.workspace_id == workspace_id,
                     AuditEventRow.action == "blob.garbage_collected",
                 )
             )
         ).scalars().all()
     assert events
+    # #1895: a preview is not counted as a deletion.
+    assert deletions == []
     assert await _object_exists(blob_store, digest)
 
 
 @pytest.mark.req("FR-420")
 async def test_a_non_dry_run_deletes_row_and_object_and_audits_the_deleted_digests(
     database: Database,
-    owner_database: Database,
     blob_store: BlobStore,
     workspace_id,
     principal: Principal,
@@ -636,7 +923,7 @@ async def test_a_non_dry_run_deletes_row_and_object_and_audits_the_deleted_diges
     digest = await _aged_unreferenced_blob(database, blob_store)
 
     report = await blob_store.collect_garbage(
-        owner_database, actor=principal, workspace_id=workspace_id, dry_run=False
+        database, actor=principal, workspace_id=workspace_id, dry_run=False
     )
 
     assert digest in report.deleted

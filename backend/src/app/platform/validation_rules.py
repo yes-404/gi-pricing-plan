@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     ApprovalRequestRow,
     DatasetRow,
+    DatasetVersionRow,
     ValidationReportRow,
     ValidationRuleRow,
     ValidationRuleSetRow,
@@ -63,6 +64,7 @@ __all__ = [
     "create_rule",
     "load_rule",
     "open_request_for",
+    "reference_version_readable",
     "replace_rule_set",
     "resolve_artifact_ref",
     "rule_set_for",
@@ -730,6 +732,65 @@ def _require_runnable_members(
         )
 
 
+def offending_members(
+    members: Sequence[RuleSetMember], by_id: Mapping[UUID, ValidationRuleRow]
+) -> list[str]:
+    """The enabled members of a stored Rule Set version that name no rule or a rule that is
+    not `approved` today, each once, as `id (slug@version, status)` or `id (names no rule)`.
+
+    A disabled member did not run, so it is not read (`01` FR-50, 2026-12-06).
+    """
+    named: set[str] = set()
+    for member in members:
+        if not member.enabled:
+            continue
+        rule = by_id.get(member.rule_id)
+        if rule is None:
+            named.add(f"{member.rule_id} (names no rule)")
+        elif rule.status != APPROVED:
+            named.add(f"{rule.id} ({rule.slug}@{rule.version}, {rule.status})")
+    return sorted(named)
+
+
+async def require_approved_members_of_the_accepted_run(
+    session: AsyncSession, *, workspace_id: UUID, dataset_version_id: UUID
+) -> None:
+    """Refuse a Model's approval when the Dataset Version it was fitted on holds, as its
+    accepted validation, a report of a Rule Set version with an enabled member that names no
+    rule or is not `approved` today (`01` FR-50, 2026-12-06; #1689).
+
+    Reads the report the version holds (`validation_report_id`), not every report stored for
+    it, and the Rule Set version that report names. Nothing stored is rewritten. A version
+    with no accepted report, or a report whose Rule Set version is not in this workspace,
+    has nothing to read and refuses nothing here (`flags_for` holds the version's standing).
+    """
+    version = await session.get(DatasetVersionRow, dataset_version_id)
+    if version is None or version.validation_report_id is None:
+        return
+    report = await session.get(ValidationReportRow, version.validation_report_id)
+    if report is None:
+        return
+    rule_set = await session.get(ValidationRuleSetRow, report.rule_set_id)
+    if rule_set is None or rule_set.workspace_id != workspace_id:
+        return
+    members = _members(rule_set)
+    by_id = await _rules_by_id(
+        session, workspace_id=workspace_id, rule_ids=[m.rule_id for m in members]
+    )
+    offenders = offending_members(members, by_id)
+    if offenders:
+        raise PlatformError(
+            "RULE_NOT_APPROVED",
+            "The run that validated this model's dataset version used a rule that is not approved",
+            409,
+            f"Not approved: {', '.join(offenders)}. The accepted validation of the dataset "
+            f"version this model was fitted on ran rule set {rule_set.slug}@{rule_set.version} "
+            "with those members (`01` FR-50). The way back: validate the version again with "
+            "every member approved (POST /api/v1/dataset-versions/{id}/validate), "
+            "or fit the model on a validated version.",
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class RuleSetMember:
     """What a caller asks for: a rule id, and the two things a set may say about it.
@@ -820,6 +881,27 @@ def _audit_state(version: int, body: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+async def reference_version_readable(
+    session: AsyncSession, *, workspace_id: UUID, principal: Principal, version_id: UUID
+) -> bool:
+    """Is this Dataset Version one the principal may use as a rule set's reference? (`01` FR-57)
+
+    It must be in the workspace and the principal must hold `dataset:read` on the Dataset it
+    belongs to. One answer for an absent version, another workspace's and an unreadable
+    Dataset's, so the caller cannot tell them apart.
+    """
+    version = await session.get(DatasetVersionRow, version_id)
+    if version is None or version.workspace_id != workspace_id:
+        return False
+    return await rbac.has_permission(
+        session,
+        workspace_id=workspace_id,
+        principal=principal,
+        permission=Permission.DATASET_READ,
+        resource=rbac.ResourceRef(scope_type=ScopeType.DATASET, scope_id=version.dataset_id),
+    )
+
+
 async def replace_rule_set(
     session: AsyncSession,
     *,
@@ -849,6 +931,19 @@ async def replace_rule_set(
     )
     if count_management is not None:
         await count_management()
+
+    if reference_dataset_version_id is not None and not await reference_version_readable(
+        session,
+        workspace_id=workspace_id,
+        principal=actor,
+        version_id=reference_dataset_version_id,
+    ):
+        raise PlatformError(
+            "NOT_FOUND",
+            "Dataset version not found",
+            404,
+            "The reference Dataset Version is not available to this caller.",
+        )
 
     rule_ids = [member.rule_id for member in members]
     by_id = await _rules_by_id(session, workspace_id=workspace_id, rule_ids=rule_ids)

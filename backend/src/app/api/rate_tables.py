@@ -288,7 +288,7 @@ async def export_rate_table_xlsx(
     summary="Preview an import as a diff against the addressed version",
     response_model=None,
     responses={
-        **problems(401, 403, 404, 413, 422),
+        **problems(401, 403, 404, 413, 422, 503),
         200: {"model": ImportPreview},
         201: {"model": RateTableVersion},
     },

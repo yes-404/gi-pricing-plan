@@ -63,7 +63,8 @@ from model_schema import (
 from pricing_core.modelling.bandings import check_fit_bandings
 from pricing_core.modelling.errors import ObjectiveError
 from pricing_core.modelling.factors import FactorMatrix, resolve_factors
-from pricing_core.modelling.loss_treatment import apply_loss_treatment
+from pricing_core.modelling.groupings import check_fit_groupings, fit_exposure
+from pricing_core.modelling.loss_treatment import treated_response
 from pricing_core.modelling.metrics import evaluate_metric
 from pricing_core.modelling.objectives import (
     ObjectiveFns,
@@ -609,13 +610,17 @@ def fit_gbm(
     report.check_cancelled()
     # FR-111: weight-0 rows are absent from the fit, the holdout included, and an unusable
     # weight is refused here — before either backend sees it and before any binning.
-    data = require_usable_weights(data, spec, GbmFitError).data
+    kept = require_usable_weights(data, spec, GbmFitError)
+    data = kept.data
     if holdout is not None:
         holdout = require_usable_weights(
             holdout, spec, GbmFitError, what="the holdout"
         ).data
     # FR-100 over the rows fitted (after the weight-0 exclusion): empty refused, thin recorded.
     banding_warnings = check_fit_bandings(data, factors, bandings)
+    grouping_unmapped = check_fit_groupings(
+        data, factors, groupings, fit_exposure(data, spec.offset)
+    )
     report.update(0.05, "resolving factors")
     matrix = resolve_factors(data, factors, bandings=bandings, groupings=groupings)
 
@@ -625,8 +630,7 @@ def fit_gbm(
     base_margin = _offset(data, spec.offset, what="this fit")
     weights = _weights(data, spec.weight)
 
-    response = data[spec.response_column].cast(pl.Float64).to_numpy()
-    response = apply_loss_treatment(response, spec.loss_treatment, GbmFitError)
+    response = treated_response(data, spec, GbmFitError)
 
     fns = _compile_custom(spec, objective)
     resolved_metrics = _resolve_metrics(spec, metrics)
@@ -662,13 +666,21 @@ def fit_gbm(
         )
 
     valid: tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None] | None = None
+    holdout_grouping_unmapped = (
+        None
+        if holdout is None
+        else check_fit_groupings(
+            holdout,
+            factors,
+            groupings,
+            fit_exposure(holdout, spec.offset),
+            refuse_when_none_mapped=False,
+        )
+    )
     if holdout is not None:
         holdout_matrix = resolve_factors(holdout, factors, bandings=bandings, groupings=groupings)
         vx = _encode(holdout_matrix, factors, maps=encodings, bandings=bandings).x
-        vy = apply_loss_treatment(
-            holdout[spec.response_column].cast(pl.Float64).to_numpy(), spec.loss_treatment,
-            GbmFitError,
-        )
+        vy = treated_response(holdout, spec, GbmFitError)
         # The holdout is weighted too, and for the same reason FR-183 gives for
         # reporting both partitions: a curve whose train half is weighted and whose holdout
         # half is not is two different quantities plotted on one axis, and the divergence
@@ -715,6 +727,12 @@ def fit_gbm(
             library_versions=versions,
             dropped_eval_metrics=dropped,
             banding_warnings=banding_warnings,
+            rows_excluded_at_or_below_attachment=kept.excluded_at_or_below_attachment,
+            rows_with_multiple_claims=kept.multi_claim_rows,
+            rows_excluded_above_splice_point=kept.excluded_above_splice_point,
+            non_integer_amount_rows=kept.non_integer_amount_rows,
+            grouping_unmapped=grouping_unmapped,
+            holdout_grouping_unmapped=holdout_grouping_unmapped,
         ),
         booster_bytes=payload,
         eval_curve=curve,

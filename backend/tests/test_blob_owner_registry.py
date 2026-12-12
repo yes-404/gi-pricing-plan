@@ -113,6 +113,7 @@ async def test_the_backfill_never_lowers_a_count_and_is_idempotent(
 
 
 @pytest.mark.req("FR-420")
+@pytest.mark.usefixtures("no_leftover_unnamed_blobs")
 async def test_after_the_backfill_the_collector_selects_nothing_any_row_mentions(
     database: Database, blob_store: BlobStore, workspace_id, principal
 ) -> None:

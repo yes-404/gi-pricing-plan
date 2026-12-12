@@ -1090,6 +1090,115 @@ session-scoped autouse fixture `_empty_the_database_after_the_session` (`backend
 The database must therefore already be migrated and created for the worktree; if it is not, the run still exits with
 pytest's code and only prints a "could not empty the test database" warning.
 
+## A held blob — what the collector's `BLOB_GC_UNNAMED_BLOB` names, and the checks before any release
+
+A collection run that ends with `BLOB_GC_UNNAMED_BLOB` (the Job fails with it; the detail lists digests and nothing
+else) has collected everything else it could. Each digest it lists is a blob created before the cutoff with a count above
+zero that no place in `BLOB_OWNERS` names (FR-420). The function never collects it, and every later run ends with the
+code until a place names it or its count is lowered. **The default is to leave it held.** The count is not evidence that
+nothing needs the blob: the application role can write `blobs.ref_count` (migration `b7e4c2a91d36`, the `blobs` entry of
+its grants; FR-420's 2026-11-22 clause), and a place that no query can read can name a blob from inside another blob.
+
+**Never release these two kinds by hand**, whatever the checks print: a rate-table cell-diff chunk (named from inside the
+manifest blob's `chunks`) and a score batch's output blob (named from inside the summary blob's `output_blob_sha256`).
+Both are named only by a `blob_edges` row the writer records, and a body that names a blob is not readable from SQL. They
+are told apart by the media type the code stores them under: a cell-diff chunk is `application/x-ndjson`
+(`backend/src/app/platform/rate_tables.py:853`, in `build_cells_artifact`) and a score batch's output is
+`application/x-parquet` (`backend/src/app/worker/scoring_handlers.py:282`, in `_score_one_ref._store_output`). Check 6
+below reads the blob's media type: a row means stop, the blob stays held. (A benchmark script,
+`scripts/bench-score-batch.py:159`, stores an input blob under `application/x-parquet` too; it is stopped for as well, because
+the media type cannot tell it from an output.) If the digest might be one of them, or that cannot be told, stop: it stays held.
+
+**Release is a sequence, in this order: (A) stop every worker and check none runs (below), (B) run the six checks, (C) a
+person decides, (D) release, (E) start the workers and the scheduler again.** A job that runs while the checks run can write a place that
+names the blob after a check read it: a `rate_table.diff_cells` job in flight can take a reference to a chunk, or a score
+batch can record an edge, between a check and the release. The checks are read-only and are run as the owner role, after
+step (A). **Each has its own expected result, and release goes ahead only if every one is met**: check 1 prints one row
+per place and every `n` is 0; checks 2, 3, 4 and 6 print no row; check 5 prints exactly one row (the blob's own: its
+`ref_count` above 0 and its `created_at` older than the collector's cutoff). Set `D` to the held digest first.
+
+```bash
+D=<held digest, 64 lowercase hex digits>
+# 1. The places: every place in BLOB_OWNERS (the owner columns and JSON paths, the edges, the pins, the Job results,
+#    the upload rows), one count per place. Every count must be 0.
+uv run python -c 'import re,sys
+from app.platform.blobs import BLOB_OWNERS
+assert re.fullmatch("[0-9a-f]{64}", sys.argv[1])
+print(" UNION ALL ".join("SELECT %r AS place, count(*) AS n FROM (%s) AS x WHERE sha256 = :\x27d\x27" % (o.name, o.digests) for o in BLOB_OWNERS) + ";")' "$D" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 2. The edges that name it, and the edges it names (a blob that is a manifest or a summary is not released by hand).
+echo "SELECT parent_digest, child_digest FROM blob_edges WHERE child_digest = :'d' OR parent_digest = :'d';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 3. A Job whose parameters or result mention it.
+echo "SELECT id, kind, status FROM jobs WHERE parameters::text LIKE '%' || :'d' || '%' OR result::text LIKE '%' || :'d' || '%';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 4. An audit event that mentions it, other than the collector's own: the collector's report (held digests, deleted
+#    digests) names the blob in every run that held it, so its two actions, as `blobs.py` names them, are excluded.
+echo "SELECT id, action FROM audit_events WHERE action NOT IN ('blob.garbage_collected', 'blob.garbage_collection_previewed') AND (before::text LIKE '%' || :'d' || '%' OR after::text LIKE '%' || :'d' || '%');" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 5. The blob's own row (it must be exactly one row): its size, count and age, for the person who decides.
+echo "SELECT sha256, media_type, bytes, ref_count, created_at FROM blobs WHERE sha256 = :'d';" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+# 6. Is it one of the two never-release kinds? Prints no row if its media type is neither; a row means STOP.
+#    The media type is the one recorded at the FIRST store of those bytes (a later `put` of the same bytes keeps it).
+echo "SELECT sha256, media_type FROM blobs WHERE sha256 = :'d' AND media_type IN ('application/x-ndjson', 'application/x-parquet');" \
+  | docker exec -i gi-pricing-postgres-1 psql -U gipricing -d gipricing -v d="$D"
+```
+
+**Step (A): stop every worker and the scheduler, and check that none is running.** The same step is taken before the migration that
+installs the collector's function runs, for a worker of the old release writes places without the rules this release adds,
+and the migration's pin population reads the state it finds. Every `worker-*` service of `deploy/docker-compose.yml` is
+stopped (`worker-compute`, `worker-scoring`, `worker-io`, `worker-default`): the services are those the file defines, and
+each runs the queue it names, which together are the queues of the job-to-queue map in
+`backend/src/app/platform/jobs.py` (a rate-table cell-diff job runs on `compute`, a score batch on `scoring`, a blob
+promotion and the collector on `io`, a rating compile on `default`). A service added to the file is added here. **The scheduler (`scheduler`, `celery … beat`) is stopped too.**
+Its one schedule entry, `relay-outbox` (`backend/src/app/worker/entrypoint.py:60-66`), only SENDS the relay task every
+second; a worker runs that task, on the `default` queue (`backend/src/app/worker/tasks.py:332-343`), and the task publishes
+the committed Jobs. With the workers stopped nothing is relayed or run, and the scheduler is stopped all the same: it is the
+only sender of the relay task, so no celery process of the app is left running (the `pgrep` line below can then print
+nothing), and nothing is sent to a worker that is being replaced. A Job submitted while it is stopped stays `queued` in the
+outbox and is relayed after step (E).
+
+```bash
+docker compose -f deploy/docker-compose.yml stop scheduler worker-compute worker-scoring worker-io worker-default
+docker compose -f deploy/docker-compose.yml ps --status running scheduler worker-compute worker-scoring worker-io worker-default
+```
+
+The second command must print no service row. It sees only compose services: a worker or scheduler run outside compose, on the host
+or in another container, is not in its list. Check for one by process, `pgrep -af "celery.*app.worker.entrypoint"`, which
+matches every celery process of the app (workers and beat) and, with all five stopped, must print no line (and the same on
+every host that runs one). A worker stops by Celery's warm shutdown (the compose file's comment at line
+149) with a stop grace period of 20 s (`stop_grace_period`, `deploy/docker-compose.yml:172`, the workers' anchor): a job
+that does not finish in that time is killed with its worker, and what its units of work already committed stays committed.
+Without this step a `rate_table.diff` or `rate_table.diff_cells` job in flight could hold a reference to a blob the checks found
+unnamed, and write its naming row after them.
+
+Step (D): only after every check above meets its expected result, and a person has decided, release by lowering the count, as the owner role (the
+compose stack's owner role and database are `gipricing`; against another database use its own), once for each digest:
+
+```bash
+docker exec gi-pricing-postgres-1 psql -U gipricing -d gipricing -c "UPDATE blobs SET ref_count = 0 WHERE sha256 = '$D' AND ref_count > 0"
+```
+
+The next run finds the row at count 0 and collects it if no place names it by then; a place that names it keeps it,
+whatever the count holds. The command lowers one count and touches no other column. It is an operator's act outside
+the audit trail: it writes no audit event. An audited release is a later Work.
+
+Step (E): start the five services again, and read `ps --status running` for them. Two cases, and the step says which
+applies:
+
+- **A release only** (no new image, no migration since step (A)): the stopped containers are the ones to start,
+  `docker compose -f deploy/docker-compose.yml start scheduler worker-compute worker-scoring worker-io worker-default`.
+- **After the migration that installs the collector's function** (the same step (A) was taken before it): `start` would
+  restart the OLD containers, whose workers write places without the rules this release adds. Start the new release's
+  services instead, with `GIP_BUILD` set to the new build (`image: gi-pricing-app:${GIP_BUILD:-unset}`), so compose
+  recreates them from the new image: `docker compose -f deploy/docker-compose.yml up -d --no-deps scheduler
+  worker-compute worker-scoring worker-io worker-default`. Then `ps --status running` must list the five, and none is a
+  container of the old image.
+
+Not verified by a run: the six checks and the worker steps were not run against a database; the release command's text
+is the one a throwaway database copy was given in an earlier window.
+
 ## A demo STOP is a branch in the command, never a line you read afterwards
 
 A timed stage (the demo, a benchmark) is a measurement, so nothing runs beside it. Put the guard first in every

@@ -21,7 +21,12 @@ import pytest
 
 from model_schema.rating import InputContractField
 from model_schema.scoring import QuoteContext
-from pricing_core.rating.testing import GeneratorVersionMismatch, generate_contexts
+from pricing_core.rating.testing import (
+    GENERATOR_REVISION,
+    GeneratorVersionMismatch,
+    generate_contexts,
+    generator_version,
+)
 
 _CONTRACT = [
     InputContractField.model_validate(f)
@@ -82,9 +87,18 @@ def test_a_version_mismatch_is_refused_naming_both_versions() -> None:
     with pytest.raises(GeneratorVersionMismatch) as caught:
         generate_contexts(_CONTRACT, 5, 1, expect_version="0.0.1")
     assert "0.0.1" in str(caught.value)
-    assert hypothesis.__version__ in str(caught.value)
+    assert generator_version() in str(caught.value)
     assert isinstance(caught.value, ValueError)
-    assert len(generate_contexts(_CONTRACT, 5, 1, expect_version=hypothesis.__version__)) == 5
+    assert len(generate_contexts(_CONTRACT, 5, 1, expect_version=generator_version())) == 5
+
+
+@pytest.mark.req("FR-261")
+def test_a_baseline_made_by_the_generator_before_its_revision_mismatches() -> None:
+    """A run recorded the bare `hypothesis` version before the generator had a revision; the
+    same seed no longer regenerates the same cases, so that record must not be accepted."""
+    assert generator_version() == f"{hypothesis.__version__}+gen{GENERATOR_REVISION}"
+    with pytest.raises(GeneratorVersionMismatch):
+        generate_contexts(_CONTRACT, 5, 1, expect_version=hypothesis.__version__)
 
 
 _TESTS_DIR = str(pathlib.Path(__file__).parent)
@@ -155,6 +169,36 @@ def test_the_same_seed_gives_the_same_run_across_fresh_interpreters() -> None:
     assert one == two
     assert one[1] != "{}"  # the counterexample is really there to compare
     assert '"grid": [' in one[2]  # and so is the sampled grid, with its verdicts
+
+
+_STRING_CHILD = textwrap.dedent(
+    """
+    import hashlib, json
+    from model_schema.rating import InputContractField
+    from pricing_core.rating.testing import generate_contexts
+
+    contract = [InputContractField.model_validate({
+        "name": "x", "type": "string", "pattern": "[a-z]+",
+        "domain": ["q", "7", "bb", "k", "zz", "9a", "m", "alpha", "r", "s"]})]
+    drawn = generate_contexts(contract, 40, 77)
+    blob = json.dumps([c.model_dump(mode="json") for c in drawn], sort_keys=True)
+    print(hashlib.sha256(blob.encode()).hexdigest())
+    """
+)
+
+
+@pytest.mark.req("FR-261")
+def test_a_string_input_with_a_domain_gives_the_same_cases_across_fresh_interpreters() -> None:
+    """The filtered domain is a list, kept in its declared order: the same seed draws the same
+    cases whatever the hash seed (a set built from the domain would not)."""
+    digests = [
+        subprocess.run(
+            [sys.executable, "-c", _STRING_CHILD], check=True, capture_output=True, text=True,
+            env={**os.environ, "PYTHONHASHSEED": hashseed},
+        ).stdout.strip().splitlines()[-1]
+        for hashseed in ("1", "2", "3")
+    ]
+    assert len(set(digests)) == 1
 
 
 @pytest.mark.req("FR-261")

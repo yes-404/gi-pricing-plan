@@ -28,10 +28,12 @@ from app.db.base import Base
 
 __all__ = [
     "CAN_SET_REPLICATION_ROLE",
+    "PINNED_DEFINER_FUNCTION_MD5",
     "PINNED_GUARD_FUNCTION_MD5",
     "PREDEFINED_ROLES",
     "P_OWN",
     "LeastPrivilegeError",
+    "assert_definer_functions_pinned",
     "assert_least_privilege",
 ]
 
@@ -45,7 +47,8 @@ class LeastPrivilegeError(RuntimeError):
 #: declaration reaches that is absent here is refused as unpinned. The values are filled from a
 #: throwaway migrated to head in S1b's DB window (LG-1947): an empty value never matches.
 PINNED_GUARD_FUNCTION_MD5: dict[str, str] = {
-    "approval_guard": "c4d56bfa76f12bfecba41b61975f1b65",
+    "approval_guard": "b0ca8a31d23d186b24749286f4053110",
+    "approval_requests_decision_guard": "e6112fb9936222e182a253bf8b1c8442",
     "artifact_append_only": "c37e697febc245839b2672b90cf0b0ac",
     "audit_events_append_only": "1db7015bf61710795ac45ff15476fa06",
     "blobs_content_immutable": "73dbe02fec4b21b62649add0bea1e3d2",
@@ -59,8 +62,30 @@ PINNED_GUARD_FUNCTION_MD5: dict[str, str] = {
     "peril_structures_composition_immutable": "53d6958a1db9583f458168c72da2e8f8",
     "peril_structures_reconciled_undeletable": "1e1dfaf61c4cb9240da81c7015b2c842",
     "rate_tables_pointer_only": "cd911971d3cf0d2e98a5e26397cb7843",
+    "rating_versions_content_guard": "3fe3e58a617a2ca25125a3921c31db2e",
     "reference_table_versions_publish_only": "be3b2a9ff80fcc600e098725b7ff23c9",
 }
+
+#: `md5(prosrc)` of every `SECURITY DEFINER` function the migrations create (#1550 (c), slice 3b):
+#: the only code that deletes from a table the application role cannot delete from. Measured, never
+#: typed by hand: it is `md5` of the migration's `_BODY` (PostgreSQL stores a function body as
+#: written), and `test_the_pinned_definer_function_hashes_match_the_head` holds it equal to the
+#: migrated head's `md5(prosrc)`. A definer function present in the database but absent here is
+#: refused.
+PINNED_DEFINER_FUNCTION_MD5: dict[str, str] = {
+    "blob_gc_delete_unreferenced": "5aeecbb92cacbea9b9b3e4c6a7699574",
+}
+
+#: The migration that creates each pinned definer function, named in the refusal. Keys equal
+#: `PINNED_DEFINER_FUNCTION_MD5`'s.
+_DEFINER_MIGRATION: dict[str, str] = {
+    "blob_gc_delete_unreferenced": "d5b9f20c8a14_blob_gc_definer_function",
+}
+
+#: What a definer function's `proconfig` must hold: the pinned `search_path`, `pg_temp` last, so a
+#: caller cannot shadow a table or operator with a temporary object. The body is pinned by its hash;
+#: this and `prosecdef` are the parts of the definition the hash does not cover.
+_DEFINER_SEARCH_PATH = "search_path=pg_catalog, public, pg_temp"
 
 #: The predefined roles that hand out what the grant map withholds: write or read every table,
 #: run a program or write a file as the server's operating-system user (FD-1951).
@@ -133,6 +158,46 @@ _TRIGGERS = text("""
 """)
 
 
+#: Every function that is `SECURITY DEFINER`, in ANY schema but the system ones, plus every function
+#: (of any kind, in any schema) that carries a pinned name, so an overload is seen. A function that
+#: belongs to an installed extension (`pg_depend` deptype `e`) is left out, so a deployment with an
+#: extension still starts. `owner_is_table_owner` compares the function's owner with the owner of
+#: `public.blobs`. `acl` is one `grantee:privilege:grantable` item per ACL entry, a NULL ACL read as
+#: the default (`acldefault`), PUBLIC written as `PUBLIC`.
+_DEFINER_FUNCTIONS = text("""
+    SELECT n.nspname AS schema, p.proname AS function,
+           pg_get_function_identity_arguments(p.oid) AS args, p.prosecdef AS secdef,
+           p.proconfig::text[] AS config, md5(p.prosrc) AS body_md5,
+           pg_get_userbyid(p.proowner) AS owner,
+           p.proowner = (SELECT relowner FROM pg_class WHERE oid = to_regclass('public.blobs'))
+               AS owner_is_table_owner,
+           ARRAY(
+               SELECT (CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END)
+                      || ':' || a.privilege_type || ':' || a.is_grantable::text
+               FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) AS a
+           ) AS acl
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+      AND n.nspname NOT LIKE 'pg\\_temp\\_%' AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%'
+      AND (p.prosecdef OR p.proname::text = ANY(CAST(:pinned_names AS text[])))
+      AND NOT EXISTS (
+          SELECT 1 FROM pg_depend d
+          WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e'
+      )
+""")
+
+#: A pinned definer function's schema and identity arguments, as
+#: `pg_get_function_identity_arguments` prints them. A function with the pinned name and any other
+#: identity is an overload and refused.
+_DEFINER_IDENTITY: dict[str, tuple[str, str]] = {
+    "blob_gc_delete_unreferenced": ("public", "p_cutoff timestamp with time zone"),
+}
+
+#: The role the application's login role is a member of, the one the function's `EXECUTE` goes to.
+_APPLICATION_ROLE = "gip_app"
+
+
 def _declared(kind: str) -> tuple[str, ...]:
     """The tables whose ORM declaration says `kind` (DP-8): derived, never restated.
 
@@ -199,4 +264,83 @@ async def assert_least_privilege(connection: AsyncConnection) -> None:
             raise LeastPrivilegeError(
                 f"trigger {name} on {table} runs {row.function}() whose body is not the pinned "
                 "one (replaced, or not pinned)"
+            )
+    await assert_definer_functions_pinned(connection)
+
+
+async def assert_definer_functions_pinned(connection: AsyncConnection) -> None:
+    """Raise `LeastPrivilegeError` unless the definer functions are exactly the pinned ones.
+
+    **What is compared.** For every `SECURITY DEFINER` function in any schema but the system ones
+    (and not one that belongs to an installed extension): it is on the pinned list. For each pinned
+    function: its body (`md5(prosrc)`), its configuration (`search_path`), its OWNER (the owner of
+    `public.blobs`, and not the application role), its exact ACL (`EXECUTE` for that owner and for
+    `gip_app` and for no one else, `PUBLIC` revoked, nothing grantable), and that it is the ONLY
+    function of its name in any schema (an overload is refused, same body or not).
+
+    A pinned function that is absent is not refused here (a database before its migration, or after
+    a downgrade): the collector refuses to run non-dry without it. **A check that cannot read what
+    it compares refuses**: a failed catalogue read is a refusal, never a pass. A failure is a
+    refusal to start (never a warning), and names the migration that owns the function, so the
+    operator knows what to re-run or restore. Split out so a test can run it on a connection that
+    holds a planted replacement, which `assert_least_privilege` would refuse earlier as an owner.
+    """
+    try:
+        rows = (
+            await connection.execute(
+                _DEFINER_FUNCTIONS, {"pinned_names": list(PINNED_DEFINER_FUNCTION_MD5)}
+            )
+        ).all()
+    except Exception as exc:  # a catalogue this role cannot read is a refusal, not a pass
+        raise LeastPrivilegeError(
+            "the start-up check could not read the function catalogue it compares "
+            f"({type(exc).__name__}): refusing to start rather than pass unchecked"
+        ) from exc
+    seen: dict[str, int] = {}
+    for row in rows:
+        if row.function in PINNED_DEFINER_FUNCTION_MD5:
+            seen[row.function] = seen.get(row.function, 0) + 1
+    for name, count in seen.items():
+        if count > 1:
+            raise LeastPrivilegeError(
+                f"{name}() is defined {count} times (an overload, or a copy in another schema): "
+                f"it must be the only function of its name; restore it by re-running migration "
+                f"{_DEFINER_MIGRATION[name]}"
+            )
+    for row in rows:
+        pinned = PINNED_DEFINER_FUNCTION_MD5.get(row.function)
+        if pinned is None:
+            raise LeastPrivilegeError(
+                f"{row.schema}.{row.function}({row.args}) is a SECURITY DEFINER function no "
+                "migration pinned: a new elevation path"
+            )
+        migration = _DEFINER_MIGRATION[row.function]
+        if (row.schema, row.args) != _DEFINER_IDENTITY[row.function]:
+            raise LeastPrivilegeError(
+                f"definer function {row.schema}.{row.function}({row.args}) is not the pinned "
+                f"one (the pinned one is {_DEFINER_IDENTITY[row.function]}); restore it by "
+                f"re-running migration {migration}"
+            )
+        if not row.owner_is_table_owner or row.owner == _APPLICATION_ROLE:
+            raise LeastPrivilegeError(
+                f"definer function {row.function}() is owned by {row.owner!r}, not by the owner "
+                f"of the blobs table; restore it by re-running migration {migration}"
+            )
+        expected_acl = {f"{row.owner}:EXECUTE:false", f"{_APPLICATION_ROLE}:EXECUTE:false"}
+        if set(row.acl or []) != expected_acl:
+            raise LeastPrivilegeError(
+                f"definer function {row.function}() has the privileges {sorted(row.acl or [])!r}, "
+                f"not exactly {sorted(expected_acl)!r} (EXECUTE for its owner and the application "
+                f"role only, PUBLIC revoked); restore it by re-running migration {migration}"
+            )
+        if pinned != row.body_md5:
+            raise LeastPrivilegeError(
+                f"definer function {row.function}() has a body that is not the pinned one "
+                f"(replaced, or not pinned); restore it by re-running migration {migration}"
+            )
+        if list(row.config or []) != [_DEFINER_SEARCH_PATH]:
+            raise LeastPrivilegeError(
+                f"definer function {row.function}() does not run with the pinned search_path "
+                f"({_DEFINER_SEARCH_PATH!r}); it holds {list(row.config or [])!r}; restore it "
+                f"by re-running migration {migration}"
             )

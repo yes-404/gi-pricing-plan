@@ -30,7 +30,8 @@ this factor alone, not the deviance the eventual multi-factor model will report.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from uuid import UUID
 
 import numpy as np
@@ -39,19 +40,40 @@ from scipy import stats
 
 from model_schema import (
     CredibilityModel,
+    Factor,
+    FactorType,
     Grouping,
     GroupingEvidence,
     GroupingMethod,
     GroupingProposal,
+    GroupingUnmapped,
+    OffsetSpec,
     OneWayRow,
     OneWaySummary,
     UnseenLevelBehaviour,
     new_uuid7,
 )
 from pricing_core.data.profile import one_way
-from pricing_core.modelling.errors import FactorResolutionError, GroupingError
+from pricing_core.modelling.errors import (
+    FactorResolutionError,
+    GroupingAncestorLevelError,
+    GroupingCoverageError,
+    GroupingError,
+)
 
-__all__ = ["apply_grouping", "grouping_evidence", "propose_grouping"]
+__all__ = [
+    "MAX_CHAIN_DEPTH",
+    "apply_grouping",
+    "check_fit_groupings",
+    "check_grouping_chain",
+    "finer_levels",
+    "fit_exposure",
+    "grouping_ancestors",
+    "grouping_chain",
+    "grouping_evidence",
+    "propose_grouping",
+]
+
 
 def _full_credibility_claims(p: float, k: float) -> float:
     """The claim count at which a Poisson estimate is within ±`k` with probability `p`.
@@ -523,11 +545,44 @@ def _tree(
     return clusters
 
 
-def apply_grouping(series: pl.Series, grouping: Grouping) -> pl.Series:
+#: A chain deeper than this is not a chain anyone drew (FR-109); the walk stops there.
+MAX_CHAIN_DEPTH = 16
+
+
+def grouping_ancestors(
+    grouping: Grouping, groupings: Mapping[UUID, Grouping]
+) -> tuple[Grouping, ...]:
+    """`grouping`'s ancestors that `groupings` holds, parent first (FR-109).
+
+    The walk follows `parent_grouping_id` through the map and stops at a link the map lacks, at
+    one it has already met, and at `MAX_CHAIN_DEPTH`: a caller that supplies no ancestors gets
+    `()`. The rating runtime does not call it: it passes the Bundle's record of each Grouping's
+    ancestors to resolution (`03` FR-239). It collects Groupings to
+    read their source levels; it never maps a value through one (FR-109, 2026-11-17).
+    """
+    found: list[Grouping] = []
+    seen = {grouping.id}
+    link = grouping
+    while link.parent_grouping_id is not None and len(found) < MAX_CHAIN_DEPTH:
+        parent = groupings.get(link.parent_grouping_id)
+        if parent is None or parent.id in seen:
+            break
+        found.append(parent)
+        seen.add(parent.id)
+        link = parent
+    return tuple(found)
+
+
+def apply_grouping(
+    series: pl.Series, grouping: Grouping, ancestors: Sequence[Grouping] = ()
+) -> pl.Series:
     """Map a column's Levels onto their target Levels (FR-104).
 
     Unseen levels follow the declared behaviour, and `error` names them — the behaviour is
-    mandatory precisely so that the silent case does not exist.
+    mandatory precisely so that the silent case does not exist. `ancestors` are the Groupings
+    above this one in its chain, when the caller holds them: a value that is a source level of
+    one of them is at the wrong level for this Grouping and is refused (FR-109). A caller
+    that holds none keeps the declared behaviour.
     """
     text = series.cast(pl.String)
     if text.null_count():
@@ -542,7 +597,7 @@ def apply_grouping(series: pl.Series, grouping: Grouping) -> pl.Series:
     # measured.
     # The rule below is the same for one value or a million.
     levels = text.to_list() if text.len() == 1 else text.unique().to_list()
-    targets = _targets(levels, grouping)
+    targets = _targets(levels, grouping, ancestors)
     if not targets:
         return text.rename(series.name)
     if text.len() == 1:
@@ -550,7 +605,128 @@ def apply_grouping(series: pl.Series, grouping: Grouping) -> pl.Series:
     return text.replace_strict(targets, return_dtype=pl.String).rename(series.name)
 
 
-def _targets(levels: Sequence[str], grouping: Grouping) -> dict[str, str | None]:
+def fit_exposure(data: pl.DataFrame, offset: OffsetSpec) -> pl.Series | None:
+    """The exposure column a fit's offset names, or `None` when it names none the frame has."""
+    if offset.kind == "log_column" and offset.column in data.columns:
+        return data[str(offset.column)]
+    return None
+
+
+def check_fit_groupings(
+    data: pl.DataFrame,
+    factors: Sequence[Factor],
+    groupings: Mapping[UUID, Grouping] | None,
+    exposure: pl.Series | None = None,
+    *,
+    refuse_when_none_mapped: bool = True,
+) -> tuple[GroupingUnmapped, ...]:
+    """FR-109 at fit time: what each Grouping Factor does not map of `data`'s column.
+
+    A Factor none of whose rows is a source level of its Grouping is refused when
+    `refuse_when_none_mapped` (the fit's own rows): none of the column's rows is a level the
+    Grouping maps, so the Factor carries nothing of its column. Some rows unmapped is never a
+    refusal; it is returned, with the exposure of those rows, for the fit result to carry.
+    The holdout is counted with the flag off (it is
+    evidence, not a fit input). A Grouping the mapping lacks, or whose column the frame lacks
+    or differs from the Factor's, is left to `resolve_factors`, which refuses each by name.
+    A Grouping declaring `error` is left to it too: it refuses an unseen value already, under
+    its existing code.
+
+    Membership is `_targets`'s: a value is mapped iff it is a key of `grouping.mapping`. A null
+    is not a level and is `apply_grouping`'s refusal, so it is in neither count. The text names
+    the Factor, the Grouping and a count, never a value (NFR-499).
+    """
+    mapping = groupings or {}
+    report: list[GroupingUnmapped] = []
+    seen: set[str] = set()
+    for factor in factors:
+        if factor.type is not FactorType.GROUPING or factor.slug in seen:
+            continue
+        grouping = mapping.get(factor.grouping_id) if factor.grouping_id else None
+        source = factor.source_columns[0] if factor.source_columns else ""
+        if grouping is None or grouping.column != source or source not in data.columns:
+            continue
+        if grouping.unseen_level_behaviour is UnseenLevelBehaviour.ERROR:
+            # `error` already refuses every unseen value, with the published
+            # `FACTOR_RESOLUTION_FAILED`: this check covers the two lenient behaviours only.
+            continue
+        seen.add(factor.slug)
+        values = data[source].cast(pl.String)
+        present = values.is_not_null()
+        unmapped = present & ~values.is_in(list(grouping.mapping))
+        rows_present, rows_unmapped = int(present.sum()), int(unmapped.sum())
+        if refuse_when_none_mapped and rows_present and rows_unmapped == rows_present:
+            raise GroupingCoverageError(
+                "GROUPING_MAPS_NO_VALUE",
+                f"factor {factor.slug!r} pins grouping {grouping.slug!r}@{grouping.version} "
+                f"over column {source!r}, and none of the column's {rows_present} row(s) is a "
+                "source level that grouping maps: the column holds values at a different level "
+                "from the grouping's source levels (FR-109).",
+            )
+        if rows_unmapped:
+            total = (
+                None
+                if exposure is None
+                else Decimal(repr(float(exposure.filter(unmapped).sum())))
+            )
+            report.append(
+                GroupingUnmapped(
+                    factor=factor.slug,
+                    grouping=f"{grouping.slug}@{grouping.version}",
+                    rows=rows_unmapped,
+                    exposure=total,
+                )
+            )
+    return tuple(report)
+
+
+def check_grouping_chain(child: Grouping, ancestors: Sequence[Grouping]) -> None:
+    """Refuse a chain whose levels do not chain (FR-109).
+
+    `ancestors` runs parent first, and is empty when the parent could not be found. Three
+    rules, each stated once for every caller:
+
+    * a Grouping that names a parent has one;
+
+    * the child's source levels must be target levels of its parent, or the chain names a
+      step nothing produces;
+    * no child source level may also be a source level of an ancestor, or one label would
+      sit at two levels of the chain and a value carrying it could not be placed.
+
+    The text names the Groupings and a count, never a level: a level is a value from the
+    caller's data (NFR-499).
+    """
+    if child.parent_grouping_id is None:
+        return
+    if not ancestors:
+        raise GroupingError(
+            "GROUPING_PARENT_NOT_FOUND",
+            f"grouping {child.slug!r} names a parent grouping that is not in this "
+            "workspace (FR-109).",
+        )
+    parent = ancestors[0]
+    own = set(child.mapping)
+    unproduced = own - set(parent.mapping.values())
+    if unproduced:
+        raise GroupingError(
+            "GROUPING_CHAIN_LEVELS_MISMATCH",
+            f"grouping {child.slug!r} names {parent.slug!r}@{parent.version} as its parent, "
+            f"but {len(unproduced)} of its {len(own)} source levels are not target levels "
+            "of that parent, so the chain does not chain (FR-109).",
+        )
+    shared = own & {level for ancestor in ancestors for level in ancestor.mapping}
+    if shared:
+        raise GroupingError(
+            "GROUPING_CHAIN_LEVELS_MISMATCH",
+            f"grouping {child.slug!r} has {len(shared)} source level(s) that are also source "
+            "levels of an ancestor in its chain, so one label would sit at two levels of the "
+            "chain (FR-109).",
+        )
+
+
+def _targets(
+    levels: Sequence[str], grouping: Grouping, ancestors: Sequence[Grouping] = ()
+) -> dict[str, str | None]:
     """The target Level of every distinct source Level, or the refusal for an unseen one.
 
     The one statement of the unseen-level behaviour (FR-104): `apply_grouping` reads it for a
@@ -563,10 +739,20 @@ def _targets(levels: Sequence[str], grouping: Grouping) -> dict[str, str | None]
     if unseen:
         if grouping.unseen_level_behaviour is UnseenLevelBehaviour.ERROR:
             raise FactorResolutionError(
-                f"grouping {grouping.slug!r} met level(s) {unseen[:10]} in "
+                f"grouping {grouping.slug!r} met {len(unseen)} level(s) in "
                 f"{grouping.column!r} that it does not map, and its unseen-level behaviour "
                 "is `error` (FR-104). Re-derive the grouping on this version, or "
                 "declare where an unknown level should go."
+            )
+        above = {level for ancestor in ancestors for level in ancestor.mapping}
+        if above.intersection(unseen):
+            chain = [f"{ancestor.slug!r}@{ancestor.version}" for ancestor in ancestors]
+            raise GroupingAncestorLevelError(
+                "GROUPING_VALUE_AT_ANCESTOR_LEVEL",
+                f"grouping {grouping.slug!r}@{grouping.version} has the parent chain "
+                f"{', '.join(chain)}, and a value in {grouping.column!r} is a source level of "
+                "an ancestor grouping, not of this one: it is at the wrong level for this grouping "
+                "and is refused (FR-109).",
             )
         fallback = (
             grouping.default_target_level
@@ -574,6 +760,103 @@ def _targets(levels: Sequence[str], grouping: Grouping) -> dict[str, str | None]
             else grouping.target_levels[0]
         )
     return {value: grouping.mapping.get(value, fallback) for value in levels}
+
+
+def grouping_chain(grouping: Grouping, groupings: Mapping[UUID, Grouping]) -> tuple[Grouping, ...]:
+    """The chain `grouping` closes, from its deepest ancestor to `grouping` itself (FR-109).
+
+    `parent_grouping_id` names the finer grouping that is applied first, so the deepest one
+    is the grouping with no parent and the chain reads in the order it is applied.
+
+    A parent missing from `groupings` ends the chain there: stored Groupings can name a parent
+    that is gone, so a dangling link is data, not a caller's error. The returned chain then
+    starts with a Grouping that still names a parent, which is how a caller tells a broken
+    chain from a whole one. A chain that comes back on itself is a caller's error that no
+    request can reach, raised by name as a `ValueError` with no error code.
+    """
+    chain = [grouping]
+    seen = {grouping.id}
+    while chain[-1].parent_grouping_id is not None:
+        parent = groupings.get(chain[-1].parent_grouping_id)
+        if parent is None:
+            break
+        # A caller's error that no request can reach, so it carries no `02` §5.1 error code.
+        if parent.id in seen:
+            raise ValueError(
+                f"the chain under grouping {grouping.slug!r} comes back to "
+                f"{parent.slug!r}; a chain of groupings runs one way (FR-109)."
+            )
+        seen.add(parent.id)
+        chain.append(parent)
+    return tuple(reversed(chain))
+
+
+def _rebuild_step(values: pl.Series, grouping: Grouping) -> pl.Series:
+    """`grouping` applied to `values` for a finer-level diagnostic: a value it refuses (a null,
+    or an unseen level under `error`, FR-104) becomes null, where `apply_grouping` would raise.
+
+    The mapping and every other unseen-level behaviour are `_targets`', unchanged; only the
+    refusal is turned into a row that is not available.
+    """
+    text = values.cast(pl.String)
+    levels = [v for v in text.unique().to_list() if v is not None]
+    if grouping.unseen_level_behaviour is UnseenLevelBehaviour.ERROR:
+        levels = [v for v in levels if v in grouping.mapping]
+    targets = _targets(levels, grouping)
+    return text.replace_strict(targets, default=None, return_dtype=pl.String).rename(
+        values.name
+    )
+
+
+def finer_levels(
+    frame: pl.DataFrame, grouping: Grouping, groupings: Mapping[UUID, Grouping]
+) -> tuple[tuple[str, pl.Series], ...]:
+    """Each level finer than `grouping`'s own, finest first, with each row's value (FR-109).
+
+    Decision #1908 (B): every finer level is rebuilt from the **deepest** grouping's
+    `column` by applying the chain in order up to that level. The finest is that column as it
+    is, named by the column; each grouping below `grouping` then adds the level it produces,
+    named by its slug. A grouping with no parent has no finer level. So that no two levels share
+    a name, a slug repeated in the chain names each of its levels "<slug>@<version>", and a slug
+    equal to the deepest column names the raw level "<column> (column)". Decided on #1961
+    (comment 7060609084, point 3).
+
+    A row the chain cannot rebuild is null at that level and at every coarser one, and stays in
+    the column, so it is counted as not available rather than dropped: a null raw value; a
+    value a grouping refuses (an unseen level under `error`, FR-104); and every row, when the
+    deepest column is not in the frame (the maintainer's ruling of 2026-11-17 on #1506).
+
+    A parent that is not supplied, or no longer exists, breaks the chain: nothing below the
+    break can be read, so the level the missing parent produces (named by the `column` of the
+    Grouping that reads it) and every coarser one are not available for every row. Nothing
+    is raised for it, so the diagnostics never fail a fit that scoring completes; only a chain
+    that comes back on itself is a caller's error (`grouping_chain`).
+
+    Only this diagnostic chain is lenient: the model's own grouping is not applied here, and
+    `resolve_factors` is untouched, so a value that grouping refuses still refuses the fit.
+    """
+    chain = grouping_chain(grouping, groupings)
+    deepest = chain[0]
+    broken = deepest.parent_grouping_id is not None
+    if len(chain) == 1 and not broken:
+        return ()
+    # The raw level is named by its column, and each rebuilt level by its grouping's slug. Two
+    # collisions are possible, and each is resolved so that no two levels share a name: a slug
+    # repeated in the chain (two versions of one grouping) names each of its levels
+    # "<slug>@<version>"; a slug equal to the column names the raw level "<column> (column)".
+    # Nothing else is renamed.
+    steps = chain[:-1]
+    repeated = {g.slug for g in steps if sum(1 for o in steps if o.slug == g.slug) > 1}
+    slugs = [f"{g.slug}@{g.version}" if g.slug in repeated else g.slug for g in steps]
+    raw_name = f"{deepest.column} (column)" if deepest.column in slugs else deepest.column
+    names = [raw_name, *slugs]
+    if broken or deepest.column not in frame.columns:
+        missing = pl.Series(deepest.column, [None] * frame.height, dtype=pl.String)
+        return tuple((name, missing) for name in names)
+    values: list[pl.Series] = [frame[deepest.column].cast(pl.String)]
+    for step in chain[:-1]:
+        values.append(_rebuild_step(values[-1], step))
+    return tuple(zip(names, values, strict=True))
 
 
 def grouping_evidence(

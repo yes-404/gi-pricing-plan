@@ -28,7 +28,7 @@ import polars as pl
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.data.formats import read_tabular
+from app.data.formats import read_tabular_off_loop
 from app.db.models import DatasetVersionRow, IngestionRunRow
 from app.errors import PlatformError
 from app.observability.logging import get_logger
@@ -146,7 +146,7 @@ async def ingest_upload(
             if version is not None:
                 return IngestionOutcome(version, existing, None, reused=True)
 
-    frame = read_tabular(data, filename, sheet=sheet)
+    frame = await read_tabular_off_loop(data, filename, sheet=sheet)
 
     try:
         mapping = normalise_columns(list(frame.columns))
