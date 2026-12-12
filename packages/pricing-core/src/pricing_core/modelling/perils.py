@@ -224,10 +224,19 @@ def reconcile(
     (`average_claim_cut`, FR-127 item 4; decided on #1507, comment 7640540090): below is
     `count · min(s, a)`, above `count · min(max(s - a, 0), L)`, a row with no claim is in
     neither, and a claim count that is null, not finite, negative or fractional is refused with
-    `LOSS_TREATMENT_CLAIM_COUNT_INVALID`, naming `claim_count_column`. It is computed only when
-    the structure has this one peril: the observed column is the whole structure's, and on a
-    book of several perils it is not this peril's experience.
+    `LOSS_TREATMENT_CLAIM_COUNT_INVALID`, naming `claim_count_column`, which is required whenever
+    `claim_count` is given. Every holdout row is read, a row with exposure 0 included: the
+    observed total holds its amount, though the fit leaves such a row out (FR-111). It is computed
+    only when the structure has this one peril: the observed column is the whole structure's, and
+    on a book of several perils it is not this peril's experience.
     """
+    if claim_count is not None and not claim_count_column:
+        raise ModellingError(
+            "PERIL_STRUCTURE_RECONCILIATION_FAILED",
+            "claim counts were given without the name of their column (`claim_count_column`): "
+            "a claim-count refusal names the column, so the counts are not read without it "
+            "(FR-127 item 4, FR-128)",
+        )
     if tolerance <= 0:
         raise ModellingError(
             "PERIL_STRUCTURE_RECONCILIATION_FAILED",

@@ -165,6 +165,7 @@ def test_a_separate_model_peril_reconciles_with_its_parts_stated_separately() ->
         tolerance=Decimal("0.05"),
         treatments={"AD": LargeLossKind.SEPARATE_MODEL},
         claim_count=_CLAIMS,
+        claim_count_column="claim_count",
         layers={"AD": _separate()},
     )
     (peril,) = result.perils
@@ -205,6 +206,7 @@ def test_each_part_is_rounded_from_its_own_unrounded_quantity(
         tolerance=Decimal("10"),
         treatments={"AD": LargeLossKind.SEPARATE_MODEL},
         claim_count=np.array([1.0]),
+        claim_count_column="claim_count",
         layers={"AD": _separate()},
     )
     (peril,) = result.perils
@@ -227,6 +229,7 @@ def test_the_observed_layer_stops_at_the_limit() -> None:
         tolerance=Decimal("0.5"),
         treatments={"AD": LargeLossKind.SEPARATE_MODEL},
         claim_count=_CLAIMS,
+        claim_count_column="claim_count",
         layers={"AD": _separate(limit=300)},
     )
     (peril,) = result.perils
@@ -406,6 +409,7 @@ def test_a_separate_model_peril_without_its_layer_is_refused_by_name() -> None:
             tolerance=Decimal("0.05"),
             treatments={"AD": LargeLossKind.SEPARATE_MODEL},
             claim_count=_CLAIMS,
+            claim_count_column="claim_count",
         )
     assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
 
@@ -696,6 +700,7 @@ def test_an_unknown_claimant_is_imputed_at_the_known_mean_severity_and_counted()
         tolerance=Decimal("0.02"),
         treatments={"WINDSCREEN": LargeLossKind.NONE},
         claim_count=np.array([1.0, 2.0, 1.0, 0.0]),
+        claim_count_column="claim_count",
     )
     assert result.observed_burning_cost == 200
     assert result.ratio == Decimal("1.000000")
@@ -712,6 +717,7 @@ def test_no_unknown_amounts_means_nothing_imputed() -> None:
         tolerance=Decimal("0.02"),
         treatments={"WINDSCREEN": LargeLossKind.NONE},
         claim_count=np.array([1.0, 1.0, 1.0, 1.0]),
+        claim_count_column="claim_count",
     )
     assert (result.imputed_rows, result.imputed_share) == (0, Decimal(0))
 
@@ -726,4 +732,5 @@ def test_a_population_with_no_known_amount_cannot_be_imputed() -> None:
             tolerance=Decimal("0.02"),
             treatments={"WINDSCREEN": LargeLossKind.NONE},
             claim_count=np.array([1.0, 1.0, 1.0, 1.0]),
+            claim_count_column="claim_count",
         )
