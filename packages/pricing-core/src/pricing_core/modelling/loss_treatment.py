@@ -258,6 +258,8 @@ class RouteModel(NamedTuple):
     it declares as its weight (`None` where it declares none): FR-189's `separate_model` arm
     reads them (decided 2026-12-11 on #1507). A route with no peril (a direct pin, an offset)
     has no role; a `(ref, treatment)` pair is read as a `RouteModel` with no role.
+    `offset_kind` is the kind of the offset the model's spec declares (`None` where it states
+    none): the arm refuses an excess model with any offset but `none` (FR-189, dated 2026-12-12).
     """
 
     ref: str
@@ -265,24 +267,28 @@ class RouteModel(NamedTuple):
     role: RouteRole | None = None
     response: str | None = None
     weight_column: str | None = None
+    offset_kind: str | None = None
 
 
 def route_model_of(
     ref: str, model_payload: Mapping[str, Any], *, role: RouteRole | None
 ) -> RouteModel:
     """A stored model payload as a route reads it: its treatment (`loss_treatment_of`), and its
-    declared `response` and weight column from the same `spec`. The one reader every caller of
-    `check_loss_treatment_route` shares. `role` has no default: a caller states `None` itself
-    for a route with no peril, so no peril's route reaches the guard without its roles."""
+    declared `response`, weight column and offset kind from the same `spec`. The one reader
+    every caller of `check_loss_treatment_route` shares. `role` has no default: a caller states
+    `None` itself for a route with no peril, so no peril's route reaches the guard without its
+    roles."""
     spec = model_payload.get("spec", {})
     weight = spec.get("weight") or {}
     response = spec.get("response")
+    offset = (spec.get("offset") or {}).get("kind")
     return RouteModel(
         ref,
         loss_treatment_of(model_payload),
         role,
         None if response is None else str(response),
         str(weight["column"]) if weight.get("kind") == "column" and weight.get("column") else None,
+        None if offset is None else str(offset),
     )
 
 
@@ -395,6 +401,8 @@ def _check_separate_model(
     model's `kind`. The excess model is fitted on `burning_cost` (`response`). And where the
     route is a reconciliation's, the excess model's declared weight is the column it divides
     by (`weight`): the excess part is the model's rate times each row's exposure there.
+    The excess model declares no offset (`offset`, dated 2026-12-12): an offset already carries
+    the exposure, or another model's predictor, so the Job's per-row exposure would count twice.
     """
     excess_ref = str(large_loss.excess_model)
     excess = [m for m in models if m.ref == excess_ref]
@@ -410,6 +418,8 @@ def _check_separate_model(
     if excess[0].role is not None:
         if excess[0].response != ResponseKind.BURNING_COST.value:
             raise _mismatch(where, excess_ref, "response")
+        if excess[0].offset_kind not in (None, "none"):
+            raise _mismatch(where, excess_ref, "offset")
         if exposure_column is not None and excess[0].weight_column != exposure_column:
             raise _mismatch(where, excess_ref, "weight")
     base = [m for m in models if m.ref != excess_ref]

@@ -242,7 +242,7 @@ async def _severity_book(database, blob_store, workspace_id):
 
 async def _separate_model_peril(
     database, blob_store, workspace_id, actor, version_id, area, split,
-    *, structure_attachment: int = _ATTACHMENT,
+    *, structure_attachment: int = _ATTACHMENT, excess_offset: OffsetSpec | None = None,
 ) -> PerilComponent:
     """A `frequency_severity` peril: a Poisson frequency, a Gamma severity weighted by the claim
     count and capped at the attachment (FR-189 item 1), and its excess model, a burning-cost
@@ -268,7 +268,7 @@ async def _separate_model_peril(
         response=ResponseKind.BURNING_COST,
         family="tweedie",
         family_params={"power": 1.5},
-        offset=OffsetSpec(kind="none"),
+        offset=excess_offset or OffsetSpec(kind="none"),
         weight=WeightSpec(kind="column", column="exposure_years"),
         loss_treatment=LossTreatment(
             kind="excess", attachment_minor=_ATTACHMENT, claim_count_column="claim_count",
@@ -503,6 +503,22 @@ async def test_an_excess_model_weighted_by_another_column_than_the_exposure_is_r
     )
     assert str(peril.large_loss.excess_model) in detail
     assert "(weight differs)" in detail
+
+
+@pytest.mark.req("FR-189")
+async def test_an_excess_model_with_an_exposure_offset_is_refused_at_reconcile(
+    database, blob_store, workspace_id
+) -> None:
+    """FR-189 dated 2026-12-12 (e): an excess model whose offset carries the exposure would be
+    multiplied by it again in the Job; refused before any Job exists, naming `offset`."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _separate_model_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        excess_offset=OffsetSpec(kind="log_column", column="exposure_years"),
+    )
+    detail = await _refused_at_reconcile(database, workspace_id, actor, peril)
+    assert str(peril.large_loss.excess_model) in detail
+    assert "(offset differs)" in detail
 
 
 @pytest.mark.req("FR-190")

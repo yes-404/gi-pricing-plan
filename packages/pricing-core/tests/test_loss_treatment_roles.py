@@ -117,3 +117,49 @@ def test_route_model_of_reads_the_response_and_the_weight_from_the_stored_spec()
     )
     bare = route_model_of("model:x@1", {"spec": {}}, role=None)
     assert (bare.role, bare.response, bare.weight_column) == (None, None, None)
+
+
+def _stored_excess(offset: dict[str, str]) -> dict[str, object]:
+    return {
+        "spec": {
+            "response": "burning_cost",
+            "weight": {"kind": "column", "column": "exposure_years"},
+            "offset": offset,
+            "loss_treatment": _excess().model_dump(mode="json"),
+        }
+    }
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize(
+    "offset",
+    [
+        {"kind": "log_column", "column": "exposure_years"},
+        {"kind": "column", "column": "exposure_years"},
+        {"kind": "model", "offset_model_ref": "model:freq@1"},
+    ],
+    ids=["log_column", "column", "model"],
+)
+def test_an_excess_model_with_an_offset_is_refused_naming_the_offset(
+    offset: dict[str, str],
+) -> None:
+    """FR-189 dated 2026-12-12 (e): the reconcile Job multiplies the excess model's prediction by
+    each row's exposure. An offset already carries the exposure, or another model's predictor,
+    so the exposure would count twice. Read through `route_model_of`, the one reader."""
+    models = [*_routed()[:2], route_model_of(_EXCESS_REF, _stored_excess(offset), role="excess")]
+    message = _mismatch(models)
+    assert _EXCESS_REF in message
+    assert "(offset differs)" in message
+
+
+@pytest.mark.req("FR-189")
+def test_an_excess_model_whose_offset_is_none_is_accepted() -> None:
+    stored = _stored_excess({"kind": "none"})
+    _check([*_routed()[:2], route_model_of(_EXCESS_REF, stored, role="excess")])
+
+
+@pytest.mark.req("FR-189")
+def test_route_model_of_reads_the_offset_kind_from_the_stored_spec() -> None:
+    stored = _stored_excess({"kind": "log_column", "column": "exposure_years"})
+    assert route_model_of(_EXCESS_REF, stored, role="excess").offset_kind == "log_column"
+    assert route_model_of("model:x@1", {"spec": {}}, role=None).offset_kind is None
