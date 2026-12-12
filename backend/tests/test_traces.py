@@ -196,7 +196,13 @@ async def _backdate(model: type, where: ColumnElement[bool], *, days: int) -> No
 
 
 async def _write(
-    database: Database, blob_store: BlobStore, workspace_id, *, trace: Trace, sample_reason="rate"
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    *,
+    trace: Trace,
+    sample_reason="rate",
+    environment: str | None = None,
 ) -> ScoringTraceRow:
     async with database.unit_of_work() as session:
         row = await traces.write_trace(
@@ -205,6 +211,7 @@ async def _write(
             trace,
             workspace_id=workspace_id,
             sample_reason=sample_reason,
+            environment=environment,
         )
         row_id = row.id
     async with database.session() as session:
@@ -365,9 +372,14 @@ async def test_a_permitted_trace_deletion_writes_its_audit_event(
             rating_version="rating_version:motor-gb@7",
             bundle_hash=_bundle_hash(),
         ),
+        environment="uat",
     )
     digest = row.blob_sha256
     await _backdate(ScoringTraceRow, ScoringTraceRow.id == row.id, days=400)
+    async with database.session() as session:
+        written = await session.get(ScoringTraceRow, row.id)
+        assert written is not None
+        created_at = written.created_at
     # A second workspace with a trace of its own: an event written to the wrong chain would land
     # there, and the check after the delete reads that chain.
     other = new_uuid7()
@@ -387,13 +399,15 @@ async def test_a_permitted_trace_deletion_writes_its_audit_event(
 
     (event,) = await _deletion_events(database, workspace_id)
     assert await _deletion_events(database, other) == [], "no event in the other workspace's chain"
-    assert event.entity_ref == f"scoring_trace:{row.id}"
+    assert event.entity_ref == f"scoring_trace:{row.id}@1"
     assert event.source is JobSource.API
     assert event.actor["id"] == str(principal.id)
     assert event.after is None
     assert event.before is not None
     assert set(event.before) == {"created_at", "environment", "blob_sha256"}
     assert event.before["blob_sha256"] == digest
+    assert event.before["created_at"] == created_at.isoformat()
+    assert event.before["environment"] == "uat"
     assert "quote-audited" not in str(event.before)
 
 
@@ -629,6 +643,8 @@ async def test_two_concurrent_deletes_release_once(
         assert blob_row is not None
         assert blob_row.ref_count == 2
         assert await owner_count(session, digest) == 2
+    # One deletion happened, so exactly one event: B's refused DELETE writes none.
+    assert len(await _deletion_events(database, workspace_id)) == 1
 
 
 @pytest.mark.req("FR-259")
@@ -798,7 +814,7 @@ async def test_deleting_a_pending_trace_does_not_try_to_release_a_missing_blob(
         assert await session.get(ScoringTraceRow, pending.id) is None
     # The deletion is still a governed change: it is recorded, with no digest to name.
     (event,) = await _deletion_events(database, workspace_id)
-    assert event.entity_ref == f"scoring_trace:{pending.id}"
+    assert event.entity_ref == f"scoring_trace:{pending.id}@1"
     assert event.before is not None
     assert event.before["blob_sha256"] is None
 
