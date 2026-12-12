@@ -286,6 +286,52 @@ def test_a_row_with_no_claim_and_no_amount_is_valid_and_contributes_nothing() ->
     assert _split_of([300.0, 900.0, 800.0, 0.0], [1.0, 1.0, 2.0, 0.0]) == (457, 114)
 
 
+@pytest.mark.req("FR-190")
+def test_a_separate_model_peril_in_a_structure_of_two_perils_states_no_observed_split() -> None:
+    """FR-190 dated 2026-12-11: the observed column is the structure's, not this peril's alone,
+    so the split is absent, while the modelled parts are still stated."""
+    result = reconcile(
+        assemble_risk_premium([_four_row_separate(), _windscreen([0.0, 0.0, 0.0, 0.0])]),
+        observed=_OBSERVED,
+        exposure=_EXPOSURE,
+        tolerance=Decimal("0.05"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL, "WINDSCREEN": LargeLossKind.NONE},
+        claim_count=_CLAIMS,
+        claim_count_column="claim_count",
+        layers={"AD": _separate()},
+    )
+    ad = next(p for p in result.perils if p.peril == "AD")
+    assert (ad.base_modelled_burning_cost, ad.excess_modelled_burning_cost) == (457, 114)
+    assert (ad.observed_below_attachment, ad.observed_above_attachment) == (None, None)
+
+
+@pytest.mark.req("FR-190")
+def test_a_separate_model_peril_without_claim_counts_states_no_observed_split() -> None:
+    """FR-190 dated 2026-12-11: without a claim count a row's average claim cannot be cut at the
+    attachment, so the split is absent, never computed on a guessed count."""
+    result = reconcile(
+        assemble_risk_premium([_four_row_separate()]),
+        observed=_OBSERVED,
+        exposure=_EXPOSURE,
+        tolerance=Decimal("0.05"),
+        treatments={"AD": LargeLossKind.SEPARATE_MODEL},
+        claim_count=None,
+        claim_count_column=None,
+        layers={"AD": _separate()},
+    )
+    (peril,) = result.perils
+    assert (peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost) == (457, 114)
+    assert (peril.observed_below_attachment, peril.observed_above_attachment) == (None, None)
+
+
+@pytest.mark.req("FR-128")
+def test_the_observed_split_is_cut_from_the_observed_rows_not_the_modelled_base() -> None:
+    """Rows 100 (one claim), 900 (one claim), 800 (two claims) and 0 cut at 500: below
+    100 + 500 + 800 = 1400, above 400. Over exposure 3.5 that is 400 and 114, where the modelled
+    base is 457, so a split copied from the modelled parts cannot pass."""
+    assert _split_of([100.0, 900.0, 800.0, 0.0], [1.0, 1.0, 2.0, 0.0]) == (400, 114)
+
+
 @pytest.mark.req("FR-128")
 def test_a_separate_model_peril_without_its_layer_is_refused_by_name() -> None:
     with pytest.raises(ModellingError) as refused:
@@ -313,6 +359,62 @@ def test_untreated_and_capped_perils_carry_no_parts() -> None:
     assert (peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost) == (None, None)
     assert (peril.attachment_minor, peril.limit_minor) == (None, None)
     assert (peril.observed_below_attachment, peril.observed_above_attachment) == (None, None)
+
+
+@pytest.mark.req("FR-128")
+def test_capped_and_flat_loading_perils_carry_no_parts() -> None:
+    flat = LargeLossTreatment(
+        kind=LargeLossKind.FLAT_LOADING,
+        loading_factor=Decimal("1.05"),
+        evidence_blob=EVIDENCE,
+    )
+    result = reconcile(
+        assemble_risk_premium(
+            [
+                _ad([0.1, 0.1], [1_000.0, 1_000.0], large_loss=_capped("1.00")),
+                _windscreen([100.0, 100.0], large_loss=flat),
+            ]
+        ),
+        observed=np.array([200.0, 210.0]),
+        exposure=np.array([1.0, 1.0]),
+        tolerance=Decimal("0.5"),
+        treatments={"AD": LargeLossKind.CAPPED, "WINDSCREEN": LargeLossKind.FLAT_LOADING},
+    )
+    assert len(result.perils) == 2
+    for peril in result.perils:
+        assert (peril.base_modelled_burning_cost, peril.excess_modelled_burning_cost) == (
+            None,
+            None,
+        )
+        assert (peril.attachment_minor, peril.limit_minor) == (None, None)
+        assert (peril.observed_below_attachment, peril.observed_above_attachment) == (None, None)
+
+
+@pytest.mark.req("FR-189")
+def test_a_negative_excess_prediction_is_refused_even_under_a_positive_base() -> None:
+    """FR-189 dated (c): refused as a negative one is. A base of 1000 and an excess of -1 sum to
+    a positive 999, so the peril's own negative-cost check cannot see it."""
+    with pytest.raises(ModellingError) as refused:
+        assemble_risk_premium(
+            [_ad([1.0], [1_000.0], large_loss=_separate(), excess_burning_cost=np.array([-1.0]))]
+        )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    assert "negative" in str(refused.value)
+
+
+@pytest.mark.req("FR-189")
+def test_an_excess_prediction_of_another_row_count_is_refused() -> None:
+    with pytest.raises(ModellingError) as refused:
+        assemble_risk_premium(
+            [
+                _ad(
+                    [1.0], [1_000.0], large_loss=_separate(),
+                    excess_burning_cost=np.array([1.0, 1.0]),
+                )
+            ]
+        )
+    assert refused.value.code == "PERIL_STRUCTURE_RECONCILIATION_FAILED"
+    assert "numbers of rows" in str(refused.value)
 
 
 @pytest.mark.req("FR-188")
