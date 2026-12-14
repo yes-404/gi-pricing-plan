@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Reconcile every workspace's approved-state artifacts against its verified audit chain.
 
-`06` FR-2163 (rules R1 to R5 in `backend/src/app/platform/reconcile.py`). **Detective and
+`06` FR-2163 (rules R1 to R5, and RA1 and RA2 over role assignments (ADR-2196), in
+`backend/src/app/platform/reconcile.py`). **Detective and
 read-only**: it reports after the fact, prevents no write, and opens every workspace in a
 `READ ONLY` transaction, so it writes nothing, not even an Audit Event.
 
@@ -10,14 +11,17 @@ Run: `uv run python scripts/reconcile-approvals.py` (the `gipricing` database;
 read-only login where one exists; the application login is acceptable because the run only
 reads.
 
-The workspaces are the union of the `workspaces` table, `audit_events.workspace_id` and the
-`workspace_id` of every governed table. An id with no `workspaces` row is reconciled like any
-other, printed on its own extra line `{"workspace_id", "workspace_row": false, "detail"}`,
-counted in the summary as `workspaces_without_row`, and makes the exit code 1 at least.
+The workspaces are the union of the `workspaces` table, `audit_events.workspace_id`,
+`role_assignments.workspace_id` and the `workspace_id` of every governed table. An id with no
+`workspaces` row is reconciled like any other, printed on its own extra line
+`{"workspace_id", "workspace_row": false, "detail"}`, counted in the summary as
+`workspaces_without_row`, and makes the exit code 1 at least.
 
 Output: one JSON line per workspace, then one summary line.
 `{"workspace_id", "chain": "intact"|"broken"|"unreadable", "events_verified", "artifacts_checked",
-"requests_checked", "mismatches": [{"rule", "ref", "detail", "legacy"}]}`.
+"requests_checked", "assignments_checked", "assignments_seeded",
+"mismatches": [{"rule", "ref", "detail", "legacy"}]}`. `assignments_seeded` counts the seeded
+role assignments RA1 leaves out; an RA1 or RA2 mismatch names the assignment by its id.
 A mismatch with `"legacy": true` has chain evidence only before the workspace's first
 decision event that carries its ids (by sequence, never by timestamp); it is reported and
 counted like any other.
@@ -75,6 +79,8 @@ def render(reports: Iterable[Any], without_row: Collection[UUID] = ()) -> tuple[
                     "events_verified": report.events_verified,
                     "artifacts_checked": report.artifacts_checked,
                     "requests_checked": report.requests_checked,
+                    "assignments_checked": report.assignments_checked,
+                    "assignments_seeded": report.assignments_seeded,
                     "mismatches": [
                         {"rule": m.rule, "ref": m.ref, "detail": m.detail, "legacy": m.legacy}
                         for m in report.mismatches

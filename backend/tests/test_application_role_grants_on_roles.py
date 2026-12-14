@@ -60,27 +60,40 @@ async def _refused(connection: AsyncConnection, statement: str) -> str | None:
     return None
 
 
-async def _insert_a_role_and_an_assignment(connection: AsyncConnection) -> None:
+async def _insert_a_role_and_an_assignment(
+    connection: AsyncConnection, *, builtin: bool | None = None
+) -> None:
+    """`builtin` is named only when given: at head the application holds no INSERT on it and
+    the database fills it; at a revision before 7ab12bb34b7d it has no default, so it is named."""
     role_id, workspace_id = new_uuid7(), new_uuid7()
+    columns = "id, workspace_id, slug, permissions"
+    values = ":id, :ws, :slug, CAST(:perms AS jsonb)"
+    if builtin is not None:
+        columns, values = f"{columns}, builtin", f"{values}, :builtin"
     await connection.execute(
-        text(
-            "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
-        ),
+        text(f"INSERT INTO roles ({columns}) VALUES ({values})"),
         {
             "id": role_id,
             "ws": workspace_id,
             "slug": f"grant_check_{secrets.token_hex(4)}",
             "perms": json.dumps(["model:read"]),
+            **({} if builtin is None else {"builtin": builtin}),
         },
     )
     await connection.execute(
         text(
             "INSERT INTO role_assignments "
-            "(id, workspace_id, principal_kind, principal_id, role_id, scope_type, break_glass) "
-            "VALUES (:id, :ws, 'user', :principal, :role, 'workspace', false)"
+            "(id, workspace_id, principal_kind, principal_id, role_id, scope_type, break_glass, "
+            "granted_by) "
+            "VALUES (:id, :ws, 'user', :principal, :role, 'workspace', false, :granter)"
         ),
-        {"id": new_uuid7(), "ws": workspace_id, "principal": new_uuid7(), "role": role_id},
+        {
+            "id": new_uuid7(),
+            "ws": workspace_id,
+            "principal": new_uuid7(),
+            "role": role_id,
+            "granter": new_uuid7(),
+        },
     )
 
 
@@ -291,7 +304,9 @@ async def test_the_downgrade_keeps_application_written_rows_and_refuses_new_inse
     )
     cfg = _alembic_config()
     await _alembic(command.upgrade, cfg, REVISION)
-    await _as_the_application(scratch_database, _insert_a_role_and_an_assignment)
+    await _as_the_application(
+        scratch_database, lambda c: _insert_a_role_and_an_assignment(c, builtin=False)
+    )
 
     await _alembic(command.downgrade, cfg, PREVIOUS_REVISION)
 

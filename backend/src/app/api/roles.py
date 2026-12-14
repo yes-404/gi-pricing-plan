@@ -107,7 +107,8 @@ def _view(row: RoleRow) -> RoleView:
 async def list_roles(
     caller: ManageRoles, database: DatabaseDep, filters: RoleFilterDep
 ) -> Page[RoleView]:
-    """One page, in creation order: the built-in roles first, then the custom ones."""
+    """One page, in creation order: the built-in roles first, then the custom ones. The built-in
+    roles come first only because they are seeded before any custom role."""
     after = decode_cursor(filters.cursor)
     async with database.session() as session:
         rows, total = await rbac.list_roles(
