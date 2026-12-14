@@ -1429,6 +1429,44 @@ async def test_a_checklist_refusal_names_the_key_and_never_the_label(
     assert _CHECKLIST_ITEM["label"] not in response.text, response.text
 
 
+@pytest.mark.req("FR-352")
+async def test_a_submission_of_101_checklist_answers_is_refused_by_its_shape(
+    client: TestClient, submitter_headers
+) -> None:
+    """At most 100 answers: the bound is the shape's, so the refusal comes before the policy.
+
+    Under the default policy no entry lists an item and distinct keys are not refused, so the
+    only thing that can refuse 101 answers here is the bound. Predicted red before it: 201.
+    """
+    answers = [{"key": f"item-{i}", "checked": True} for i in range(101)]
+    response = _submit_with(client, submitter_headers, answers)
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert [(e["field"], e["code"]) for e in errors] == [("checklist", "TOO_LONG")], errors
+
+
+@pytest.mark.req("FR-352")
+async def test_a_policy_entry_of_101_checklist_items_is_refused(
+    client: TestClient, workspace_id, grant
+) -> None:
+    """An entry lists at most 100 items, the most a submission may answer.
+
+    Predicted red before the bound: the PUT answers 200.
+    """
+    admin = new_uuid7()
+    await grant("admin", principal_id=admin)
+    policy = client.get("/api/v1/approval-policy", headers=_headers(admin, workspace_id)).json()
+    model_entries = [e for e in policy["policies"] if e["artifact_type"] == "model"]
+    assert len(model_entries) == 1, policy
+    model_entries[0]["checklist"] = [
+        {"key": f"item-{i}", "label": f"Item {i}"} for i in range(101)
+    ]
+    response = client.put(
+        "/api/v1/approval-policy", json=policy, headers=_headers(admin, workspace_id)
+    )
+    assert response.status_code == 422, response.text
+
+
 @pytest.mark.req("FR-356")
 def test_a_request_records_the_evidence_ids_it_was_submitted_with(
     client: TestClient, submitter_headers

@@ -18,6 +18,7 @@ from model_schema import (
     EVIDENCE_FLOOR,
     ApprovalPolicy,
     ApprovalPolicyEntry,
+    ApprovalSubmission,
     PromotionSkip,
     promotion_order_refusal,
 )
@@ -421,3 +422,40 @@ def test_the_default_policy_carries_the_ruled_default_threshold() -> None:
     assert entry.approximation_deviation == DEFAULT_APPROXIMATION_DEVIATION
     assert DEFAULT_APPROXIMATION_DEVIATION.quantile == Decimal("0.99")
     assert DEFAULT_APPROXIMATION_DEVIATION.max_abs_change_pct == Decimal(10)
+
+
+def _answers(n: int) -> list[dict[str, object]]:
+    return [{"key": f"item-{i}", "checked": True} for i in range(n)]
+
+
+def _model_entry_with_items(n: int) -> ApprovalPolicyEntry:
+    entry = DEFAULT_POLICY.entry_for("model")
+    assert entry is not None
+    items = [{"key": f"item-{i}", "label": f"Item {i}"} for i in range(n)]
+    return ApprovalPolicyEntry.model_validate({**entry.model_dump(), "checklist": items})
+
+
+@pytest.mark.req("FR-352")
+def test_a_submission_carries_at_most_100_checklist_answers() -> None:
+    """The answer list is bounded by its shape, so its cost is bounded before any check runs.
+
+    Predicted red before the bound: 101 answers validate, and no error is raised.
+    """
+    ApprovalSubmission.model_validate(
+        {"artifact_ref": "model:m@1", "change_summary": "x", "checklist": _answers(100)}
+    )
+    with pytest.raises(ValidationError, match="checklist"):
+        ApprovalSubmission.model_validate(
+            {"artifact_ref": "model:m@1", "change_summary": "x", "checklist": _answers(101)}
+        )
+
+
+@pytest.mark.req("FR-352")
+def test_a_policy_entry_lists_at_most_100_checklist_items() -> None:
+    """The same bound on the policy side: an entry asks at most what a submission may answer.
+
+    Predicted red before the bound: an entry of 101 items validates.
+    """
+    assert len(_model_entry_with_items(100).checklist) == 100
+    with pytest.raises(ValidationError, match="checklist"):
+        _model_entry_with_items(101)
