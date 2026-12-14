@@ -397,6 +397,9 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   of the full 8 hours written before this revision took its expiry from the application's clock,
   so it can exceed the bound by that clock's lead, and is then refused; no route of the application calls
   `grant_break_glass`, so only a grant written by a script can be one, and it is an audited row.
+  A correction or removal of a refused row is an edit made as the database owner, and the
+  platform writes no audit event for it: record each one outside the platform (the row, what was
+  changed, who changed it and why) before the upgrade is run again.
   A downgrade drops the `seeded` marker and the three checks, removes the default of
   `roles.builtin`, and restores
   the application's table-level `INSERT`; run it only with an application version from before
