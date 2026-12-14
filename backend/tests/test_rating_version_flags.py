@@ -3,8 +3,9 @@
 A flag on a model propagates to every Rating Version that pins it, directly, through a pinned
 Peril Structure, or as the offset source of a pinned model (FR-116). Such a version cannot be
 submitted, approved, deployed or put into a Deployment Request while the flag is raised; a
-rollback is allowed and its Audit Event records the flags. An `archived` Dataset Version is not
-invalidated (FR-53 defines invalidation as a failing re-run).
+rollback is allowed and its Audit Event records the flags, or why they could not be read. A
+Dataset Version archived from `validated` is not invalidated (FR-53 defines invalidation as a
+failing re-run); one archived from `draft` or `failed` still is, since archiving is not a fix.
 
 The flag is computed, never stored, so each test raises it by moving the model's Dataset Version
 off `validated` (FR-53's legal steps, `validating` then `draft`) or by leaving a custom objective
@@ -38,12 +39,15 @@ from backend.tests.test_deployments import (  # noqa: F401  (fixtures, by import
 from backend.tests.test_prediction import _fitted_residual_pair
 from backend.tests.test_rating_versions import _empty_pins, _Gate, _gate, audit_record_created
 from sqlalchemy import event, select
+from sqlalchemy.engine import Engine
 
 from app.db.models import (
     ApprovalRequestRow,
     AuditEventRow,
     DatasetRow,
     DatasetVersionRow,
+    DeploymentRequestRow,
+    DeploymentRow,
     DiagnosticsRow,
     ModelRow,
     PerilStructureRow,
@@ -75,7 +79,7 @@ from model_schema import (
 _GATE_MODEL = ArtifactRef(type="model", slug="motor-ad-frequency", version=7)
 
 
-# -- fixtures ---------------------------------------------------------------------------------
+# -- fixtures ----------------------------------------------------------------------------------
 
 
 async def _approved_model(
@@ -222,6 +226,29 @@ async def _requests(database: Database, workspace_id: UUID) -> int:
         )
 
 
+async def _count(database: Database, workspace_id: UUID, table: Any) -> int:
+    async with database.session() as session:
+        return len(
+            (
+                await session.execute(select(table.id).where(table.workspace_id == workspace_id))
+            ).all()
+        )
+
+
+async def _deployment_events(database: Database, workspace_id: UUID) -> int:
+    async with database.session() as session:
+        return len(
+            (
+                await session.execute(
+                    select(AuditEventRow.id).where(
+                        AuditEventRow.workspace_id == workspace_id,
+                        AuditEventRow.action == "deployment.created",
+                    )
+                )
+            ).all()
+        )
+
+
 async def _decide(
     gate: _Gate, request_id: UUID, who: Principal, decision: DecisionKind
 ) -> None:
@@ -251,7 +278,40 @@ def _statements(database: Database) -> Iterator[list[str]]:
         event.remove(engine, "before_cursor_execute", capture)
 
 
-# -- H-D2: an archived Dataset Version is not invalidated (FR-53) -----------------------------
+@contextmanager
+def _all_statements() -> Iterator[list[str]]:
+    """Every statement any engine in the process sends: the HTTP tests' application builds its
+    own engine (`create_app`), which `_statements(database)` does not see."""
+    seen: list[str] = []
+
+    def capture(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        seen.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+
+
+def _locked_dataset_version_read(seen: list[str]) -> bool:
+    return any("dataset_versions" in s and "FOR SHARE" in s for s in seen)
+
+
+#: The two ways out of an invalid state without a re-validation, each ending `archived`: `01`
+#: FR-53's failed re-run (`validating`, then `draft`), and a run that ends `failed`. Archiving is
+#: not a fix, so the flag stays (the ruling of 2026-12-14 on the archive path).
+_ARCHIVED_UNFIXED = pytest.mark.parametrize(
+    "path",
+    [
+        (DatasetStatus.VALIDATING, DatasetStatus.DRAFT, DatasetStatus.ARCHIVED),
+        (DatasetStatus.VALIDATING, DatasetStatus.FAILED, DatasetStatus.ARCHIVED),
+    ],
+    ids=["invalidated-then-archived", "failed-then-archived"],
+)
+
+
+# -- an archived Dataset Version (FR-53) -------------------------------------------------------
 
 
 @pytest.mark.req("FR-53")
@@ -288,6 +348,63 @@ async def test_a_model_on_a_dataset_version_off_validated_is_flagged(
         assert row is not None
         flags = await modelling.flags_for(session, workspace_id=workspace_id, row=row)
     assert flags == (ModelFlag.DATASET_INVALIDATED,)
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.req("FR-205")
+@pytest.mark.req("FR-360")
+@_ARCHIVED_UNFIXED
+async def test_archiving_a_dataset_version_that_was_not_validated_keeps_the_flag(
+    database: Database, workspace_id, path
+) -> None:
+    """The model approval's own check (`flags_for`, FR-205): archived from `draft` or `failed`,
+    the version still flags the model; archived from `validated` it does not (the control above)."""
+    model_id, dv_id = await _approved_model(database, workspace_id)
+    await _move_dataset_version(database, dv_id, *path)
+    async with database.session() as session:
+        row = await session.get(ModelRow, model_id)
+        assert row is not None
+        flags = await modelling.flags_for(session, workspace_id=workspace_id, row=row)
+    assert flags == (ModelFlag.DATASET_INVALIDATED,)
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.req("FR-359")
+@_ARCHIVED_UNFIXED
+async def test_submit_refuses_a_version_over_a_dataset_version_archived_unfixed(
+    database: Database, workspace_id, path
+) -> None:
+    _, dv_id = await _approved_model(database, workspace_id)
+    gate = await _gate(database, workspace_id)
+    rating_id = await gate.version()
+    await _move_dataset_version(database, dv_id, *path)
+
+    with pytest.raises(PlatformError) as refused:
+        await gate.submit(rating_id)
+
+    _assert_flagged(refused.value, (_GATE_MODEL, ModelFlag.DATASET_INVALIDATED))
+    assert RatingVersionStatus((await gate.row(rating_id)).status) is RatingVersionStatus.DRAFT
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.req("FR-359")
+@_ARCHIVED_UNFIXED
+async def test_the_final_approval_is_refused_over_a_dataset_version_archived_unfixed(
+    database: Database, workspace_id, path
+) -> None:
+    _, dv_id = await _approved_model(database, workspace_id)
+    gate = await _gate(database, workspace_id)
+    rating_id = await gate.version()
+    request = await gate.submit(rating_id)
+    await _move_dataset_version(database, dv_id, *path)
+    first, second = gate.approvers
+    await _decide(gate, request.id, first, DecisionKind.APPROVE)
+
+    with pytest.raises(PlatformError) as refused:
+        await _decide(gate, request.id, second, DecisionKind.APPROVE)
+
+    _assert_flagged(refused.value, (_GATE_MODEL, ModelFlag.DATASET_INVALIDATED))
+    assert RatingVersionStatus((await gate.row(rating_id)).status) is RatingVersionStatus.REVIEW
 
 
 # -- submission --------------------------------------------------------------------------------
@@ -519,7 +636,7 @@ async def test_the_final_approval_is_refused_over_a_flagged_offset_source(
     assert RatingVersionStatus((await gate.row(rating_id)).status) is RatingVersionStatus.REVIEW
 
 
-# -- deployment (H-D1) -------------------------------------------------------------------------
+# -- deployment --------------------------------------------------------------------------------
 
 
 async def _deployed_world(database: Database, workspace_id: UUID, seat) -> tuple[Seat, str, UUID]:
@@ -538,12 +655,31 @@ async def test_a_deploy_is_refused_while_a_pinned_component_is_flagged(
     deployer, ref, dv_id = await _deployed_world(database, workspace_id, seat)
     await _invalidate(database, dv_id)
 
-    refused = deploy(client, deployer, "dev", ref)
+    with _all_statements() as seen:
+        refused = deploy(client, deployer, "dev", ref)
 
     assert refused.status_code == 409, refused.text
     body = refused.json()
     assert body["code"] == "ARTIFACT_FLAGGED"
     assert f"{_GATE_MODEL} is flagged dataset_invalidated" in body["detail"]
+    assert _locked_dataset_version_read(seen), "the deploy's flag read is not locked FOR SHARE"
+    assert await _count(database, workspace_id, DeploymentRow) == 0
+    assert await _deployment_events(database, workspace_id) == 0
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.req("FR-267")
+@_ARCHIVED_UNFIXED
+async def test_a_deploy_is_refused_over_a_dataset_version_archived_unfixed(
+    client, database: Database, workspace_id, seat, path
+) -> None:
+    deployer, ref, dv_id = await _deployed_world(database, workspace_id, seat)
+    await _move_dataset_version(database, dv_id, *path)
+
+    refused = deploy(client, deployer, "dev", ref)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "ARTIFACT_FLAGGED"
 
 
 @pytest.mark.req("FR-267")
@@ -554,11 +690,17 @@ async def test_a_deployment_request_is_refused_while_a_pinned_component_is_flagg
     deployer, ref, dv_id = await _deployed_world(database, workspace_id, seat)
     promoted_to_uat(client, deployer, ref)
     await _invalidate(database, dv_id)
+    requests_before = await _count(database, workspace_id, DeploymentRequestRow)
+    approvals_before = await _requests(database, workspace_id)
 
-    refused = request_into(client, deployer, "prod", ref)
+    with _all_statements() as seen:
+        refused = request_into(client, deployer, "prod", ref)
 
     assert refused.status_code == 409, refused.text
     assert refused.json()["code"] == "ARTIFACT_FLAGGED"
+    assert _locked_dataset_version_read(seen), "the request's flag read is not locked FOR SHARE"
+    assert await _count(database, workspace_id, DeploymentRequestRow) == requests_before
+    assert await _requests(database, workspace_id) == approvals_before
 
 
 @pytest.mark.req("FR-269")
@@ -594,6 +736,44 @@ async def test_a_rollback_is_allowed_and_its_event_records_the_flags(
     assert back.after["flags"] == [
         {"source_ref": str(_GATE_MODEL), "flag": "dataset_invalidated"}
     ]
+
+
+@pytest.mark.req("FR-269")
+@pytest.mark.req("FR-359")
+async def test_a_rollback_whose_flag_read_fails_proceeds_and_records_why(
+    client, database: Database, workspace_id, seat
+) -> None:
+    """The flags are read for the rollback's event only, so a read that fails does not refuse the
+    recovery path (`03` FR-269): the event records `flags: null` and the refusal's code. The read
+    is made to fail by a model, created after both deploys, that `model_ref` names and whose custom
+    objective resolves to nothing (the walk's 404)."""
+    deployer = await seat("deployer")
+    older = await approved_version(database, workspace_id, new_uuid7())
+    newer = await approved_version(database, workspace_id, new_uuid7())
+    assert deploy(client, deployer, "dev", older).status_code == 201
+    assert deploy(client, deployer, "dev", newer).status_code == 201
+    await _approved_model(
+        database, workspace_id, objective_ref="custom_objective:no-such-objective@1"
+    )
+
+    rolled = client.post(
+        "/api/v1/environments/dev/deployments/rollback",
+        json={"rating_version_ref": older, "reason": "recovery"},
+        headers=deployer.headers,
+    )
+
+    assert rolled.status_code == 201, rolled.text
+    async with database.session() as session:
+        (back,) = (
+            await session.execute(
+                select(AuditEventRow).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "deployment.rolled_back",
+                )
+            )
+        ).scalars().all()
+    assert back.after["flags"] is None
+    assert back.after["flags_unreadable"] == "NOT_FOUND"
 
 
 @pytest.mark.req("FR-267")

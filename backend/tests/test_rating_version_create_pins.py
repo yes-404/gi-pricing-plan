@@ -254,9 +254,11 @@ def test_a_model_pin_that_resolves_to_nothing_is_refused_at_compile(
 ) -> None:
     """A model pin naming no Model fails compile `NOT_FOUND`, naming the pin.
 
-    The version therefore never holds a compiled bundle, and submission requires one: the
-    walk over a version's components (`06` FR-359) skips a reference that resolves to no
-    Model, and this is the check that makes the skip safe for a pin.
+    The version therefore never holds a compiled bundle. A deploy requires one, and a submission
+    requires one only when the algorithm has a current Regression Suite. The walk over a
+    version's components (`06` FR-359) skips a reference that resolves to no Model, so such a
+    pin can reach an approval unflagged, and this check is what stops it at deploy. A control of
+    behaviour that predates the walk.
     """
     _LOOP().run_until_complete(grant("analyst"))
     headers = _headers(principal, workspace_id)
