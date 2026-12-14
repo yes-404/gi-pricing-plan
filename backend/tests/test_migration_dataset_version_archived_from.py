@@ -1,7 +1,7 @@
 """`2d23ba9833c0`: the back-fill of `archived_from`, the owner-only exception, the round trip.
 
 `01` FR-53 as amended 2026-12-14. Each test migrates a scratch database to the revision before
-(`7ab12bb34b7d`), where an archived Dataset Version has no `archived_from` and the guard does not
+(`b3e5d81c4a27`), where an archived Dataset Version has no `archived_from` and the guard does not
 fire on `INSERT`, seeds archived versions with their Audit Events, and upgrades. That is the only
 place an archived row with no recorded prior status exists: at the head the guard records it at
 the move, and refuses a row born archived.
@@ -43,9 +43,9 @@ from model_schema import ActorKind, JobSource, Principal, new_uuid7
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 _REVISION = "2d23ba9833c0"
-_PREVIOUS_REVISION = "7ab12bb34b7d"
+_PREVIOUS_REVISION = "b3e5d81c4a27"
 _GUARD = "dataset_versions_snapshot_guard"
-#: The guard's `md5(prosrc)` at `a4d1f08c3b97` .. `7ab12bb34b7d`, the pin before this revision.
+#: The guard's `md5(prosrc)` at `a4d1f08c3b97` .. `b3e5d81c4a27`, the pin before this revision.
 _PREVIOUS_GUARD_MD5 = "3f3dd1ac44588b1f4c2e9d88154cb476"
 
 _INSERT_VERSION = """
@@ -120,7 +120,7 @@ async def _migrate(cfg: Config, direction: str, revision: str) -> None:
 
 
 async def _seed(engine: AsyncEngine) -> dict[str, UUID]:
-    """The `_CASES` versions, archived, each with its events, at `7ab12bb34b7d`."""
+    """The `_CASES` versions, archived, each with its events, at `b3e5d81c4a27`."""
     ws = new_uuid7()
     actor = json.dumps(
         Principal(kind=ActorKind.USER, id=new_uuid7(), display="a.actuary@example").model_dump(

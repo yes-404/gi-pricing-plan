@@ -39,7 +39,7 @@ The revision runs online only: its upgrade reads the database to print the count
 `alembic upgrade --sql` cannot render it.
 
 Revision ID: 2d23ba9833c0
-Revises: 7ab12bb34b7d
+Revises: b3e5d81c4a27
 Create Date: 2026-12-14 21:00:00.000000+00:00
 """
 
@@ -51,7 +51,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "2d23ba9833c0"
-down_revision: str | None = "7ab12bb34b7d"
+down_revision: str | None = "b3e5d81c4a27"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
