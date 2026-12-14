@@ -139,3 +139,15 @@ async def test_a_typed_boolean_exposure_column_is_refused_on_every_batch_row() -
         assert row["error_code"] == "MODEL_CALL_FAILED"
         assert "MODEL_OFFSET_MISSING" in row["error_message"]
         assert not _names_the_value(row["error_message"])
+
+
+@pytest.mark.req("FR-213")
+async def test_an_input_step_naming_an_undeclared_input_is_refused_at_compile() -> None:
+    """Every value an `input` step produces is checked by the input contract, so a step may
+    only name a declared input: an undeclared one would reach the model unchecked."""
+    algorithm = algorithm_payload()
+    algorithm["input_contract"] = [
+        field for field in algorithm["input_contract"] if field["name"] != "exposure_years"
+    ]
+    with pytest.raises(ValueError, match="exposure_years"):
+        await compiled_bundle(glm_world(), algorithm)
