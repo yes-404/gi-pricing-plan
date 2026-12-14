@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn, Protocol
@@ -1375,40 +1375,84 @@ def check_model_call_input_types(
             models = peril_component_refs(structure)
         for model_ref in models:
             numeric = _numeric_inputs(resolved_pins[str(model_ref)])
-            for name, slug in sorted(step.feature_map.items()):
-                if types.get(name) == "bool" and slug in numeric:
-                    _raise_named(
-                        "RATING_TYPE_MISMATCH",
-                        f"step {step.step_id!r}: {name!r} is a bool and feeds {slug!r} of "
-                        f"{model_ref}, which takes a number (FR-87, FR-240)",
-                    )
+            for name, slug in bool_fed_numeric_inputs(types, step.feature_map, numeric):
+                _raise_named(
+                    "RATING_TYPE_MISMATCH",
+                    bool_input_type_mismatch(step.step_id, name, slug, str(model_ref)),
+                )
+
+
+def bool_fed_numeric_inputs(
+    types: Mapping[str, str], feature_map: Mapping[str, str], numeric: Set[str]
+) -> list[tuple[str, str]]:
+    """The `(graph name, model input)` pairs of `feature_map` where a `bool` producer feeds an
+    input the model takes as a number, in graph-name order. Shared by compile and by the
+    algorithm save (FR-227), so both refuse the same pairs."""
+    return [
+        (name, slug)
+        for name, slug in sorted(feature_map.items())
+        if types.get(name) == "bool" and slug in numeric
+    ]
+
+
+def bool_input_type_mismatch(step_id: str, name: str, slug: str, model_ref: str) -> str:
+    """The refusal text for one pair: authored identifiers only, never a quote value
+    (NFR-499)."""
+    return (
+        f"step {step_id!r}: {name!r} is a bool and feeds {slug!r} of {model_ref}, "
+        "which takes a number (FR-87, FR-240)"
+    )
 
 
 def _numeric_inputs(resolved: ResolvedArtifact) -> set[str]:
-    """The feature slugs (and offset column) a pinned model takes as a number."""
+    """The feature slugs (and offset column) a pinned model takes as a number, its offset
+    model's included."""
     fit = resolved.payload.get("fit_result")
-    fit = fit if isinstance(fit, dict) else {}
-    model_type = fit.get("model_type")
-    bandings = {b.id: b for b in resolved.bandings}
-    numeric: set[str] = set()
-    if model_type in GBM_MODEL_TYPES:
-        maps = fit.get("categorical_maps") or {}
-        numeric |= {slug for slug in fit.get("feature_order") or () if slug not in maps}
-    else:
-        terms = {c.get("term") for c in fit.get("coefficients") or () if isinstance(c, dict)}
-        for factor in resolved.factors:
-            if factor.type is FactorType.IDENTITY and factor.slug in terms:
-                numeric.add(factor.slug)
-    for factor in resolved.factors:
-        if factor.type is FactorType.BANDING and factor.banding_id is not None:
-            banding = bandings.get(factor.banding_id)
-            if banding is None or banding.column is not None:
-                numeric.add(factor.slug)
     offset = (resolved.payload.get("spec") or {}).get("offset") or {}
-    if offset.get("kind") in {"log_column", "column"} and offset.get("column"):
-        numeric.add(str(offset["column"]))
+    column = offset.get("column") if offset.get("kind") in {"log_column", "column"} else None
+    numeric = numeric_model_inputs(
+        fit if isinstance(fit, Mapping) else {},
+        resolved.factors,
+        resolved.bandings,
+        offset_column=str(column) if column else None,
+    )
     if resolved.offset_source is not None:
         numeric |= _numeric_inputs(resolved.offset_source)
+    return numeric
+
+
+def numeric_model_inputs(
+    fit_result: Mapping[str, Any],
+    factors: Iterable[Factor],
+    bandings: Iterable[Banding],
+    *,
+    offset_column: str | None,
+) -> set[str]:
+    """The inputs one fitted model takes as a number (FR-87's readers at a `model_call`): a GBM
+    feature with no persisted encoding map, a GLM identity Factor with a slope term (the term
+    is the bare slug), a banded Factor whose Banding reads a column (or whose Banding was not
+    supplied: refused rather than assumed categorical), and the offset column. Shared by
+    compile and by the algorithm save."""
+    factors = tuple(factors)
+    by_id = {banding.id: banding for banding in bandings}
+    numeric: set[str] = set()
+    if fit_result.get("model_type") in GBM_MODEL_TYPES:
+        maps = fit_result.get("categorical_maps") or {}
+        numeric |= {slug for slug in fit_result.get("feature_order") or () if slug not in maps}
+    else:
+        terms = {
+            c.get("term") for c in fit_result.get("coefficients") or () if isinstance(c, dict)
+        }
+        numeric |= {
+            f.slug for f in factors if f.type is FactorType.IDENTITY and f.slug in terms
+        }
+    for factor in factors:
+        if factor.type is FactorType.BANDING and factor.banding_id is not None:
+            banding = by_id.get(factor.banding_id)
+            if banding is None or banding.column is not None:
+                numeric.add(factor.slug)
+    if offset_column is not None:
+        numeric.add(offset_column)
     return numeric
 
 
@@ -1694,6 +1738,8 @@ __all__ = [
     "ResolvedArtifact",
     "ValidationIssue",
     "assert_integer_minor_round_trip",
+    "bool_fed_numeric_inputs",
+    "bool_input_type_mismatch",
     "bundle_hash",
     "check_bundle_loss_treatments",
     "check_model_call_columns",
@@ -1704,6 +1750,7 @@ __all__ = [
     "check_step_refs_pinned",
     "compile_bundle",
     "fragment_output_type_issues",
+    "numeric_model_inputs",
     "output_type_issues",
     "peril_component_refs",
     "peril_model_refs",
