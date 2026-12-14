@@ -11,10 +11,11 @@ The rulings this file holds:
   else is wrong with the request, through the route and through `rbac.grant_break_glass` alike.
 - **Nothing is written on a refusal** (FR-348): every refusal asserts no new `role_assignments`
   row and no new Audit Event, compared before and after.
-- **The Service Account refusal and the membership check are made before the grant is stored**,
-  as on the role-assignment route: the Service Account's 403 (FR-347, #1884 item 3) in
-  `grant_break_glass` itself, and the non-member's 404 in the route, before `grant_break_glass`
-  writes anything, so a refused grant leaves no row, no event and no warning.
+- **The Service Account refusal and the membership check are the route's, made first**, as on
+  the role-assignment route (FR-349's order, amended 2026-12-14): the Service Account's 403
+  (FR-347, #1884 item 3), then the non-member's 404, both before `grant_break_glass` checks the
+  reason or the role, so a refused grant leaves no row, no event and no warning. A blank reason
+  to a non-member is therefore the member's 404.
 - **An emergency grant may be made to oneself** (#1494, comment 7481631577).
 - **No two identical live assignments, whatever kind each is** (#1980, both decisions of
   22 November 2026): an emergency grant over a live emergency grant of the same role is 409
@@ -421,6 +422,26 @@ async def test_a_grantee_who_is_not_a_member_is_a_404_and_leaves_no_trace(
     assert [r for r in caplog.records if r.getMessage() == WARNING] == []
 
 
+@pytest.mark.req("FR-349")
+async def test_a_blank_reason_to_a_non_member_is_the_members_404(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+) -> None:
+    """FR-349's order (amended 2026-12-14): the route checks the membership before
+    `grant_break_glass` checks the reason, so a blank reason to a non-member answers the
+    member's 404, not the reason's 422. Red before the change: the route answers 404 with no
+    member detail; under the plant that checks the membership after the reason, 422."""
+    stranger = new_uuid7()
+    before = await _written(database, [workspace_id], [stranger])
+    response = client.post(URL, json=_body(stranger, reason="   "), headers=admin_headers)
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "NOT_FOUND"
+    assert "no such member" in str(response.json()["detail"]).lower()
+    assert await _written(database, [workspace_id], [stranger]) == before
+
+
 # -- one live grant of a role (#1980) --------------------------------------------------------
 
 
@@ -490,7 +511,9 @@ async def test_what_does_not_block_an_emergency_grant(
     admin = _caller_id(admin_headers)
     if held == "at-one-environment":
         environment = await _environment_id(database, "uat")
-        await _seed_scoped(workspace_id, target, "approver", granted_by=admin, environment=environment)
+        await _seed_scoped(
+            workspace_id, target, "approver", granted_by=admin, environment=environment
+        )
     elif held == "expired-emergency":
         await _seed_emergency(
             workspace_id,
