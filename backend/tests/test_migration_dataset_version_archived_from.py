@@ -318,6 +318,80 @@ async def test_the_guard_round_trips_byte_for_byte(
         await engine.dispose()
 
 
+_DRAFT = _INSERT_VERSION.replace("1, 'archived', 'ingested'", "1, 'draft', 'ingested'").replace(
+    ":report, now())", "NULL, NULL)"
+)
+_WITH_ARCHIVED_FROM = _DRAFT.replace("archived_at)", "archived_at, archived_from)").replace(
+    "NULL, NULL)", "NULL, NULL, 'validated')"
+)
+_TO_ARCHIVED = "UPDATE dataset_versions SET status = 'archived', archived_at = now() WHERE id = :id"
+
+
+def _refused_with(refused: DBAPIError | None, what: str) -> None:
+    assert refused is not None, f"DID NOT RAISE: {what}"
+    assert getattr(refused.orig, "sqlstate", None) == "42501", f"{what}: {refused}"
+
+
+@pytest.mark.req("FR-53")
+async def test_the_guard_records_archived_from_at_the_revision(
+    scratch_database: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shared-copy guard cases, on this revision's own SQL (so a put-back migration reds them):
+
+    * a row born `archived`, or born with `archived_from` set: refused by the guard;
+    * the archive move records the old status;
+    * the old status supplied as itself is accepted; any other supplied value is refused.
+    """
+    assert _DRAFT != _INSERT_VERSION
+    assert _WITH_ARCHIVED_FROM != _DRAFT
+    monkeypatch.setenv("GIP_MIGRATION_DATABASE_URL", scratch_database)
+    cfg = _alembic_config()
+    await _migrate(cfg, "up", _REVISION)
+    engine = create_async_engine(scratch_database)
+
+    def row(slug: str) -> dict:
+        return {"id": new_uuid7(), "slug": slug, "ws": new_uuid7()}
+
+    try:
+        _refused_with(
+            await _attempt(engine, _INSERT_VERSION, {**row("born-archived"), "report": None}),
+            "INSERT of a version born archived",
+        )
+        _refused_with(
+            await _attempt(engine, _WITH_ARCHIVED_FROM, row("born-with")),
+            "INSERT of a version born with archived_from",
+        )
+        stamped, itself, forged = row("stamped"), row("itself"), row("forged")
+        for params in (stamped, itself, forged):
+            assert await _attempt(engine, _DRAFT, params) is None
+        assert await _attempt(engine, _TO_ARCHIVED, stamped) is None
+        assert (
+            await _attempt(
+                engine,
+                "UPDATE dataset_versions SET status = 'archived', archived_at = now(), "
+                "archived_from = 'draft' WHERE id = :id",
+                itself,
+            )
+            is None
+        )
+        _refused_with(
+            await _attempt(
+                engine,
+                "UPDATE dataset_versions SET status = 'archived', archived_at = now(), "
+                "archived_from = 'validated' WHERE id = :id",
+                forged,
+            ),
+            "a draft archived as from validated",
+        )
+        async with engine.connect() as conn:
+            values = dict(
+                (await conn.execute(text("SELECT slug, archived_from FROM dataset_versions"))).all()
+            )
+        assert values == {"stamped": "draft", "itself": "draft", "forged": None}
+    finally:
+        await engine.dispose()
+
+
 def test_the_previous_guard_is_a4d1f08c3b97s_rendering_byte_for_byte() -> None:
     """DB-free: the copy `downgrade()` restores is the earlier revision's own output."""
 

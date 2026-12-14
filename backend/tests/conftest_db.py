@@ -365,6 +365,12 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "backend/tests/test_migration_dataset_version_archived_from.py::"
+        "test_the_guard_records_archived_from_at_the_revision",
+        "migration",
+        "creates and migrates a scratch database (CREATE DATABASE, DDL)",
+    ),
+    (
+        "backend/tests/test_migration_dataset_version_archived_from.py::"
         "test_the_guard_round_trips_byte_for_byte",
         "migration",
         "creates and migrates a scratch database (CREATE DATABASE, DDL)",
