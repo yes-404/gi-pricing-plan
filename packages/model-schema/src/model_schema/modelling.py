@@ -1925,8 +1925,10 @@ class GlmFitResult(BaseModel):
     grouping_unmapped: tuple[GroupingUnmapped, ...] | None = None
     #: FR-115 as amended 2026-12-14 (ADR-2190): the OpenMP thread pool the fit ran at, 4 for
     #: every fit since that date. A fact about the fit, not the spec, so not in `spec_hash`.
-    #: `None` is "not recorded" (a Model fitted before the field existed).
-    openmp_threads: int | None = Field(default=None, ge=1)
+    #: `None` is "not recorded" (a Model fitted before the field existed), and it is left out of
+    #: every dump rather than written as `null`, so a result stored before the field keeps its
+    #: bytes and every digest over them (ADR-2190 item 4; the form of `rating.py`'s `context`).
+    openmp_threads: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
     @property
     def intercept(self) -> Coefficient | None:

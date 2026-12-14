@@ -40,7 +40,7 @@ _STORED_FIT_RESULT: dict[str, Any] = json.loads(
 )
 
 #: sha256 of `to_json(to_model(row).model_dump(mode="json"))` for the row below, on main 5fe3e6c5.
-_PAYLOAD_SHA256_AT_MAIN = "MEASURE_AT_MAIN"
+_PAYLOAD_SHA256_AT_MAIN = "d147dcd440e3b52e1f6635f3fee84a1314b337bd6a026d8ef04d0494c573b502"
 
 
 def _stored_row() -> ModelRow:
