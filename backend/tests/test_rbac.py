@@ -1097,7 +1097,7 @@ def _environment_checks() -> tuple[set[str], list[str]]:
     return checked, stray
 
 
-@pytest.mark.req("FR-343")
+@pytest.mark.req("FR-344")
 def test_every_environment_check_uses_a_permission_in_the_environment_set() -> None:
     """The set the writer refuses by is the set the routes check: every permission check that
     passes an Environment resource names a permission in `ENVIRONMENT_SCOPED_WRITES`, and the set
@@ -1153,7 +1153,7 @@ def test_every_scope_kind_as_data_entry_names_a_function_that_checks_no_permissi
         assert not called & checks, f"{key} calls a permission check: {sorted(called & checks)}"
 
 
-@pytest.mark.req("FR-343")
+@pytest.mark.req("FR-344")
 @pytest.mark.parametrize("slug", sorted(BUILTIN_ROLES))
 def test_every_built_in_role_holding_an_environment_write_holds_settings_read(slug: str) -> None:
     permissions = BUILTIN_ROLES[slug]
