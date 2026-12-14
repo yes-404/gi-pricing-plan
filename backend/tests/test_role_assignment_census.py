@@ -3,11 +3,13 @@
 "No two identical live assignments" is held in code, not in the database: every insert of a
 `role_assignments` row goes through `rbac.store_role_assignment`, which takes the transaction-
 scoped lock and makes the live-duplicate check first. This census walks the AST of every Python
-file under `backend/src`, `examples/` and `scripts/` (an example or a script is code too)
-and fails if any function outside the allow-list builds the row (`RoleAssignmentRow(`, under any
-name an import or an assignment binds it to, or through `getattr`), passes the row's class or the
-table's name to an insert, a bulk insert or a copy, or carries SQL (a literal, an f-string or a
-`+` of strings) that inserts into or copies into the table. No database is needed.
+file under `backend/src`, `backend/migrations`, `examples/` and `scripts/` (a migration, an
+example or a script is code too) and fails if any function outside the allow-list builds the row
+(`RoleAssignmentRow(`, under any name an import or an assignment binds it to, or through
+`getattr`), passes the row's class, its table or the table's name to an insert, a bulk insert or
+a copy (also under a name bound to `RoleAssignmentRow.__table__`, `metadata.tables[...]` or
+`table(...)`), or carries SQL (a literal, an f-string or a `+` of strings) that inserts into or
+copies into the table. No database is needed.
 
 The allow-list is closed and each entry carries its reason. An entry that no longer matches a
 write is stale and fails the census too: an exemption that exempts nothing is one a later writer
@@ -29,7 +31,7 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 
 #: The corpus, relative to the repository root.
-CORPUS = ("backend/src", "examples", "scripts")
+CORPUS = ("backend/src", "backend/migrations", "examples", "scripts")
 
 #: Directories never read: generated or vendored, not code anyone writes.
 _SKIPPED_PARTS = frozenset({".venv", "node_modules", "__pycache__"})
@@ -67,7 +69,14 @@ _SQL_INSERT = re.compile(
 )
 #: Calls that write rows of the class or table they are given.
 _INSERT_CALLS = frozenset(
-    {"insert", "pg_insert", "bulk_insert_mappings", "bulk_save_objects", "copy_records_to_table"}
+    {
+        "insert",
+        "pg_insert",
+        "bulk_insert",
+        "bulk_insert_mappings",
+        "bulk_save_objects",
+        "copy_records_to_table",
+    }
 )
 _ROW = "RoleAssignmentRow"
 _Func = ast.FunctionDef | ast.AsyncFunctionDef
@@ -94,9 +103,23 @@ def _name(node: ast.AST) -> str | None:
     return None
 
 
+def _binds_row(value: ast.AST, names: set[str]) -> bool:
+    """An assignment's value that is the row's class or its table: one of `names`, its
+    `__table__` (`RoleAssignmentRow.__table__`), or a subscript or call naming the table
+    (`metadata.tables["role_assignments"]`, `table("role_assignments")`)."""
+    if _name(value) in names:
+        return True
+    if isinstance(value, ast.Attribute) and value.attr == "__table__":
+        return _name(value.value) in names
+    if isinstance(value, ast.Subscript | ast.Call):
+        return any(_is_text(n, _TABLE) for n in ast.walk(value))
+    return False
+
+
 def _row_names(tree: ast.AST) -> frozenset[str]:
-    """The names a file binds the row's class to: its own name, an import's `as` name, and the
-    target of an assignment whose value is one of these (`R = RoleAssignmentRow`, `S = R`),
+    """The names a file binds the row's class or its table to: its own name, an import's `as`
+    name, and the target of an assignment whose value is one of these or the table
+    (`R = RoleAssignmentRow`, `S = R`, `T = R.__table__`, `t = table("role_assignments")`),
     followed until no new name appears."""
     names = {_ROW}
     for node in ast.walk(tree):
@@ -107,7 +130,7 @@ def _row_names(tree: ast.AST) -> frozenset[str]:
         bound = {
             t.id
             for n in assigns
-            if _name(n.value) in names
+            if _binds_row(n.value, names)
             for t in n.targets
             if isinstance(t, ast.Name)
         }
