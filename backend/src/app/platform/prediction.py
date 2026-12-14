@@ -21,7 +21,7 @@ say `no_interval_models_fitted`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, assert_never
 from uuid import UUID
 
 import numpy as np
@@ -653,7 +653,7 @@ def _numeric_sources(
             if isinstance(bins, EbmNumericBins)
         }
     else:
-        numeric = set()
+        assert_never(fit)
     for factor in factors:
         if factor.type is FactorType.IDENTITY and factor.source_columns and factor.slug in numeric:
             sources[factor.slug] = factor.source_columns[0]
