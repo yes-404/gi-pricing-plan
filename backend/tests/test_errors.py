@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, field_validator
 
 from app.errors import (
+    GOVERNANCE_ERROR_CODES,
     PLATFORM_ERROR_CODES,
     RATING_ERROR_CODES,
     PlatformError,
@@ -186,6 +187,25 @@ def test_golden_quote_mismatch_is_registered() -> None:
     assert "GOLDEN_QUOTE_MISMATCH" in RATING_ERROR_CODES
     error = PlatformError("GOLDEN_QUOTE_MISMATCH", "Golden quote mismatch", 409)
     assert error.code == "GOLDEN_QUOTE_MISMATCH"
+
+
+@pytest.mark.req("FR-345")
+def test_role_already_assigned_is_registered_at_409() -> None:
+    """#1494 (7068070925): `POST /api/v1/role-assignments` refuses an identical live
+    assignment with 409 `ROLE_ALREADY_ASSIGNED`, a governance (`06`) code.
+
+    Asserted by literal name, never by iterating `GOVERNANCE_ERROR_CODES`, for the reason the
+    golden-quote test above gives.
+    """
+    assert "ROLE_ALREADY_ASSIGNED" in GOVERNANCE_ERROR_CODES
+    error = PlatformError(
+        "ROLE_ALREADY_ASSIGNED",
+        "This role is already assigned",
+        409,
+        "The principal already holds this role at this scope.",
+    )
+    assert error.code == "ROLE_ALREADY_ASSIGNED"
+    assert error.status_code == 409
 
 
 @pytest.mark.req("FR-227")
