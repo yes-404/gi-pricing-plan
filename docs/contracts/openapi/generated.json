@@ -544,6 +544,16 @@
             "title": "Artifact Type",
             "type": "string"
           },
+          "checklist": {
+            "default": [],
+            "description": "FR-352's checklist for this artifact type: each item a key and a label, at most 100 items. A submission must answer every key with `checked: true`; a missing or unchecked key is refused, naming the key. Empty by default, which asks nothing.",
+            "items": {
+              "$ref": "#/components/schemas/ChecklistItem"
+            },
+            "maxItems": 100,
+            "title": "Checklist",
+            "type": "array"
+          },
           "dislocation_baseline_environment": {
             "anyOf": [
               {
@@ -639,6 +649,14 @@
             ],
             "title": "Environment"
           },
+          "evidence_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -715,6 +733,16 @@
             "minLength": 1,
             "title": "Change Summary",
             "type": "string"
+          },
+          "checklist": {
+            "default": [],
+            "description": "The answers to the policy entry's checklist, by key (FR-352), at most 100. An entry that lists no items needs none.",
+            "items": {
+              "$ref": "#/components/schemas/ChecklistAnswer"
+            },
+            "maxItems": 100,
+            "title": "Checklist",
+            "type": "array"
           },
           "environment": {
             "anyOf": [
@@ -2451,6 +2479,54 @@
         ],
         "title": "CheckStatus",
         "type": "string"
+      },
+      "ChecklistAnswer": {
+        "additionalProperties": false,
+        "description": "A submission's answer to one checklist item, by its key (`06` FR-352).",
+        "properties": {
+          "checked": {
+            "title": "Checked",
+            "type": "boolean"
+          },
+          "key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "checked"
+        ],
+        "title": "ChecklistAnswer",
+        "type": "object"
+      },
+      "ChecklistItem": {
+        "additionalProperties": false,
+        "description": "One item of a policy entry's checklist (`06` FR-352; the checklist limb, decided 2026-12-07).\n\n`key` is what a submission answers by and what a refusal names; `label` is what a reader\nis shown. The label never appears in a refusal, so a key carries no secret by being named.",
+        "properties": {
+          "key": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "ChecklistItem",
+        "type": "object"
       },
       "ClaimCountBandingWarning": {
         "additionalProperties": false,
@@ -44981,7 +45057,7 @@
     },
     "/api/v1/validation-rules/{rule_id}/dry-run": {
       "post": {
-        "description": "**202**. FR-50 step 2: a rule cannot be approved until it has run somewhere.\n\nThe dry run is what makes the approval a decision rather than a signature — an approver\nreading a rule's JSON cannot tell whether it selects three rows or three million.",
+        "description": "**202**. FR-50 step 2: a rule cannot be approved until it has run somewhere.\n\nThe dry run is what makes the approval a decision rather than a signature — an approver\nreading a rule's JSON cannot tell whether it selects three rows or three million.\n**409** `RULE_VERSION_IMMUTABLE` for a rule in `review` or `approved`, before a job is\nqueued (`06` FR-356); the job's attach refuses again.",
         "operationId": "dry_run_api_v1_validation_rules__rule_id__dry_run_post",
         "parameters": [
           {

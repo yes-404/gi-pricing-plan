@@ -335,11 +335,14 @@ async def dry_run(
 
     The dry run is what makes the approval a decision rather than a signature — an approver
     reading a rule's JSON cannot tell whether it selects three rows or three million.
+    **409** `RULE_VERSION_IMMUTABLE` for a rule in `review` or `approved`, before a job is
+    queued (`06` FR-356); the job's attach refuses again.
     """
     async with database.unit_of_work() as session:
         rule = await rule_service.load_rule(
             session, workspace_id=caller.workspace_id, rule_id=rule_id
         )
+        rule_service.require_dry_run_attachable(rule)
         job = await job_service.submit(
             session,
             JobKind.DATASET_VALIDATE,
