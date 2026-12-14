@@ -68,7 +68,7 @@ from model_schema import (
     promotion_order_refusal,
 )
 from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
-from pricing_core.safe_error import CodedError
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
     "Deployed",
@@ -917,8 +917,10 @@ async def _rollback_flags(
     except ValidationError as invalid:
         return {"flags": None, "flags_unreadable": type(invalid).__name__}
     except CodedError as stored:
-        # `CodedError` carries no code attribute: its text is `CODE: message`.
-        if not str(stored).startswith(f"{STORED_PAYLOAD_INVALID}:"):
+        # `CodedError` carries no code attribute: its code is read as the app's handler reads it
+        # (`errors._handle_coded_error`), through `safe_error_detail`, so no text is kept (NFR-499).
+        code, separator, _ = safe_error_detail(stored).partition(": ")
+        if not (separator and code == STORED_PAYLOAD_INVALID):
             raise
         return {"flags": None, "flags_unreadable": STORED_PAYLOAD_INVALID}
     return {"flags": [flag.as_json() for flag in flags]}
