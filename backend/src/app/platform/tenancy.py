@@ -7,12 +7,13 @@ disagrees with any marker refuses to start.
 
 from __future__ import annotations
 
-import redis.asyncio
+from redis.asyncio import Redis
 from sqlalchemy import select, text
 
 from app.config import Settings
 from app.db.models import TenantMarkerRow
 from app.db.session import Database
+from app.platform import redis_client
 from app.platform.blobs import BlobStore
 
 TENANT_BLOB_KEY = "_platform/tenant"
@@ -69,13 +70,24 @@ async def check_blob(blob_store: BlobStore, configured: str) -> None:
         raise TenantMismatchError("blob storage", configured, found)
 
 
+def _broker_client(redis_url: str) -> Redis:
+    """The broker check's client, with the library's present values stated (`07` FR-422)."""
+    return redis_client.build(
+        redis_url,
+        socket_timeout=None,
+        socket_connect_timeout=None,
+        retries=0,
+        health_check_interval=0,
+    )
+
+
 async def check_broker(redis_url: str, configured: str) -> None:
     """Set the broker's marker if absent, then read it and refuse if it differs.
 
     Redis holds nothing durable (FR-422), so this key is re-armed by the next process after
     a flush; it detects a mismatch only while the key exists (RL-1253, DP-S1-2's limit).
     """
-    client = redis.asyncio.from_url(redis_url)  # type: ignore[no-untyped-call]
+    client = _broker_client(redis_url)
     try:
         await client.set(TENANT_REDIS_KEY, configured, nx=True)
         raw = await client.get(TENANT_REDIS_KEY)
