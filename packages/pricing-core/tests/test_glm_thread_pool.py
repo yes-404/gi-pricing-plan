@@ -52,7 +52,8 @@ def _openmp_pools() -> list[int]:
 def test_a_negative_binomial_fit_converges_under_an_outer_limit_of_one_thread() -> None:
     with threadpool_limits(limits=1, user_api="openmp"):
         result = _fit_nb().result
-        assert _openmp_pools() and set(_openmp_pools()) == {1}
+        assert _openmp_pools()
+        assert set(_openmp_pools()) == {1}
     assert result.converged
     assert result.iterations < 200
 
