@@ -266,10 +266,12 @@ async def submit(
     here because every path to a request passes through this function: an entry that lists
     items refuses a submission that does not answer each key with `checked`, naming the keys
     (`_checklist_refusal`). The module submit routes carry no checklist yet, so for an
-    artifact type whose entry lists items they fail closed, and such a type is submitted
-    through `POST /api/v1/approval-requests` until they do (decided 2026-12-12 on the Work's
-    issue). An entry with no items checks only that no key is answered twice; any other
-    answers pass it, as before.
+    artifact type whose entry lists items they fail closed. Until a type's own route carries
+    it, such an entry makes the type unsubmittable: `POST /api/v1/approval-requests` takes
+    only a version already in review (FR-351), which only the type's own route reaches. A
+    Dataset Version, which has no route of its own, is the exception: the general route
+    submits it with its answers. An entry with no items checks only that no key is answered
+    twice; any other answers pass it, as before.
 
     `evidence_ids` is what the submitting path already resolved, as `{kind}:{id}` (FR-356):
     the request stores them, so the decision is pinned to that evidence as well as to the
