@@ -296,6 +296,10 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   proxy never answers first: nginx's default of 1 MiB would return its own HTML `413`. A tested
   default is held to both files; **a deployer who raises `GIP_MAX_UPLOAD_BODY_MIB` raises both
   nginx values to the new limit plus 1 MiB**, and nothing in the stack does it for them.
+- **Request body limit** (FR-450): every other `POST`, `PUT` or `PATCH` refuses a request body
+  past `GIP_MAX_REQUEST_BODY_MIB` (default 1, at most 64) with an RFC 9457 `413`; a reference-table
+  version load is held to `GIP_MAX_UPLOAD_BODY_MIB` instead. The proxy values above stay as they
+  are: they are set for the upload limit, and this limit is always below them.
 - **Workbook expansion limit** (FR-2188): a workbook upload is refused with `413` once its
   contents expand past `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` in total (default 128, at most 2048);
   a `.xlsx.gz` or `.xlsx.zst` is held to the same limit, and a rate-table import to 32 MiB. The
