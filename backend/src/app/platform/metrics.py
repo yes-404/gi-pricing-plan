@@ -550,6 +550,7 @@ async def submit(
         submitter=actor,
         artifact_ref=ArtifactRef(type="custom_metric", slug=row.slug, version=row.version),
         change_summary=change_summary,
+        evidence_ids=(f"metric_certificate:{row.certificate_id}",),
     )
     row.status = MetricStatus.REVIEW.value
     row.approval_request_id = request.id

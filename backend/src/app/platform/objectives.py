@@ -797,6 +797,7 @@ async def submit_for_review(
         artifact_ref=ArtifactRef(type="custom_objective", slug=row.slug, version=row.version),
         change_summary=change_summary,
         additional_approvers=1 if non_convex else 0,
+        evidence_ids=(f"objective_certificate:{row.certificate_id}",),
     )
     row.status = ObjectiveStatus.REVIEW.value
     row.approval_request_id = request.id
