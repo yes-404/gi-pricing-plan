@@ -303,6 +303,23 @@ async def validate_spec(
                     ),
                 )
             )
+        if (
+            columns
+            and factor.type is FactorType.BANDING
+            and not missing
+            and any(_column_types(version).get(c) == "Boolean" for c in factor.source_columns)
+        ):
+            problems.append(
+                SpecProblem(
+                    kind=SpecProblemKind.FACTOR_UNRESOLVABLE,
+                    subject=factor.slug,
+                    message=(
+                        f"{factor.slug!r} bands {list(factor.source_columns)}, a Boolean column "
+                        "in this version. A Banding cuts a number, and a Boolean source is a "
+                        "changed dtype (FR-87), so the fit would refuse it."
+                    ),
+                )
+            )
 
     # A surrogate's response is another model's prediction, not a column the version has
     # (FR-137, FR-141). Reporting it missing would tell an analyst their
