@@ -1456,15 +1456,20 @@ async def test_a_policy_entry_of_101_checklist_items_is_refused(
     admin = new_uuid7()
     await grant("admin", principal_id=admin)
     policy = client.get("/api/v1/approval-policy", headers=_headers(admin, workspace_id)).json()
-    model_entries = [e for e in policy["policies"] if e["artifact_type"] == "model"]
-    assert len(model_entries) == 1, policy
-    model_entries[0]["checklist"] = [
+    indices = [i for i, e in enumerate(policy["policies"]) if e["artifact_type"] == "model"]
+    assert len(indices) == 1, policy
+    index = indices[0]
+    policy["policies"][index]["checklist"] = [
         {"key": f"item-{i}", "label": f"Item {i}"} for i in range(101)
     ]
     response = client.put(
         "/api/v1/approval-policy", json=policy, headers=_headers(admin, workspace_id)
     )
     assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert [(e["field"], e["code"]) for e in errors] == [
+        (f"policies.{index}.checklist", "TOO_LONG")
+    ], errors
 
 
 @pytest.mark.req("FR-356")
