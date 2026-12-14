@@ -54,3 +54,15 @@ Sources, all on issue #1507: comments 7077806390 (22 November), 7128485224, 7129
 - **Positive:** every rule has one written form before it has code, and each slice flips its own part from declared to live (FR-207), so the specification and the code agree at every commit.
 - **Negative:** the average-claim cut is an approximation of a layer on a row with more than one claim; it is counted and shown, not removed. A burning-cost splice is not built in this Work.
 - **Neutral:** the three actuarial points remain open to the maintainer's reading; a change of mind costs a specification amendment and the slice that built the point.
+
+---
+
+## Addendum — 2026-12-12: the upper model declares no offset of any kind
+
+**This addendum does not change the decision** and does not supersede the ADR. It records that D2's refusal of an upper model "with a model offset" was widened to an offset of any kind but `none`, by the maintainer's decision of 2026-12-12 (#2098, comment 7643995578). D2's text above is left as it was decided.
+
+- **The rule.** The upper (`excess`) severity model of a `spliced` treatment that declares an offset of kind `log_column`, `column` or `model` is refused with `SPLICE_EXCESS_MODEL_INVALID`, naming `offset`. The lower model and the exceedance model are not changed.
+- **The reason.** The composition scores the upper model on a quote and has no offset to give it, and the platform cannot tell an exposure column from any other column.
+- **Where it is seen.** At validation of the spec and in the fit. Saving a spec does not refuse. A saved upper model with an offset is refused again by the composition, as its own duty.
+- **Not decided here.** Whether the lower part of a splice may carry an exposure offset is a separate question.
+- **Specified in** `02` FR-127: item 2, item 10 (iii) and the slice-4 follow-up (c), each by a dated line of 2026-12-12.
