@@ -191,7 +191,7 @@ def test_golden_quote_mismatch_is_registered() -> None:
 
 @pytest.mark.req("FR-345")
 def test_role_already_assigned_is_registered_at_409() -> None:
-    """#1494 (7068070925): `POST /api/v1/role-assignments` refuses an identical live
+    """#1494, comment 7068070925: `POST /api/v1/role-assignments` refuses an identical live
     assignment with 409 `ROLE_ALREADY_ASSIGNED`, a governance (`06`) code.
 
     Asserted by literal name, never by iterating `GOVERNANCE_ERROR_CODES`, for the reason the

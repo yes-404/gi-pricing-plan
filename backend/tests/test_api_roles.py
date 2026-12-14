@@ -366,13 +366,15 @@ def test_a_role_may_confer_a_permission_its_creator_does_not_hold(
 def test_only_the_role_assignment_route_reaches_a_grant_function() -> None:
     """A name of a grant function in a module under `app/api` is a route that reaches it. The
     role-assignment route reaches `grant_role` (FR-345, built 2026-12-14); no route reaches
-    `grant_break_glass`, whose route is its own change."""
+    `grant_break_glass`, whose route is its own change, or the one writer
+    `store_role_assignment`, which makes none of `grant_role`'s checks and writes no event."""
+    watched = {"grant_role", "grant_break_glass", "store_role_assignment"}
     reached = sorted(
         f"{path.name}: {node.attr if isinstance(node, ast.Attribute) else node.id}"
         for path in API_SRC.glob("*.py")
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if (isinstance(node, ast.Attribute) and node.attr in {"grant_role", "grant_break_glass"})
-        or (isinstance(node, ast.Name) and node.id in {"grant_role", "grant_break_glass"})
+        if (isinstance(node, ast.Attribute) and node.attr in watched)
+        or (isinstance(node, ast.Name) and node.id in watched)
     )
     assert reached == ["role_assignments.py: grant_role"]
 

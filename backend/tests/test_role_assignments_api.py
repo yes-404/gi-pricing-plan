@@ -12,7 +12,7 @@ The rulings this file holds (plan-1494-next-v1 §3.1 and §6, as ruled):
   `grant_role`**. The Service Account's 403 comes before the non-member's 404, and is
   the same answer, status and body, whether the account is a member, is not, or belongs to
   another workspace.
-- **A scoped Approver still cannot decide** : T12 pins it.
+- **A scoped Approver still cannot decide**: the last test of this file pins it.
 - **"Live" is read on the database's clock**; an expired or revoked identical row does
   not block a new assignment.
 
@@ -52,6 +52,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import DEV_PRINCIPAL_HEADER
 from app.db.models import (
     AuditEventRow,
     DatasetRow,
@@ -62,13 +63,14 @@ from app.db.models import (
     WorkspaceMemberRow,
 )
 from app.db.session import Database
+from app.errors import PlatformError
 from app.platform import rbac
 from app.platform.rbac import ResourceRef
 from model_schema import ActorKind, Permission, Principal, ScopeType, new_uuid7
 
 URL = "/api/v1/role-assignments"
 
-#: The 201 body, exactly (plan §3.2 item 2).
+#: The 201 body, exactly.
 RESPONSE_FIELDS = {
     "id",
     "principal_id",
@@ -79,7 +81,7 @@ RESPONSE_FIELDS = {
     "created_at",
 }
 
-#: Decision F (#1494, 2026-11-19, option F), the field error's fixed text.
+#: The field error's fixed text (#1494, 2026-11-19).
 NOT_YET_ASSIGNABLE = "this scope kind is declared and not yet assignable (FR-345)"
 
 GRANTED = "role_assignment.granted"
@@ -263,7 +265,7 @@ def _problem(response: Any) -> dict[str, Any]:
     return body
 
 
-# -- T1, T2: the assignment is made as sent ---------------------------------------------------
+# -- the assignment is made as sent ---------------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -275,7 +277,7 @@ async def test_an_admin_assigns_a_role_at_an_environment(
     workspace_id: UUID,
     principal: Principal,
 ) -> None:
-    """T1: 201. The row has scope `environment` and A's id, `granted_by` the caller and `seeded`
+    """201. The row has scope `environment` and A's id, `granted_by` the caller and `seeded`
     false; one `role_assignment.granted` event carries the scope and the row's id as
     `assignment_id` (the reconciliation reads it)."""
     target = await _member(workspace_id)
@@ -315,7 +317,7 @@ async def test_an_admin_assigns_a_role_at_a_dataset_and_workspace_wide(
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T2: 201 each, the scope stored as sent; `scope_type` defaults to `workspace`."""
+    """201 each, the scope stored as sent; `scope_type` defaults to `workspace`."""
     target = await _member(workspace_id)
     dataset = await _dataset(workspace_id)
 
@@ -334,7 +336,7 @@ async def test_an_admin_assigns_a_role_at_a_dataset_and_workspace_wide(
     assert len(await _granted_events(database, workspace_id)) == 2
 
 
-# -- T3, T4, and the body's bounds: 422 before any write ---------------------------------------
+# -- the scope kind, the scope id and the body's bounds: 422 before any write ---------------
 
 
 @pytest.mark.req("FR-345")
@@ -346,7 +348,7 @@ async def test_a_declared_and_not_yet_assignable_scope_kind_is_a_422(
     workspace_id: UUID,
     kind: str,
 ) -> None:
-    """T3 (FR-345): 422, one field error on `scope_type` with the fixed text, nothing
+    """FR-345: 422, one field error on `scope_type` with the fixed text, nothing
     written. Plant: accept the two kinds -> red."""
     target = await _member(workspace_id)
     before = await _written(database, [workspace_id], [target])
@@ -382,7 +384,7 @@ async def test_a_scope_id_that_does_not_fit_its_kind_is_a_422(
     workspace_id: UUID,
     shape: dict[str, Any],
 ) -> None:
-    """T4: a workspace-wide assignment with a `scope_id`, or a scoped one without: 422, nothing
+    """A workspace-wide assignment with a `scope_id`, or a scoped one without: 422, nothing
     written. Plant: remove the shape check; the database's `scope_id_iff_scoped` raises and the
     answer is 500 -> red."""
     target = await _member(workspace_id)
@@ -415,7 +417,7 @@ async def test_a_role_outside_the_slug_pattern_is_a_422_naming_role(
     role: str,
 ) -> None:
     """The body bounds `role` by the role slug rule (`rbac.SLUG_PATTERN`, at most 63 characters,
-    matched whole), not by a bare length (plan §3.0 defect 3): 422 naming `role`, nothing
+    matched whole), not by a bare length: 422 naming `role`, nothing
     written, before any lookup."""
     assert rbac.SLUG_PATTERN == r"[a-z][a-z0-9_]{1,62}"  # the rule this test was written to
     target = await _member(workspace_id)
@@ -453,7 +455,7 @@ async def test_a_field_the_body_does_not_declare_is_a_422(
     assert await _written(database, [workspace_id], [target]) == before
 
 
-# -- T5: a scope that names nothing here ------------------------------------------------------
+# -- a scope that names nothing here ------------------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -463,7 +465,7 @@ async def test_a_scope_that_names_nothing_here_is_the_same_404_for_every_cause(
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T5 (FR-345): another workspace's Dataset and a Dataset id that names nothing answer the same
+    """FR-345: another workspace's Dataset and a Dataset id that names nothing answer the same
     404 body, and nothing is written. Plant: drop the workspace condition from the Dataset
     lookup; the first case answers 201 -> red. An Environment id that names nothing is a 404
     too."""
@@ -493,7 +495,7 @@ async def test_a_scope_that_names_nothing_here_is_the_same_404_for_every_cause(
     assert await _written(database, [workspace_id, other], [target]) == before
 
 
-# -- T6: the permission answers first; the limiter ------------------------------------------
+# -- the permission answers first; the limiter ------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -509,7 +511,7 @@ async def test_without_manage_roles_the_answer_is_403_before_any_lookup(
     grant: Any,
     case: str,
 ) -> None:
-    """T6: an Analyst (who holds permissions, but not `admin:manage_roles`) gets 403
+    """An Analyst (who holds permissions, but not `admin:manage_roles`) gets 403
     `PERMISSION_DENIED` whatever else is wrong with the request: an unknown role, a Dataset
     that names nothing, a grantee who is not a member, a scope kind not yet assignable. Nothing
     is written."""
@@ -538,7 +540,7 @@ async def test_a_403_is_not_counted_against_the_management_limit_and_a_404_is(
     grant: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T6 (`07` FR-452): the refusal by permission leaves the count unchanged; an Admin's
+    """`07` FR-452: the refusal by permission leaves the count unchanged; an Admin's
     request for an unknown role is counted once and answers 404."""
     await set_limit(1000)
     analyst = await _user_headers(grant, workspace_id, "analyst")
@@ -557,7 +559,7 @@ async def test_a_403_is_not_counted_against_the_management_limit_and_a_404_is(
     assert after_404 - after_403 == 1
 
 
-# -- T7: self-grant and Service Account -------------------------------------------------------
+# -- self-grant and Service Account -------------------------------------------------------
 
 
 @pytest.mark.req("FR-348")
@@ -578,7 +580,8 @@ async def test_a_self_grant_is_a_403_and_never_a_409(
     principal: Principal,
     role: str,
 ) -> None:
-    """T7 (FR-348, 7068287904): the self-grant is refused first, before the duplicate read; 403
+    """FR-348 (#1494, comment 7068287904): the self-grant is refused first, before the
+    duplicate read; 403
     `PERMISSION_DENIED`, nothing written. Plant: the duplicate read before the self-grant -> the
     held-role case answers 409 -> red."""
     before = await _written(database, [workspace_id], [principal.id])
@@ -596,7 +599,7 @@ async def test_a_service_account_grantee_is_the_same_403_member_or_not(
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T7 and T8 (FR-347): a Service Account is never granted a role. The refusal is 403
+    """FR-347: a Service Account is never granted a role. The refusal is 403
     `PERMISSION_DENIED`, it comes before the membership check's 404, and it is one answer,
     status and body (bar the trace id), for an account of this workspace that is not a member,
     one that is, and one of another workspace. Nothing is written. Plant: the membership check
@@ -622,7 +625,7 @@ async def test_a_service_account_grantee_is_the_same_403_member_or_not(
     assert await _written(database, [workspace_id, other], list(accounts.values())) == before
 
 
-# -- T8: a grantee who is not a member --------------------------------------------------------
+# -- a grantee who is not a member --------------------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -636,7 +639,8 @@ async def test_a_grantee_who_is_not_a_member_is_a_404_and_leaves_no_trace(
     who: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """T8 (FR-345, mirroring 7068300922): 404 "no such member", with no row, no event and no
+    """FR-345 (mirroring #1494, comment 7068300922): 404 "no such member", with no row, no
+    event and no
     log line, because the check is made before `grant_role` writes anything. A membership of
     another workspace is not a membership of this one. Plant: the membership check after the
     insert, relying on the rollback -> red on the log line or the event.
@@ -671,7 +675,7 @@ async def test_a_grantee_who_is_not_a_member_is_a_404_and_leaves_no_trace(
     assert granted_lines == []
 
 
-# -- T9: a duplicate live assignment ------------------------------------------------------------
+# -- a duplicate live assignment ------------------------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -681,7 +685,8 @@ async def test_an_identical_live_assignment_is_a_409_that_names_nothing_unsent(
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T9 (7068070925): a live assignment of the same role to the same principal at the same
+    """#1494, comment 7068070925: a live assignment of the same role to the same principal at
+    the same
     scope, granted by someone else, makes the request 409 `ROLE_ALREADY_ASSIGNED`. The problem
     names nothing the caller did not send: not the existing row's id, not its granter. Nothing
     is written."""
@@ -706,7 +711,7 @@ async def test_the_same_assignment_twice_through_the_route_is_a_409(
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T9: the second identical request is 409 `ROLE_ALREADY_ASSIGNED` and adds no row and no
+    """The second identical request is 409 `ROLE_ALREADY_ASSIGNED` and adds no row and no
     event."""
     target = await _member(workspace_id)
     first = client.post(URL, json=_body(target), headers=admin_headers)
@@ -737,7 +742,7 @@ async def test_only_a_live_identical_assignment_blocks(
     how: dict[str, Any],
     blocks: bool,
 ) -> None:
-    """T9 (#1980 "live"): an identical row that has expired or was revoked does not block, and
+    """#1980 "live": an identical row that has expired or was revoked does not block, and
     the new assignment is stored beside it; one that expires later is live and blocks. The
     expiry is set on the database's clock."""
     target = await _member(workspace_id)
@@ -759,7 +764,8 @@ async def test_the_same_role_at_another_scope_is_not_a_duplicate(
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """Control for T9: identity is (principal, role, scope kind, scope id). The same role at two
+    """A control for the duplicate rule: identity is (principal, role, scope kind, scope id).
+    The same role at two
     Environments and workspace-wide is three assignments."""
     target = await _member(workspace_id)
     uat = await _environment_id(database, "uat")
@@ -774,7 +780,209 @@ async def test_the_same_role_at_another_scope_is_not_a_duplicate(
     assert len(await _rows(database, workspace_id, target)) == 3
 
 
-# -- T10: the race ------------------------------------------------------------------------------
+@pytest.mark.req("FR-345")
+async def test_an_identical_assignment_at_a_dataset_is_a_409(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+) -> None:
+    """The duplicate rule at a scope with an id: the second identical assignment at the same
+    Dataset is 409 `ROLE_ALREADY_ASSIGNED`, and the same role at a second Dataset is not a
+    duplicate. One row per Dataset is stored."""
+    target = await _member(workspace_id)
+    first_ds = await _dataset(workspace_id)
+    second_ds = await _dataset(workspace_id)
+    at_first = _body(target, scope_type="dataset", scope_id=str(first_ds))
+
+    assert client.post(URL, json=at_first, headers=admin_headers).status_code == 201
+    again = client.post(URL, json=at_first, headers=admin_headers)
+    assert again.status_code == 409, again.text
+    assert again.json()["code"] == "ROLE_ALREADY_ASSIGNED"
+    at_second = _body(target, scope_type="dataset", scope_id=str(second_ds))
+    assert client.post(URL, json=at_second, headers=admin_headers).status_code == 201
+    assert sorted(r.scope_id for r in await _rows(database, workspace_id, target)) == sorted(
+        [first_ds, second_ds]
+    )
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-349")
+@pytest.mark.parametrize("first", ["emergency", "ordinary"])
+async def test_an_emergency_grant_and_an_ordinary_one_do_not_block_each_other_yet(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+    first: str,
+) -> None:
+    """FR-345 (2026-12-14): the duplicate rule is between ordinary assignments. A live
+    emergency grant does not block an identical ordinary one through the route, and the one
+    writer stores an emergency grant beside a live identical ordinary one. Both rows are live.
+    Pinned as it is today, so the emergency grant's own rule (#1980) changes it on purpose."""
+    target = await _member(workspace_id)
+    role_id = await _role_id(workspace_id, "approver")
+
+    async def emergency() -> None:
+        async with database.session() as session, session.begin():
+            await rbac.store_role_assignment(
+                session,
+                workspace_id=workspace_id,
+                principal_kind="user",
+                principal_id=target,
+                role_id=role_id,
+                scope_type=ScopeType.WORKSPACE,
+                scope_id=None,
+                granted_by=new_uuid7(),
+                expires_at=func.now() + timedelta(hours=1),
+                reason="pinned overlap",
+                break_glass=True,
+            )
+
+    if first == "emergency":
+        await emergency()
+        response = client.post(URL, json=_body(target), headers=admin_headers)
+        assert response.status_code == 201, response.text
+    else:
+        response = client.post(URL, json=_body(target), headers=admin_headers)
+        assert response.status_code == 201, response.text
+        await emergency()
+    rows = await _rows(database, workspace_id, target)
+    assert sorted(r.break_glass for r in rows) == [False, True]
+    assert all(r.revoked_at is None for r in rows)
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-349")
+@pytest.mark.parametrize(
+    ("expiry", "live"),
+    [
+        pytest.param(timedelta(0), False, id="expires-at-the-transactions-time"),
+        pytest.param(timedelta(microseconds=1), True, id="expires-one-microsecond-later"),
+    ],
+)
+async def test_the_duplicate_rule_and_the_permission_read_share_the_transactions_time(
+    database: Database,
+    workspace_id: UUID,
+    expiry: timedelta,
+    live: bool,
+) -> None:
+    """FR-345 (2026-12-14): an assignment is live when its expiry is after the transaction's
+    time, `now()`, the time the transaction's rows are stamped with. In one transaction, a grant
+    that expires exactly at `now()` is not live for the duplicate rule (an identical grant is
+    stored) nor for either permission read; one that expires a microsecond later is live for
+    all three. The transaction is rolled back."""
+    target = await _member(workspace_id)
+    role_id = await _role_id(workspace_id, "approver")
+    subject = Principal(kind=ActorKind.USER, id=target, display="clock@insurer.example")
+
+    async def store(expires_at: Any) -> None:
+        await rbac.store_role_assignment(
+            session,
+            workspace_id=workspace_id,
+            principal_kind="user",
+            principal_id=target,
+            role_id=role_id,
+            scope_type=ScopeType.WORKSPACE,
+            scope_id=None,
+            granted_by=new_uuid7(),
+            expires_at=expires_at,
+        )
+
+    async with database.session() as session:
+        transaction = await session.begin()
+        try:
+            await store(func.now() + expiry)
+            held = await rbac.effective_permissions(
+                session, workspace_id=workspace_id, principal=subject
+            )
+            anywhere = await rbac.holds_anywhere(
+                session,
+                workspace_id=workspace_id,
+                principal=subject,
+                permission=Permission.APPROVAL_DECIDE,
+            )
+            if live:
+                with pytest.raises(PlatformError) as refusal:
+                    await store(None)
+                assert refusal.value.code == "ROLE_ALREADY_ASSIGNED"
+            else:
+                await store(None)  # not a duplicate: the first grant is not live
+        finally:
+            await transaction.rollback()
+    assert (Permission.APPROVAL_DECIDE in held) is live
+    assert anywhere is live
+
+
+# -- the role's workspace and a granter who holds the permission only at a scope --------------
+
+
+@pytest.mark.req("FR-345")
+async def test_a_role_of_another_workspace_is_a_404_and_nothing_is_written(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+) -> None:
+    """FR-345 (2026-12-07): the role is looked up in the caller's workspace only. A custom role
+    that exists only in another workspace answers 404 "Role not found", the same as a slug that
+    names nothing, and nothing is written."""
+    other = await _other_workspace()
+    slug = f"ra_other_{new_uuid7().hex[-8:]}"
+
+    async def seed(session: AsyncSession) -> None:
+        session.add(RoleRow(workspace_id=other, slug=slug, permissions=["approval:decide"]))
+
+    await seed_as_owner(seed)
+    target = await _member(workspace_id)
+    before = await _written(database, [workspace_id, other], [target])
+
+    elsewhere = client.post(URL, json=_body(target, role=slug), headers=admin_headers)
+    nowhere = client.post(URL, json=_body(target, role="ra_no_such_role"), headers=admin_headers)
+    assert (elsewhere.status_code, nowhere.status_code) == (404, 404), elsewhere.text
+    assert elsewhere.json()["title"] == nowhere.json()["title"] == "Role not found"
+    assert await _written(database, [workspace_id, other], [target]) == before
+
+
+@pytest.mark.req("FR-345")
+@pytest.mark.req("FR-348")
+@pytest.mark.parametrize("where", ["workspace", "the-same-dataset"])
+async def test_admin_held_only_at_a_dataset_cannot_assign_a_role(
+    client: TestClient,  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+    grant: Any,
+    where: str,
+) -> None:
+    """FR-345 (2026-10-22): the route's permission check names no resource, so
+    `admin:manage_roles` held only at a scope does not admit the caller, not even for an
+    assignment at that same scope. 403 `PERMISSION_DENIED`, nothing written. The route can now
+    make such a scoped Admin, so this is pinned on the route itself."""
+    dataset_id = await _dataset(workspace_id)
+    headers = await _user_headers(grant, workspace_id, "analyst")
+    caller = Principal(
+        kind=ActorKind.USER,
+        id=UUID(headers[DEV_PRINCIPAL_HEADER]),
+        display="scoped-admin@insurer.example",
+    )
+    await _grant_directly(
+        database, workspace_id, caller, "admin", scope_type=ScopeType.DATASET, scope_id=dataset_id
+    )
+    target = await _member(workspace_id)
+    body = (
+        _body(target)
+        if where == "workspace"
+        else _body(target, scope_type="dataset", scope_id=str(dataset_id))
+    )
+    before = await _written(database, [workspace_id], [target])
+
+    response = client.post(URL, json=body, headers=headers)
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "PERMISSION_DENIED"
+    assert await _written(database, [workspace_id], [target]) == before
+
+
+# -- the race ------------------------------------------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -785,7 +993,7 @@ async def test_two_concurrent_identical_assignments_store_one_row(
     workspace_id: UUID,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """T10 (7068287904): two identical requests at once give exactly one 201, one 409
+    """#1494, comment 7068287904: two identical requests at once give exactly one 201, one 409
     `ROLE_ALREADY_ASSIGNED`, one row and one event.
 
     The window is widened without naming the writer's internals: a flush that carries a new
@@ -816,7 +1024,7 @@ async def test_two_concurrent_identical_assignments_store_one_row(
     assert len(await _granted_events(database, workspace_id)) == 1
 
 
-# -- T11, T12: what the assignment confers ------------------------------------------------------
+# -- what the assignment confers ------------------------------------------------------
 
 
 @pytest.mark.req("FR-345")
@@ -826,7 +1034,7 @@ async def test_an_assignment_made_by_the_route_confers_its_permissions_only_on_i
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T11 (control): `effective_permissions` with Environment A's resource includes the role's
+    """A control: `effective_permissions` with Environment A's resource includes the role's
     permissions; with Environment B's, and with no resource, it does not."""
     target = await _member(workspace_id)
     env_a = await _environment_id(database, "uat")
@@ -867,7 +1075,7 @@ async def test_an_approver_assigned_at_one_environment_by_the_route_still_cannot
     database: Database,
     workspace_id: UUID,
 ) -> None:
-    """T12: FR-345's precondition holds after the route lands. A principal holding
+    """FR-345's precondition holds after the route lands. A principal holding
     `approver` only at Environment A, assigned through the route, with no workspace-wide
     `approval:decide`, is refused 403 `PERMISSION_DENIED` on A's deployment approval: the
     permission check's refusal, naming no resource, and nothing recorded.

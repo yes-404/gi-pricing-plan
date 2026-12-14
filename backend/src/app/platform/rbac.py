@@ -25,11 +25,11 @@ import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, func, or_, select, text
+from sqlalchemy import ColumnElement, and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -189,6 +189,17 @@ async def seed_builtin_roles(session: AsyncSession, workspace_id: UUID) -> list[
     return created
 
 
+def _live() -> ColumnElement[bool]:
+    """A role assignment is live when it is not revoked and its expiry, if any, is after the
+    transaction's time (FR-345, FR-349). `now()` is the time the transaction's rows and events
+    are stamped with, so the permission read, the duplicate rule and the writers read one clock:
+    an assignment expiring exactly at that time is not live."""
+    return and_(
+        RoleAssignmentRow.revoked_at.is_(None),
+        or_(RoleAssignmentRow.expires_at.is_(None), RoleAssignmentRow.expires_at > func.now()),
+    )
+
+
 async def effective_permissions(
     session: AsyncSession,
     *,
@@ -227,7 +238,6 @@ async def effective_permissions(
         # credential's own grants count.
         return frozenset(Permission(p) for p in credential_permissions)
 
-    now = datetime.now(UTC)
     rows = (
         await session.execute(
             select(RoleAssignmentRow, RoleRow)
@@ -240,15 +250,13 @@ async def effective_permissions(
             .where(
                 RoleAssignmentRow.workspace_id == workspace_id,
                 RoleAssignmentRow.principal_id == principal.id,
-                RoleAssignmentRow.revoked_at.is_(None),
+                _live(),
             )
         )
     ).all()
 
     granted: set[Permission] = set()
     for assignment, role in rows:
-        if assignment.expires_at is not None and assignment.expires_at <= now:
-            continue  # an expired grant is not a grant (FR-349)
         if not _covers(assignment, resource):
             continue
         granted |= {Permission(p) for p in role.permissions}
@@ -294,7 +302,6 @@ async def holds_anywhere(
     if principal.id is None or principal.kind is ActorKind.SERVICE_ACCOUNT:
         return False  # a Service Account holds no role (FR-347, FR-389)
 
-    now = datetime.now(UTC)
     rows = (
         await session.execute(
             select(RoleAssignmentRow, RoleRow)
@@ -307,15 +314,11 @@ async def holds_anywhere(
             .where(
                 RoleAssignmentRow.workspace_id == workspace_id,
                 RoleAssignmentRow.principal_id == principal.id,
-                RoleAssignmentRow.revoked_at.is_(None),
+                _live(),
             )
         )
     ).all()
-    return any(
-        permission.value in role.permissions
-        and (assignment.expires_at is None or assignment.expires_at > now)
-        for assignment, role in rows
-    )
+    return any(permission.value in role.permissions for _assignment, role in rows)
 
 
 async def has_permission(
@@ -637,13 +640,15 @@ async def store_role_assignment(
     1. a transaction-scoped advisory lock on the assignment's identity, so two concurrent
        writers of the same identity are serialised and the second reads the first's row;
     2. for an ordinary grant, the live-duplicate read: an identical row with `break_glass`
-       false that is not revoked and not past its expiry on the database's clock (`now()`, not
-       this process's) refuses the write with 409 `ROLE_ALREADY_ASSIGNED`, naming nothing the
+       false that is live at the transaction's time (`_live`, the one fragment the permission
+       read uses too) refuses the write with 409 `ROLE_ALREADY_ASSIGNED`, naming nothing the
        caller did not send;
     3. the insert, flushed.
 
-    An emergency grant (`break_glass` true) takes the lock and makes no duplicate check here:
-    its own rule (`BREAK_GLASS_ALREADY_ACTIVE`, #1980) is a separate change.
+    The rule is between ordinary assignments (FR-345): an emergency grant (`break_glass` true)
+    takes the lock and makes no duplicate check, and a live emergency grant does not block an
+    ordinary one. The emergency grant's own rule (`BREAK_GLASS_ALREADY_ACTIVE`, #1980) is a
+    separate change.
 
     `expires_at` is a timestamp or a SQL expression (an emergency grant's expiry is computed by
     the database in the insert). Every refusal the caller owes (permission, self-grant,
@@ -662,11 +667,7 @@ async def store_role_assignment(
                     RoleAssignmentRow.scope_type == scope_type.value,
                     RoleAssignmentRow.scope_id.is_not_distinct_from(scope_id),
                     RoleAssignmentRow.break_glass.is_(False),
-                    RoleAssignmentRow.revoked_at.is_(None),
-                    or_(
-                        RoleAssignmentRow.expires_at.is_(None),
-                        RoleAssignmentRow.expires_at > func.now(),
-                    ),
+                    _live(),
                 )
                 .limit(1)
             )
