@@ -71,6 +71,27 @@ def test_a_mismatch_exits_one_and_prints_its_rule_ref_and_detail() -> None:
 
 
 @pytest.mark.req("FR-2163")
+def test_an_assignment_mismatch_exits_one_and_the_line_counts_the_assignments() -> None:
+    """RA1 is a mismatch like any other (ADR-2162 point 2), and the workspace's line carries how
+    many assignments the run checked and how many of them are seeded rows it left out."""
+    import dataclasses
+
+    from app.platform.reconcile import Mismatch
+
+    script = _load()
+    report = dataclasses.replace(  # type: ignore[type-var]
+        _report(mismatches=(Mismatch("RA1", "role_assignment:x", "no grant event"),)),
+        assignments_checked=3,
+        assignments_seeded=2,
+    )
+    lines, code = script.render([report])
+    assert code == 1
+    line = json.loads(lines[0])
+    assert (line["assignments_checked"], line["assignments_seeded"]) == (3, 2)
+    assert line["mismatches"][0]["rule"] == "RA1"
+
+
+@pytest.mark.req("FR-2163")
 def test_a_legacy_mismatch_is_marked_and_the_exit_stays_one() -> None:
     script = _load()
     lines, code = script.render([_report(mismatches=(_mismatch(legacy=True),))])

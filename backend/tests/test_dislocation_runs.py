@@ -557,7 +557,7 @@ async def _caller_with(
     caller = uuid4()
     async def _seed(session):
         role = RoleRow(
-            workspace_id=workspace_id, slug=f"narrow-{uuid4().hex[:6]}",
+            workspace_id=workspace_id, slug=f"narrow_{uuid4().hex[:6]}",
             description=", ".join(permissions), permissions=permissions, builtin=False,
         )
         session.add(role)
@@ -565,6 +565,7 @@ async def _caller_with(
         session.add(RoleAssignmentRow(
             workspace_id=workspace_id, principal_kind="user", principal_id=caller,
             role_id=role.id, scope_type=ScopeType.WORKSPACE.value,
+            seeded=True,
         ))
         session.add(WorkspaceMemberRow(user_id=caller, workspace_id=workspace_id))
     await seed_as_owner(_seed)

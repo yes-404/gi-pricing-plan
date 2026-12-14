@@ -226,6 +226,153 @@ def test_r3_an_event_with_the_decision_id_but_another_entity_ref() -> None:
 # -- a malformed event does not end the run (S3) ----------------------------------------------
 
 
+# -- RA1 and RA2: role assignments (ADR-2196) ----------------------------------------------------
+#
+# The shapes are reached through `rc.` at call time, so this module still imports where they are
+# absent and only these tests fail there.
+
+GRANTER, GRANTEE = uuid4(), uuid4()
+ROLE_SLUG = "approver"
+
+
+def _assignment(**changes: object) -> Any:
+    """A workspace-wide assignment `grant_role` wrote, by GRANTER to GRANTEE."""
+    row = rc.AssignmentState(
+        id=uuid4(),
+        principal_id=GRANTEE,
+        role=ROLE_SLUG,
+        scope_type="workspace",
+        scope_id=None,
+        granted_by=GRANTER,
+        seeded=False,
+        break_glass=False,
+    )
+    return replace(row, **changes)
+
+
+def _grant_event(sequence: int, assignment: Any, *, with_id: bool = True) -> EventState:
+    """The event `grant_role` (or `grant_break_glass`) writes for `assignment`; without its id,
+    as an event written before the events carried one."""
+    after: dict[str, Any] = {
+        "principal_id": str(assignment.principal_id),
+        "role": assignment.role,
+        "scope_type": assignment.scope_type,
+        "scope_id": str(assignment.scope_id) if assignment.scope_id else None,
+    }
+    if assignment.break_glass:
+        after = {
+            "principal_id": after["principal_id"],
+            "role": assignment.role,
+            "break_glass": True,
+        }
+    if with_id:
+        after["assignment_id"] = str(assignment.id)
+    action = "break_glass.granted" if assignment.break_glass else "role_assignment.granted"
+    return EventState(
+        sequence, _t(sequence), action, f"role:{assignment.role}@1", assignment.granted_by, after
+    )
+
+
+def _with_assignments(*assignments: Any, events: tuple[EventState, ...] = ()) -> WorkspaceData:
+    return replace(_reconciled(), assignments=assignments, events=(*_reconciled().events, *events))
+
+
+def _ra(mismatches: list[rc.Mismatch]) -> list[tuple[str, str]]:
+    return [(m.rule, m.ref) for m in mismatches if m.rule.startswith("RA")]
+
+
+@pytest.mark.req("FR-2163")
+def test_ra_an_assignment_with_its_grant_event_is_clean() -> None:
+    """T-D3. An assignment and an emergency grant, each with the event naming its id."""
+    granted = _assignment()
+    emergency = _assignment(break_glass=True)
+    data = _with_assignments(
+        granted, emergency, events=(_grant_event(10, granted), _grant_event(11, emergency))
+    )
+    assert reconcile_data(data) == []
+
+
+@pytest.mark.req("FR-2163")
+def test_ra1_an_assignment_with_no_grant_event() -> None:
+    """T-D1. Reported by the assignment's id, never legacy, never matched by time."""
+    row = _assignment()
+    mismatches = reconcile_data(_with_assignments(row))
+    assert _ra(mismatches) == [("RA1", f"role_assignment:{row.id}")]
+    assert [m.legacy for m in mismatches] == [False]
+
+
+@pytest.mark.req("FR-2163")
+def test_ra1_is_not_legacy_even_with_chain_evidence_before_the_cut_over() -> None:
+    """An event naming the assignment's reference, placed before the workspace's first decision
+    event that carries its ids, is the evidence that makes another rule's mismatch legacy. RA1's
+    stays not legacy: the rule is in `_NEVER_LEGACY`, which this test is the control of."""
+    row = _assignment()
+    ref = f"role_assignment:{row.id}"
+    early = EventState(0, _t(0), "role_assignment.noted", ref, GRANTER, {})
+    data = _with_assignments(row)
+    data = replace(data, events=(early, *data.events))
+    # The setup is in the legacy zone: a rule outside `_NEVER_LEGACY` is marked legacy there.
+    assert [m.legacy for m in rc._mark_legacy(data, [rc.Mismatch("R1", ref, "control")])] == [True]
+    found = [m for m in reconcile_data(data) if m.rule.startswith("RA")]
+    assert [(m.rule, m.ref, m.legacy) for m in found] == [("RA1", ref, False)]
+
+
+@pytest.mark.req("FR-2163")
+def test_ra1_an_event_naming_another_assignment_does_not_match() -> None:
+    row, other = _assignment(), _assignment()
+    data = _with_assignments(row, events=(_grant_event(10, other),))
+    assert _ra(reconcile_data(data)) == [("RA1", f"role_assignment:{row.id}")]
+
+
+@pytest.mark.req("FR-2163")
+def test_ra1_an_earlier_event_without_the_id_matches_by_principal_role_scope_and_actor() -> None:
+    """T-D3. An event written before the events carried the assignment's id matches by the
+    tuple; one with another actor, role or scope does not."""
+    row = _assignment()
+    earlier = _grant_event(10, row, with_id=False)
+    assert reconcile_data(_with_assignments(row, events=(earlier,))) == []
+    for changed in (
+        {"granted_by": OTHER},
+        {"role": "deployer"},
+        {"scope_type": "dataset", "scope_id": uuid4()},
+        {"break_glass": True},
+    ):
+        event = _grant_event(10, replace(row, **changed), with_id=False)  # type: ignore[arg-type]
+        assert _ra(reconcile_data(_with_assignments(row, events=(event,)))) == [
+            ("RA1", f"role_assignment:{row.id}")
+        ], changed
+
+
+@pytest.mark.req("FR-2163")
+def test_ra1_two_identical_assignments_need_two_events() -> None:
+    """T-D3. An event matched by the tuple is consumed by one row. The two rows are alike in
+    everything the tuple reads, so which of them is reported is not fixed: exactly one is."""
+    first, second = _assignment(), _assignment()
+    data = _with_assignments(first, second, events=(_grant_event(10, first, with_id=False),))
+    found = _ra(reconcile_data(data))
+    assert len(found) == 1, found
+    assert found[0] in {
+        ("RA1", f"role_assignment:{first.id}"),
+        ("RA1", f"role_assignment:{second.id}"),
+    }
+
+
+@pytest.mark.req("FR-2163")
+def test_ra1_leaves_out_a_seeded_assignment() -> None:
+    """Q2. A seeded row has no grant event by design: it is not reported, and it is counted."""
+    seeded = _assignment(granted_by=None, seeded=True)
+    data = _with_assignments(seeded)
+    assert reconcile_data(data) == []
+    assert rc.seeded_assignments(data) == 1
+
+
+@pytest.mark.req("FR-2163")
+def test_ra2_an_assignment_neither_seeded_nor_granted() -> None:
+    """T-D2. Only a database written around the provenance check holds one."""
+    row = _assignment(granted_by=None)
+    assert ("RA2", f"role_assignment:{row.id}") in _ra(reconcile_data(_with_assignments(row)))
+
+
 def _validation_error() -> Exception:
     try:
         Principal.model_validate({})

@@ -402,6 +402,8 @@ async def grant_demo_principals(database: Any, workspace_id: UUID) -> dict[str, 
                             workspace_id=workspace_id, principal_kind="user",
                             principal_id=user_id, role_id=role.id,
                             scope_type=ScopeType.WORKSPACE.value,
+                            # Written by the seed, as the owner (ADR-2196).
+                            seeded=True,
                         )
                     )
             principals[name] = Principal(kind=ActorKind.USER, id=user_id, display=display)

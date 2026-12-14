@@ -60,6 +60,7 @@ async def _with_role(database: Database, workspace_id, principal: Principal, rol
                 principal_id=principal.id,
                 role_id=row.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
     await seed_as_owner(_seed)
