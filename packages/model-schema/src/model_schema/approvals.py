@@ -178,6 +178,12 @@ DEFAULT_APPROXIMATION_DEVIATION: Final = ApproximationDeviation(
 )
 
 
+#: The most items a policy entry's checklist lists and the most answers a submission carries
+#: (`06` FR-352, 2026-12-14). A bound of the shape, so a list's cost is bounded before any check
+#: reads it.
+CHECKLIST_MAX_ITEMS: Final = 100
+
+
 class ChecklistItem(BaseModel):
     """One item of a policy entry's checklist (`06` FR-352; the checklist limb, decided 2026-12-07).
 
@@ -225,10 +231,11 @@ class ApprovalPolicyEntry(BaseModel):
 
     checklist: tuple[ChecklistItem, ...] = Field(
         default=(),
+        max_length=CHECKLIST_MAX_ITEMS,
         description=(
-            "FR-352's checklist for this artifact type: each item a key and a label. A "
-            "submission must answer every key with `checked: true`; a missing or unchecked "
-            "key is refused, naming the key. Empty by default, which asks nothing."
+            "FR-352's checklist for this artifact type: each item a key and a label, at most "
+            "100 items. A submission must answer every key with `checked: true`; a missing or "
+            "unchecked key is refused, naming the key. Empty by default, which asks nothing."
         ),
     )
 
@@ -505,9 +512,10 @@ class ApprovalSubmission(BaseModel):
     environment: str | None = None
     checklist: tuple[ChecklistAnswer, ...] = Field(
         default=(),
+        max_length=CHECKLIST_MAX_ITEMS,
         description=(
-            "The answers to the policy entry's checklist, by key (FR-352). An entry that "
-            "lists no items needs none."
+            "The answers to the policy entry's checklist, by key (FR-352), at most 100. An "
+            "entry that lists no items needs none."
         ),
     )
 

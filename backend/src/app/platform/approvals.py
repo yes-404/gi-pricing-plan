@@ -22,6 +22,7 @@ service could forget:
 from __future__ import annotations
 
 import sys
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -403,14 +404,15 @@ def _checklist_refusal(entry: ApprovalPolicyEntry, answers: Sequence[ChecklistAn
     would otherwise be the reader's guess.
     """
     keys = [answer.key for answer in answers]
-    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    repeated = sorted(key for key, n in Counter(keys).items() if n > 1)
+    repeated_keys = set(repeated)
     checked = {answer.key for answer in answers if answer.checked}
     answered = set(keys)
     missing = [item.key for item in entry.checklist if item.key not in answered]
     unchecked = [
         item.key
         for item in entry.checklist
-        if item.key in answered and item.key not in checked and item.key not in repeated
+        if item.key in answered and item.key not in checked and item.key not in repeated_keys
     ]
     if not repeated and not missing and not unchecked:
         return
