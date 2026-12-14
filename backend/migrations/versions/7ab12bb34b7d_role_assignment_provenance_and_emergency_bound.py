@@ -116,6 +116,32 @@ def _refused_rows() -> list[str]:
     return refused
 
 
+#: The most marked rows the upgrade lists for one workspace; the count is always printed whole.
+LISTED_PER_WORKSPACE = 50
+
+
+def _marked_report(rows: Sequence[Sequence[object]]) -> list[str]:
+    """The upgrade's list of the rows it marks seeded, as lines: per workspace, the count and each
+    row's role and principal ids, sorted, the first `LISTED_PER_WORKSPACE` only, with a note when
+    there are more. The upgrade cannot tell a row the seed wrote from a row written directly
+    before provenance existed: the list is what an operator checks against the seed's rows."""
+    by_workspace: dict[str, list[tuple[str, str]]] = {}
+    for workspace_id, role_id, principal_id in rows:
+        by_workspace.setdefault(str(workspace_id), []).append((str(role_id), str(principal_id)))
+    lines = []
+    for workspace_id, marked in sorted(by_workspace.items()):
+        marked.sort()
+        head = f"workspace {workspace_id}: {len(marked)} row(s) marked seeded"
+        if len(marked) > LISTED_PER_WORKSPACE:
+            head += f"; the first {LISTED_PER_WORKSPACE} are listed"
+        lines.append(head)
+        lines.extend(
+            f"  role {role} principal {principal}"
+            for role, principal in marked[:LISTED_PER_WORKSPACE]
+        )
+    return lines
+
+
 def upgrade() -> None:
     refused = _refused_rows()
     if refused:
@@ -127,10 +153,19 @@ def upgrade() -> None:
         "role_assignments",
         sa.Column("seeded", sa.Boolean(), server_default=sa.false(), nullable=False),
     )
-    marked = op.get_bind().execute(
-        sa.text(f"UPDATE role_assignments SET seeded = true WHERE {SEEDED_BY_BACKFILL}")
-    ).rowcount
-    print(f"role_assignments marked seeded: {marked}")
+    marked = (
+        op.get_bind()
+        .execute(
+            sa.text(
+                f"UPDATE role_assignments SET seeded = true WHERE {SEEDED_BY_BACKFILL} "
+                "RETURNING workspace_id, role_id, principal_id"
+            )
+        )
+        .all()
+    )
+    print(f"role_assignments marked seeded: {len(marked)}")
+    for line in _marked_report(marked):
+        print(line)
     op.create_check_constraint(op.f(PROVENANCE_CHECK), "role_assignments", PROVENANCE)
     op.create_check_constraint(op.f(BOUND_CHECK), "role_assignments", BOUND)
     op.create_check_constraint(op.f(SLUG_CHECK), "roles", SLUG)
