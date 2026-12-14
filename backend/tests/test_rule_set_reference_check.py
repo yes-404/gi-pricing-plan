@@ -136,6 +136,7 @@ async def world(
                 role_id=role.id,
                 scope_type=ScopeType.DATASET.value,
                 scope_id=w.dataset_id["x"],
+                seeded=True,
             )
         )
 
@@ -224,6 +225,7 @@ async def test_a_reference_the_caller_can_read_but_not_write_is_accepted(
                     role_id=roles[slug],
                     scope_type=ScopeType.DATASET.value,
                     scope_id=world.dataset_id[dataset],
+                    seeded=True,
                 )
             )
 
@@ -257,7 +259,7 @@ async def test_a_reference_whose_dataset_the_caller_holds_other_read_permissions
         ).scalar_one()
         other_reads = RoleRow(
             workspace_id=workspace_id,
-            slug="other-reads",
+            slug="other_reads",
             permissions=["model:read", "rating:read", "audit:read", "job:read", "settings:read"],
         )
         session.add(other_reads)
@@ -271,6 +273,7 @@ async def test_a_reference_whose_dataset_the_caller_holds_other_read_permissions
                     role_id=role_id,
                     scope_type=ScopeType.DATASET.value,
                     scope_id=world.dataset_id[dataset],
+                    seeded=True,
                 )
             )
 

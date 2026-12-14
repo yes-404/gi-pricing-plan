@@ -45,6 +45,20 @@ event (by sequence, never by timestamp) is marked `legacy`; it is reported and c
 other (nothing is silenced). An R5 mismatch is never legacy: a deployment is not an event a
 cut-over can place it before. A workspace with no id-carrying decision event has no cut-over:
 nothing in it is legacy. Rule 6 of the issue (anchors, FR-373) is deferred to #1919.
+
+Two rules cover role assignments (ADR-2196, which extends ADR-2162 to them):
+
+* **RA1** — every role assignment that is not a seeded row has a matching grant event
+  (`role_assignment.granted`, `break_glass.granted`). An event that carries `assignment_id`
+  matches that row only; an earlier one matches by principal, role, scope, actor and whether it
+  is an emergency grant, one event per row, in chain order. A seeded row is written by the seed,
+  as the owner, with no event by design: it is left out and counted.
+* **RA2** — every role assignment is a seeded row or has a granter. The database refuses such a
+  row (`ck_role_assignments_seeded_or_granted`), so only a database written around that check
+  holds one.
+
+An RA1 or RA2 mismatch is never legacy: an assignment has no chain sequence of its own, and
+legacy is placed by sequence only.
 """
 
 from __future__ import annotations
@@ -70,6 +84,8 @@ from app.db.models import (
     ModelRow,
     PerilStructureRow,
     RatingVersionRow,
+    RoleAssignmentRow,
+    RoleRow,
     ValidationRuleRow,
     ValidationRuleSetRow,
     WorkspaceRow,
@@ -88,7 +104,9 @@ from model_schema.rating import VALID_RATING_VERSION_TRANSITIONS
 
 __all__ = [
     "COVERED_TABLES",
+    "GRANT_ACTIONS",
     "ArtifactState",
+    "AssignmentState",
     "DecisionState",
     "DeploymentState",
     "EventState",
@@ -101,6 +119,7 @@ __all__ = [
     "load_workspace_data",
     "reconcile",
     "reconcile_data",
+    "seeded_assignments",
     "unwritten_states",
     "workspace_ids",
 ]
@@ -112,6 +131,11 @@ DECISION_ACTIONS: Final[Mapping[str, str]] = {
 #: What a malformed stored row raises while it is read or its rules run.
 _UNREADABLE: Final = (ValueError, TypeError, AttributeError, KeyError, OverflowError)
 SUBMITTED_ACTION: Final = "approval_request.submitted"
+#: The events that record a role assignment's grant, by whether it is an emergency grant.
+GRANT_ACTIONS: Final[Mapping[bool, str]] = {
+    False: "role_assignment.granted",
+    True: "break_glass.granted",
+}
 #: The events that record a deployment: a deploy writes `deployment.created`, a rollback
 #: (FR-269) `deployment.rolled_back`; the new deployment's id is `after["id"]` in both.
 DEPLOYMENT_ACTIONS: Final = frozenset({"deployment.created", "deployment.rolled_back"})
@@ -280,12 +304,25 @@ class DeploymentState:
 
 
 @dataclass(frozen=True)
+class AssignmentState:
+    id: UUID
+    principal_id: UUID
+    role: str  # the role's slug, as the grant event names it
+    scope_type: str
+    scope_id: UUID | None
+    granted_by: UUID | None
+    seeded: bool
+    break_glass: bool
+
+
+@dataclass(frozen=True)
 class WorkspaceData:
     artifacts: tuple[ArtifactState, ...] = ()
     requests: tuple[RequestState, ...] = ()
     decisions: tuple[DecisionState, ...] = ()
     events: tuple[EventState, ...] = ()
     deployments: tuple[DeploymentState, ...] = ()
+    assignments: tuple[AssignmentState, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -307,6 +344,9 @@ class WorkspaceReport:
     mismatches: tuple[Mismatch, ...] = ()
     chain_detail: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    assignments_checked: int = 0
+    #: The seeded rows RA1 left out (ADR-2196).
+    assignments_seeded: int = 0
 
 
 # -- the rules ------------------------------------------------------------------------------
@@ -608,6 +648,72 @@ def _r5(data: WorkspaceData, upstream: Collection[Mismatch]) -> list[Mismatch]:
     return found
 
 
+def _grant_key(
+    principal_id: Any,
+    role: Any,
+    scope_type: Any,
+    scope_id: Any,
+    actor: UUID | None,
+    emergency: bool,
+) -> tuple[str, str, str, str, str, bool]:
+    return (str(principal_id), str(role), str(scope_type), str(scope_id), str(actor), emergency)
+
+
+def _ra(data: WorkspaceData) -> list[Mismatch]:
+    """RA1 and RA2 over the workspace's role assignments."""
+    found: list[Mismatch] = []
+    by_id: dict[str, int] = defaultdict(int)
+    pool: dict[tuple[str, str, str, str, str, bool], int] = defaultdict(int)
+    emergency_of = {action: emergency for emergency, action in GRANT_ACTIONS.items()}
+    for event in sorted(data.events, key=lambda e: e.sequence):
+        if event.action not in emergency_of:
+            continue
+        after = event.after or {}
+        if after.get("assignment_id") is not None:
+            by_id[str(after["assignment_id"])] += 1
+            continue
+        emergency = emergency_of[event.action]
+        pool[
+            _grant_key(
+                after.get("principal_id"),
+                after.get("role"),
+                "workspace" if emergency else after.get("scope_type"),
+                None if emergency else after.get("scope_id"),
+                event.actor_id,
+                emergency,
+            )
+        ] += 1
+
+    for row in sorted(data.assignments, key=lambda a: str(a.id)):
+        ref = f"role_assignment:{row.id}"
+        if not row.seeded and row.granted_by is None:
+            found.append(
+                Mismatch("RA2", ref, "role assignment has no granter and is not a seeded row")
+            )
+        if row.seeded:
+            continue
+        if by_id[str(row.id)]:
+            continue
+        key = _grant_key(
+            row.principal_id,
+            row.role,
+            row.scope_type,
+            row.scope_id,
+            row.granted_by,
+            row.break_glass,
+        )
+        if pool[key]:
+            pool[key] -= 1
+            continue
+        found.append(Mismatch("RA1", ref, "role assignment has no grant event"))
+    return found
+
+
+def seeded_assignments(data: WorkspaceData) -> int:
+    """How many of the workspace's assignments are seeded rows, which RA1 leaves out."""
+    return sum(1 for row in data.assignments if row.seeded)
+
+
 def _mark_legacy(data: WorkspaceData, mismatches: list[Mismatch]) -> list[Mismatch]:
     """Mark a mismatch `legacy` by chain sequence, never by a timestamp.
 
@@ -633,16 +739,26 @@ def _mark_legacy(data: WorkspaceData, mismatches: list[Mismatch]) -> list[Mismat
     out: list[Mismatch] = []
     for m in mismatches:
         last = latest.get(m.ref)
-        legacy = m.rule != "R5" and first_new is not None and last is not None and last < first_new
+        legacy = (
+            m.rule not in _NEVER_LEGACY
+            and first_new is not None
+            and last is not None
+            and last < first_new
+        )
         out.append(Mismatch(m.rule, m.ref, m.detail, legacy))
     return out
 
 
+#: The rules whose subject no cut-over of decision events places: R5's is a deployment, RA1's
+#: and RA2's a role assignment.
+_NEVER_LEGACY: Final = frozenset({"R5", "RA1", "RA2"})
+
+
 def reconcile_data(data: WorkspaceData) -> list[Mismatch]:
-    """Every mismatch of R1 to R5 in one workspace's rows; R5's first."""
+    """Every mismatch of R1 to R5, RA1 and RA2 in one workspace's rows; R5's first."""
     r3, matched = _match_decisions(data)
     upstream = [*_r1(data), *_r2(data), *r3, *_r4(data, matched)]
-    return _mark_legacy(data, [*_r5(data, upstream), *upstream])
+    return _mark_legacy(data, [*_r5(data, upstream), *upstream, *_ra(data)])
 
 
 # -- the database edge ------------------------------------------------------------------------
@@ -735,23 +851,50 @@ async def load_workspace_data(session: AsyncSession, workspace_id: UUID) -> Work
                 None if request is None else request.status,
             )
         )
-    return WorkspaceData(tuple(artifacts), requests, decisions, events, tuple(deployments))
+    assignments = tuple(
+        AssignmentState(
+            a.id,
+            a.principal_id,
+            slug,
+            a.scope_type,
+            a.scope_id,
+            a.granted_by,
+            a.seeded,
+            a.break_glass,
+        )
+        for a, slug in (
+            await session.execute(
+                select(RoleAssignmentRow, RoleRow.slug)
+                .join(
+                    RoleRow,
+                    (RoleRow.id == RoleAssignmentRow.role_id)
+                    & (RoleRow.workspace_id == RoleAssignmentRow.workspace_id),
+                )
+                .where(RoleAssignmentRow.workspace_id == workspace_id)
+            )
+        ).all()
+    )
+    return WorkspaceData(
+        tuple(artifacts), requests, decisions, events, tuple(deployments), assignments
+    )
 
 
 async def workspace_ids(session: AsyncSession) -> tuple[list[UUID], frozenset[UUID]]:
     """Every workspace id the run covers, and which of them have no `workspaces` row.
 
-    The union of `workspaces`, `audit_events.workspace_id` and the `workspace_id` of every
-    `COVERED_TABLES` row class. No foreign key holds a governed row or an event to a
-    `workspaces` row (only `workspace_members` and `workspace_settings` carry one), so an id can
-    be in the chain or on a governed row with no workspace row: one that never had a row, or one
-    whose row was deleted after its events were written. Such an id is reconciled like any
+    The union of `workspaces`, `audit_events.workspace_id`, `role_assignments.workspace_id`
+    (RA1 and RA2) and the `workspace_id` of every `COVERED_TABLES` row class. No foreign key
+    holds a governed row or an event to a `workspaces` row (only `workspace_members` and
+    `workspace_settings` carry one), so an id can be in the chain or on a governed row with no
+    workspace row: one that never had a row, or one whose row was deleted after its events were
+    written. Such an id is reconciled like any
     other and returned in the second value, so the run reports it (FR-2163).
     """
     listed = set((await session.execute(select(WorkspaceRow.id))).scalars())
     seen = set(listed)
     for column in (
         AuditEventRow.workspace_id,
+        RoleAssignmentRow.workspace_id,
         *(row_class.workspace_id for _type, row_class, _slug in COVERED_TABLES.values()),
     ):
         seen.update((await session.execute(select(column).distinct())).scalars())
@@ -784,4 +927,6 @@ async def reconcile(session: AsyncSession, workspace_id: UUID) -> WorkspaceRepor
         artifacts_checked=len(data.artifacts),
         requests_checked=len(data.requests),
         mismatches=mismatches,
+        assignments_checked=len(data.assignments),
+        assignments_seeded=seeded_assignments(data),
     )
