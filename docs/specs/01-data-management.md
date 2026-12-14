@@ -558,7 +558,7 @@ key is one target with several columns.
 2. **Dry-run required** — the rule must execute successfully against at least one existing
    Dataset Version, and the dry-run result is attached to the approval request.
 3. Submitted → `review` → approved by an Approver (never the author).
-4. `approved` rules are immutable; edits create a new rule version needing re-approval. *(Amended 2026-10-05, `RL-1407`: the dry-run report is an approved rule's approval evidence, so it is immutable too. Attaching a new dry-run report to an `approved` rule is refused with `RULE_VERSION_IMMUTABLE` (409); a `draft` or `review` rule's dry run attaches as before. **Superseded 2026-12-14** by the amendment that follows, on the maintainer's ruling: a `review` rule's dry run no longer attaches.)* *(Amended 2026-12-14, on the review of #1495 slice 1, per `06` FR-356: a `review` rule's dry run is refused too, with `RULE_VERSION_IMMUTABLE` (409), at the dry-run route before a job is queued and again at the attach, because its approval request pins its dry-run report. Only a `draft` rule's dry run attaches.)*
+4. `approved` rules are immutable; edits create a new rule version needing re-approval. *(Amended 2026-10-05, `RL-1407`: the dry-run report is an approved rule's approval evidence, so it is immutable too. Attaching a new dry-run report to an `approved` rule is refused with `RULE_VERSION_IMMUTABLE` (409); a `draft` or `review` rule's dry run attaches as before. **Superseded 2026-12-14** by the amendment that follows: a `review` rule's dry run no longer attaches.)* *(Amended 2026-12-14, on the review of #1495 slice 1, per `06` FR-356: a `review` rule's dry run is refused too, with `RULE_VERSION_IMMUTABLE` (409), at the dry-run route before a job is queued and again at the attach, because its approval request pins its dry-run report. Only a `draft` rule's dry run attaches.)*
 5. The `sql` check carries extra controls (**OQ-559, decided 2026-08-14**):
 
    - **Authored by an Admin only** — not by an Analyst or Actuary as in step 1. The
@@ -926,7 +926,7 @@ required this since Phase 0, and the response was the only documented `01` respo
 | `GET` | `/api/v1/dataset-versions/{id}/rejected` | Quarantined rows (paged) (FR-32) | `dataset:read` |
 | `GET` | `/api/v1/validation-rules` | The workspace's rules, cursor-paginated and filterable by `builtin` — §4.4's catalogue and the workspace's own (FR-68) | `dataset:read` |
 | `POST` | `/api/v1/validation-rules` | Create a custom rule → `draft` (FR-50) | `dataset:write` for a declarative check; `admin:manage_settings` instead for a `sql` check (§4.5 step 5) |
-| `POST` | `/api/v1/validation-rules/{id}/dry-run` | **202** Execute against a chosen version | `dataset:write` |
+| `POST` | `/api/v1/validation-rules/{id}/dry-run` | **202** Execute against a chosen version. A rule in `review` or `approved` is refused with `409` `RULE_VERSION_IMMUTABLE` before a job is queued (§4.5 step 4; `06` FR-356) *(added 2026-12-14)* | `dataset:write` |
 | `POST` | `/api/v1/validation-rules/{id}/submit` | Submit for approval | `dataset:write` |
 | `POST` | `/api/v1/validation-rules/{id}/approve` | Approve a rule in review — never its author (§4.5 step 3) | `approval:decide` |
 | `GET` | `/api/v1/datasets/{slug}/rule-set` | Read the Rule Set | `dataset:read` |
