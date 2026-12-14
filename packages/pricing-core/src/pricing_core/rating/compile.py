@@ -33,7 +33,7 @@ from pydantic import (
     model_serializer,
 )
 
-from model_schema.modelling import Banding, Factor, Grouping
+from model_schema.modelling import Banding, Factor, FactorType, Grouping
 from model_schema.perils import PerilComponent, PerilStructure
 from model_schema.rating import (
     AlgorithmOutput,
@@ -1323,6 +1323,74 @@ def check_model_call_columns(
                     )
 
 
+def check_model_call_input_types(
+    algorithm: RatingAlgorithm, resolved_pins: Mapping[str, ResolvedArtifact]
+) -> None:
+    """Refuse a `bool` graph value fed to a model input the model takes as a number (FR-240).
+
+    FR-240's "all types compatible" covers a `model_call`'s inputs: a Boolean scored where the
+    model reads a number would be scored like any number (FR-87). The inputs a pinned model takes
+    as a number are its column Bandings' sources, a GLM identity Factor with a slope term (the
+    term is the bare slug), a GBM feature with no persisted encoding map, and its offset
+    column; the offset model it reads is checked the same way. A producer whose type is not
+    statically known (a lookup, a table) is not refused here: the scoring readers refuse a
+    Boolean whatever reaches them. A `peril_structure_ref` step is checked on each component
+    model. The message names the step, the graph name, the model and its input, never a quote
+    value (NFR-499).
+    """
+    types = _producer_types(algorithm)
+    for step in algorithm.steps:
+        if not isinstance(step, RatingModelCallStep):
+            continue
+        if step.model_ref is not None:
+            models = [step.model_ref]
+        else:
+            assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
+            )
+            models = peril_component_refs(structure)
+        for model_ref in models:
+            numeric = _numeric_inputs(resolved_pins[str(model_ref)])
+            for name, slug in sorted(step.feature_map.items()):
+                if types.get(name) == "bool" and slug in numeric:
+                    _raise_named(
+                        "RATING_TYPE_MISMATCH",
+                        f"step {step.step_id!r}: {name!r} is a bool and feeds {slug!r} of "
+                        f"{model_ref}, which takes a number (FR-87, FR-240)",
+                    )
+
+
+def _numeric_inputs(resolved: ResolvedArtifact) -> set[str]:
+    """The feature slugs (and offset column) a pinned model takes as a number."""
+    fit = resolved.payload.get("fit_result")
+    fit = fit if isinstance(fit, dict) else {}
+    model_type = fit.get("model_type")
+    bandings = {b.id: b for b in resolved.bandings}
+    numeric: set[str] = set()
+    if model_type in GBM_MODEL_TYPES:
+        maps = fit.get("categorical_maps") or {}
+        numeric |= {slug for slug in fit.get("feature_order") or () if slug not in maps}
+    else:
+        terms = {c.get("term") for c in fit.get("coefficients") or () if isinstance(c, dict)}
+        for factor in resolved.factors:
+            if factor.type is FactorType.IDENTITY and factor.slug in terms:
+                numeric.add(factor.slug)
+    for factor in resolved.factors:
+        if factor.type is FactorType.BANDING and factor.banding_id is not None:
+            banding = bandings.get(factor.banding_id)
+            if banding is None or banding.column is not None:
+                numeric.add(factor.slug)
+    offset = (resolved.payload.get("spec") or {}).get("offset") or {}
+    if offset.get("kind") in {"log_column", "column"} and offset.get("column"):
+        numeric.add(str(offset["column"]))
+    if resolved.offset_source is not None:
+        numeric |= _numeric_inputs(resolved.offset_source)
+    return numeric
+
+
 def _produced_names(step: Any) -> list[str]:
     produces = getattr(step, "produces", [])
     return [produces] if isinstance(produces, str) else list(produces)
@@ -1572,6 +1640,7 @@ async def compile_bundle(
         check_model_call_coverage(each, resolved_pins)
         check_model_call_gbm_factors(each, resolved_pins)
         check_model_call_columns(each, resolved_pins)
+        check_model_call_input_types(each, resolved_pins)
         if check_loss_treatment:
             _refuse_loss_treatment_routes(each, payloads)
     if check_loss_treatment:
@@ -1607,6 +1676,7 @@ __all__ = [
     "bundle_hash",
     "check_bundle_loss_treatments",
     "check_model_call_columns",
+    "check_model_call_input_types",
     "check_model_call_coverage",
     "check_model_call_gbm_factors",
     "check_rateable_intent",
