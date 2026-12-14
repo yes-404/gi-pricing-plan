@@ -9,7 +9,7 @@ reads as an empty list: a request written before this revision pinned no evidenc
 column says so rather than inventing ids. `downgrade()` drops the column and touches no other.
 
 Revision ID: b3e5d81c4a27
-Revises: 8c908b2e1376
+Revises: 7ab12bb34b7d
 Create Date: 2026-12-12 12:00:00.000000+00:00
 """
 
@@ -22,7 +22,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision: str = "b3e5d81c4a27"
-down_revision: str | None = "8c908b2e1376"
+down_revision: str | None = "7ab12bb34b7d"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
