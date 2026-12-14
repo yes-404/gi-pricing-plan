@@ -885,7 +885,10 @@ async def test_the_duplicate_rule_and_the_permission_read_share_the_transactions
     stored), for either permission read, or for the approval decision's role check (FR-354);
     one that expires a microsecond later is live for all four. The transaction is rolled back.
     The role check read the application's clock before, which is later than `now()`, so the
-    later case was red there."""
+    later case was red there. The workspace row is seeded here; no fixture of this test creates
+    it."""
+    # The workspace row: this test takes no fixture that creates it.
+    await grant_roles_as_owner(workspace_id, new_uuid7(), workspace=True)
     target = await _member(workspace_id)
     role_id = await _role_id(workspace_id, "approver")
     subject = Principal(kind=ActorKind.USER, id=target, display="clock@insurer.example")
