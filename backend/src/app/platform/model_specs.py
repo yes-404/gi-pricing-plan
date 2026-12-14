@@ -331,6 +331,24 @@ async def validate_spec(
                 ),
             )
         )
+    # A present offset column whose recorded type is Boolean is reported under OFFSET_MISSING too.
+    # The kind's name says "missing" and this column is present: the closed problem-kind set has no
+    # kind for an offset that is not a number, so the message says which it is.
+    if (
+        columns
+        and spec.offset.kind in {"log_column", "column"}
+        and _column_types(version).get(str(spec.offset.column)) == "Boolean"
+    ):
+        problems.append(
+            SpecProblem(
+                kind=SpecProblemKind.OFFSET_MISSING,
+                subject=str(spec.offset.column),
+                message=(
+                    "the offset column is a Boolean column in this version; a model with an offset "
+                    "requires its offset column as a number."
+                ),
+            )
+        )
 
     # A `kind="model"` offset is another model's linear predictor (FR-116): the ref
     # must resolve to a fitted GLM in this workspace whose link is the new spec's. Every
@@ -571,6 +589,14 @@ def _columns(version: DatasetVersionRow) -> set[str]:
     for entry in version.tables or []:
         names.update((entry.get("arrow_schema") or {}).keys())
     return names
+
+
+def _column_types(version: DatasetVersionRow) -> dict[str, str]:
+    """Each column's recorded type name, from the version's recorded schema (`str(dtype)`)."""
+    types: dict[str, str] = {}
+    for entry in version.tables or []:
+        types.update(entry.get("arrow_schema") or {})
+    return types
 
 
 def _exposure(version: DatasetVersionRow) -> Decimal | None:
