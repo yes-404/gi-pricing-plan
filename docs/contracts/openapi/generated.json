@@ -546,10 +546,11 @@
           },
           "checklist": {
             "default": [],
-            "description": "FR-352's checklist for this artifact type: each item a key and a label. A submission must answer every key with `checked: true`; a missing or unchecked key is refused, naming the key. Empty by default, which asks nothing.",
+            "description": "FR-352's checklist for this artifact type: each item a key and a label, at most 100 items. A submission must answer every key with `checked: true`; a missing or unchecked key is refused, naming the key. Empty by default, which asks nothing.",
             "items": {
               "$ref": "#/components/schemas/ChecklistItem"
             },
+            "maxItems": 100,
             "title": "Checklist",
             "type": "array"
           },
@@ -735,10 +736,11 @@
           },
           "checklist": {
             "default": [],
-            "description": "The answers to the policy entry's checklist, by key (FR-352). An entry that lists no items needs none.",
+            "description": "The answers to the policy entry's checklist, by key (FR-352), at most 100. An entry that lists no items needs none.",
             "items": {
               "$ref": "#/components/schemas/ChecklistAnswer"
             },
+            "maxItems": 100,
             "title": "Checklist",
             "type": "array"
           },

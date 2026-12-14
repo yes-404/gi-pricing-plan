@@ -38,10 +38,11 @@
     },
     "checklist": {
       "default": [],
-      "description": "The answers to the policy entry's checklist, by key (FR-352). An entry that lists no items needs none.",
+      "description": "The answers to the policy entry's checklist, by key (FR-352), at most 100. An entry that lists no items needs none.",
       "items": {
         "$ref": "#/$defs/ChecklistAnswer"
       },
+      "maxItems": 100,
       "title": "Checklist",
       "type": "array"
     },
