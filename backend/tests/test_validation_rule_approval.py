@@ -566,6 +566,29 @@ async def test_the_module_submit_creates_the_request(
     assert event.after["approval_request_id"] == str(request.id)
 
 
+@pytest.mark.req("FR-356")
+async def test_the_approval_request_pins_the_dry_run_report(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    await _dry_run(client, database, blob_store, author, created["id"], version)
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+    assert submitted.status_code == 200, submitted.text
+    row = await _row(database, created["id"])
+    (request,) = await _requests(database, workspace_id, row)
+    assert request.evidence_ids == [f"dry_run_result:{row.dry_run_report_id}"]
+
+
 @pytest.mark.req("FR-355")
 async def test_the_carry_records_the_request_it_carried(
     client: TestClient,

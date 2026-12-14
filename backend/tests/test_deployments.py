@@ -319,6 +319,53 @@ async def test_the_creation_event_is_recorded_with_the_request_reference_and_the
     assert set(event.after["evidence"]) == {"rating_version_approval", "uat_deployment"}
 
 
+async def _evidence_ids(database: Database, workspace_id: UUID, ref: str) -> list[str]:
+    async with database.session() as session:
+        return (
+            await session.execute(
+                select(ApprovalRequestRow.evidence_ids).where(
+                    ApprovalRequestRow.workspace_id == workspace_id,
+                    ApprovalRequestRow.artifact_ref == ref,
+                )
+            )
+        ).scalar_one()
+
+
+@pytest.mark.req("FR-356")
+@pytest.mark.asyncio
+async def test_the_approval_request_pins_the_deployment_requests_evidence_ids(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    """The approval request records the ids the deployment request pinned: the Rating
+    Version's decided approval and the predecessor Environment's Deployment."""
+    _, _, request = await _request_for_prod(client, database, workspace_id, seat)
+    evidence = request["evidence"]
+    assert await _evidence_ids(database, workspace_id, request["ref"]) == [
+        f"rating_version_approval:{evidence['rating_version_approval']}",
+        f"uat_deployment:{evidence['uat_deployment']}",
+    ]
+
+
+@pytest.mark.req("FR-356")
+@pytest.mark.asyncio
+async def test_a_skipped_predecessor_pins_no_deployment_id(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    """A permitted skip is a recorded permission, not a Deployment, so only the Rating
+    Version's decided approval is pinned by id."""
+    admin = await seat("admin")
+    deployer = await seat("deployer")
+    ref = await approved_version(database, workspace_id, new_uuid7())
+    _set_prod_skippable(client, admin, ["uat"])
+    skip = {"skipped_environment": "uat", "reason": "hotfix, uat environment is down"}
+    created = request_into(client, deployer, "prod", ref, skip=skip)
+    assert created.status_code == 201, created.text
+    request = created.json()
+    assert await _evidence_ids(database, workspace_id, request["ref"]) == [
+        f"rating_version_approval:{request['evidence']['rating_version_approval']}"
+    ]
+
+
 # --- Acceptance 4: the refusals, each by its cause -----------------------------------------
 
 

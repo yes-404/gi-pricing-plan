@@ -490,6 +490,20 @@ async def test_the_approval_decision_reaches_the_objective(
     assert applied.status == ObjectiveStatus.APPROVED.value
 
 
+@pytest.mark.req("FR-356")
+async def test_the_approval_request_pins_the_objective_certificate(
+    database: Database, blob_store, workspace_id
+) -> None:
+    actor = await _actuary(database, workspace_id)
+    row = await _certified(database, blob_store, workspace_id, actor)
+    async with database.unit_of_work() as session:
+        _, request = await service.submit_for_review(
+            session, workspace_id=workspace_id, actor=actor,
+            objective_id=row.id, change_summary="certified, ready for review",
+        )
+    assert request.evidence_ids == (f"objective_certificate:{row.certificate_id}",)
+
+
 @pytest.mark.req("FR-163")
 async def test_a_decision_about_another_artifact_type_leaves_the_objective_alone(
     database: Database, workspace_id
