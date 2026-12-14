@@ -14,7 +14,7 @@ relates: [FR-344, FR-348, FR-349, FR-2163, ADR-2162, ADR-2169]   # ids only — 
 
 # ADR-2196 — The database holds who granted a role assignment and when, and bounds an emergency grant
 
-- **Status:** Draft (front matter `draft`). Supersedes nothing. **This record narrows decision 1 of ADR-2169.** ADR-2169's file is not edited: its decision still holds in what it allows, and this record allows less.
+- **Status:** Draft (front matter `draft`), with an addendum of 2026-12-14 (see Addendum). Supersedes nothing. **This record narrows decision 1 of ADR-2169.** ADR-2169's file is not edited: its decision still holds in what it allows, and this record allows less.
 - **Deciders:** the maintainer.
 - **Decision issue:** [#2075](https://github.com/yes-404/gi-pricing-plan/issues/2075), within Work #1494 (WK-676).
 - **Decision:** [comment of 2026-12-11](https://github.com/yes-404/gi-pricing-plan/issues/2075#issuecomment-7632382715): B1, B2 and D for provenance, and a database bound on an emergency grant's expiry. Option C is held.
@@ -85,7 +85,7 @@ The options considered, from #2075:
    granter or a seeded emergency grant: the check of decision 2 refuses both, and the upgrade
    counts them before it adds the check, so no stored row has either shape (decided by the
    maintainer, 2026-12-12, #1494 comment 7645377738). The check is added validated, not `NOT VALID`
-   (`backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py:134`),
+   (`backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py:169`),
    and the upgrade's count is built from the check's own expression (`_PRECOUNTS`, same file,
    lines 90-96).
 6. **The grant events carry the assignment's id** (`after.assignment_id`), on
@@ -124,3 +124,21 @@ The options considered, from #2075:
 - `COVERED_TABLES` is unchanged: it is the approval-guard census, and `role_assignments` is not
   approval-guarded. The rule has its own loader.
 - Revocation's `UPDATE (revoked_at)` is not granted here; its own slice grants it by column.
+
+---
+
+## Addendum — 2026-12-14: the backfill's residual, stated
+
+**This addendum does not change the decision** and does not supersede the ADR. It states a
+residual of decision 1's backfill, decided by the maintainer on 2026-12-14 to stand as it is,
+with the list below.
+
+The migration cannot tell a row the seed wrote from a row written directly before provenance
+existed, so every such row becomes seeded and is outside RA1 and RA2 from then on.
+
+| Residual risk | Now specified as |
+|---|---|
+| A row written around the application before this revision, with no granter, is marked seeded and is never reported by RA1 or RA2 | The upgrade prints, per workspace, the count it marks seeded and each row's role and principal ids (the first 50, with a line when there are more): `backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py`, `_marked_report`. `deploy/README.md` says to check that list against the seed's rows before serving, and how to remove a row that is not the seed's. `06` FR-2163, dated sentence of 2026-12-14 |
+
+Evidence: `test_the_upgrade_names_each_row_it_marks_seeded_a_seed_row_and_a_direct_row_alike`
+in `backend/tests/test_role_assignment_provenance.py`.

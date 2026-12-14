@@ -400,6 +400,17 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   A correction or removal of a refused row is an edit made as the database owner, and the
   platform writes no audit event for it: record each one outside the platform (the row, what was
   changed, who changed it and why) before the upgrade is run again.
+  The upgrade marks every existing assignment with no granter that is not an emergency grant as
+  seeded. It cannot tell a row the seed wrote from a row written directly before this revision,
+  and a seeded row is outside RA1 and RA2 from then on. So it prints, per workspace, each row it
+  marks (`workspace <id>: <n> row(s) marked seeded`, then `role <id> principal <id>`, the first
+  50 rows with a note when there are more; the whole set is
+  `SELECT workspace_id, role_id, principal_id FROM role_assignments WHERE seeded`). Before
+  serving, check that list against what the seed writes: a workspace-wide assignment of a
+  built-in role to each of the seed's own users. A row that is not the seed's is removed as the
+  database owner (`DELETE FROM role_assignments WHERE id = ...`), recorded as above, and, if
+  the access is still wanted, granted again through the application, which records the granter
+  and the grant event.
   A downgrade drops the `seeded` marker and the three checks, removes the default of
   `roles.builtin`, and restores
   the application's table-level `INSERT`; run it only with an application version from before
