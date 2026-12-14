@@ -650,7 +650,7 @@ Generated sections, in order (R3). Each cites the artifacts it drew from.
 
 | Method | Path | Purpose | Permission |
 |---|---|---|---|
-| `GET` | `/api/v1/me` | Current principal, roles, effective permissions | `authenticated` |
+| `GET` | `/api/v1/me` | Current principal, roles, effective permissions. `roles` lists the principal's live assignments (not revoked, not expired). *(Added 2026-12-14, #1494.)* | `authenticated` |
 | `GET` | `/api/v1/me/workspaces` | The principal's own memberships, unscoped — the list first selection chooses from (FR-396) | `authenticated` |
 | `POST` | `/api/v1/me/workspace` | Audits a switch into both chains; an absent `Workspace-Id` is `left=None`, the first selection (FR-396) | `authenticated` |
 | `GET` | `/api/v1/roles` | List roles (FR-344) | `admin:manage_roles` |
