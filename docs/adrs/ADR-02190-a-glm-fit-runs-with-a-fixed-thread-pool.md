@@ -58,6 +58,11 @@ Options considered:
    dependency of `pricing-core`.
 2. **A fit whose pool cannot be set, or is not 4 after setting, is refused** with
    `GLM_THREAD_POOL_UNSETTABLE`. A fit is never made at a pool that is not known.
+   *Added 2026-12-14, on an independent read of the change and a measurement:* `OMP_THREAD_LIMIT`
+   caps the threads OpenMP runs without changing the pool size the runtime reports, so under a
+   limit of 2 a fit read its pool as 4, ran at two threads and recorded 4. The thread limit of
+   each OpenMP runtime is therefore read too (`omp_get_thread_limit`), and a fit is refused with
+   `GLM_THREAD_POOL_UNSETTABLE` when any limit is below 4 or cannot be read.
 3. **The fit result records the pool** in the optional field `openmp_threads`. The field is not
    part of `spec_hash`: it is a fact about the fit, not about the spec.
 4. **The field is left out of the serialised result when it is not recorded.** It is declared

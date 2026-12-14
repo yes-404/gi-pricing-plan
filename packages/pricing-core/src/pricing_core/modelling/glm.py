@@ -21,6 +21,7 @@ What this module owes its caller, in the spec's own terms:
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import itertools
 import json
@@ -615,13 +616,26 @@ def fixed_openmp_pool() -> Iterator[int]:
             "A GLM fit runs only at its fixed pool (ADR-2190); nothing was fitted.",
         ) from exc
     try:
-        pools = [int(p["num_threads"]) for p in threadpool_info() if p["user_api"] == "openmp"]
+        openmp = [p for p in threadpool_info() if p["user_api"] == "openmp"]
+        pools = [int(p["num_threads"]) for p in openmp]
         if not pools or any(n != GLM_OPENMP_THREADS for n in pools):
             raise GlmFitError(
                 "GLM_THREAD_POOL_UNSETTABLE",
                 f"the OpenMP thread pool reads {pools or 'absent'} after it was set to "
                 f"{GLM_OPENMP_THREADS}. A GLM fit runs only at its fixed pool (ADR-2190); "
                 "nothing was fitted.",
+            )
+        # `OMP_THREAD_LIMIT` caps the threads a parallel region gets without changing the pool
+        # size read above, so the limit is read from each runtime too; one that cannot be read
+        # is an unknown pool.
+        limits = [_omp_thread_limit(p.get("filepath")) for p in openmp]
+        if any(limit is None or limit < GLM_OPENMP_THREADS for limit in limits):
+            shown = ["unreadable" if limit is None else limit for limit in limits]
+            raise GlmFitError(
+                "GLM_THREAD_POOL_UNSETTABLE",
+                f"the OpenMP thread limit reads {shown}, so a pool of {GLM_OPENMP_THREADS} "
+                "cannot be known to run (set `OMP_THREAD_LIMIT` to 4 or more, or leave it "
+                "unset). A GLM fit runs only at its fixed pool (ADR-2190); nothing was fitted.",
             )
         yield GLM_OPENMP_THREADS
     except BaseException as body_error:
@@ -632,6 +646,23 @@ def fixed_openmp_pool() -> Iterator[int]:
         raise
     else:
         limiter.restore_original_limits()
+
+
+def _omp_thread_limit(path: str | None) -> int | None:
+    """`omp_get_thread_limit()` of the OpenMP runtime loaded from `path`, or `None` if unreadable.
+
+    The OpenMP API's own query, read through `ctypes` from the library threadpoolctl reports;
+    the runtime is already loaded, so this opens no new copy of it.
+    """
+    if not path:
+        return None
+    try:
+        query = ctypes.CDLL(path).omp_get_thread_limit
+    except (OSError, AttributeError):
+        return None
+    query.restype = ctypes.c_int
+    query.argtypes = []
+    return int(query())
 
 
 def fit_glm(

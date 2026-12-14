@@ -325,7 +325,11 @@ A GLM fit runs at a fixed OpenMP thread pool of 4, which the platform sets aroun
 restores afterwards (ADR-2190). Nothing needs to be set in the worker's environment: the fit does
 not read `OMP_NUM_THREADS` for its own pool, and the fit result records the pool as
 `openmp_threads`. If the pool cannot be set to 4, the fit is refused with
-`GLM_THREAD_POOL_UNSETTABLE`. A host with fewer than four CPUs still runs four threads; this was
+`GLM_THREAD_POOL_UNSETTABLE`. So is every GLM fit under an `OMP_THREAD_LIMIT` below 4 in the
+worker's environment, or on an OpenMP runtime whose thread limit cannot be read: the limit caps
+the threads OpenMP runs without changing the pool it reports, so such a fit would run at fewer
+threads than it records. Leave `OMP_THREAD_LIMIT` unset, or set it to 4 or more. A host with
+fewer than four CPUs still runs four threads; this was
 measured to cost 7 ms on a small Poisson fit on one CPU.
 
 The reason is that a GLM's result depended on the pool. Measured with glum 3.5.0: a negative
