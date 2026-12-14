@@ -727,14 +727,60 @@ async def test_an_approved_rules_dry_run_cannot_be_replaced(
         ).scalar_one()
     assert after == before
 
-    # Control: a rule still in `review` takes the new report.
-    other = await _submitted_rule(client, database, blob_store, workspace_id, principal, author)
-    old = (await _row(database, other["id"])).dry_run_report_id
-    assert (await _row(database, other["id"])).status == "review"
+    # Control: a `draft` rule takes the new report.
+    other = _new_rule(client, author)
     assert await _dry_run(client, database, blob_store, author, other["id"], version) is (
         JobStatus.SUCCEEDED
     )
+    old = (await _row(database, other["id"])).dry_run_report_id
+    assert (await _row(database, other["id"])).status == "draft"
+    again = await _a_version(database, blob_store, workspace_id, principal)
+    assert await _dry_run(client, database, blob_store, author, other["id"], again) is (
+        JobStatus.SUCCEEDED
+    )
     assert (await _row(database, other["id"])).dry_run_report_id != old
+
+
+@pytest.mark.req("FR-356")
+async def test_a_rule_in_reviews_dry_run_cannot_be_replaced(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+    grant,
+) -> None:
+    """FR-356 (as ruled 2026-12-14): a rule in `review` is pinned to the dry-run report its
+    request recorded, so a new dry run would put the decision on evidence other than the
+    pinned id. It is refused as for an `approved` rule, and the stored report is rolled back
+    with the job."""
+    submitted = await _submitted_rule(client, database, blob_store, workspace_id, principal, author)
+    row = await _row(database, submitted["id"])
+    assert row.status == "review"
+    pinned = row.dry_run_report_id
+    (request,) = await _requests(database, workspace_id, row)
+    assert request.evidence_ids == [f"dry_run_result:{pinned}"]
+    async with database.session() as session:
+        before = (
+            await session.execute(select(func.count()).select_from(ValidationReportRow))
+        ).scalar_one()
+
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    job_id, status = await _dry_run_job(
+        client, database, blob_store, author, submitted["id"], version
+    )
+    assert status is not JobStatus.SUCCEEDED
+    async with database.session() as session:
+        failed = await session.get(JobRow, job_id)
+        after = (
+            await session.execute(select(func.count()).select_from(ValidationReportRow))
+        ).scalar_one()
+    assert failed is not None
+    assert failed.error is not None
+    assert failed.error["code"] == "RULE_VERSION_IMMUTABLE"
+    assert (await _row(database, submitted["id"])).dry_run_report_id == pinned
+    assert after == before
 
 
 async def _dataset_with_set(

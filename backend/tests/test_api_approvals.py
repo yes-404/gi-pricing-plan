@@ -1330,10 +1330,7 @@ async def test_a_submission_missing_a_checklist_item_is_refused_naming_its_key(
         json={"artifact_ref": MODEL, "change_summary": "Refit on 2026H1."},
         headers=submitter_headers,
     )
-    assert response.status_code == 422, response.text
-    errors = response.json()["errors"]
-    assert [e["field"] for e in errors] == ["checklist"], errors
-    assert _CHECKLIST_ITEM["key"] in errors[0]["message"], errors
+    _refused_naming_the_key(response, "CHECKLIST_INCOMPLETE")
 
 
 @pytest.mark.req("FR-352")
@@ -1350,10 +1347,7 @@ async def test_a_submission_with_a_checklist_item_unchecked_is_refused_naming_it
         },
         headers=submitter_headers,
     )
-    assert response.status_code == 422, response.text
-    errors = response.json()["errors"]
-    assert [e["field"] for e in errors] == ["checklist"], errors
-    assert _CHECKLIST_ITEM["key"] in errors[0]["message"], errors
+    _refused_naming_the_key(response, "CHECKLIST_INCOMPLETE")
 
 
 @pytest.mark.req("FR-352")
@@ -1382,10 +1376,16 @@ def _submit_with(client: TestClient, headers, checklist: list[dict]) -> Any:
     )
 
 
-def _refused_naming_the_key(response: Any) -> None:
+def _refused_naming_the_key(response: Any, code: str) -> None:
+    """422 with `code` as the problem's code and its one field error's, on `checklist`, naming
+    the item's key (FR-352, as ruled 2026-12-14: an incomplete checklist is
+    `CHECKLIST_INCOMPLETE`; a malformed answer list, such as a repeated key, is
+    `VALIDATION_FAILED`)."""
     assert response.status_code == 422, response.text
-    errors = response.json()["errors"]
-    assert [e["field"] for e in errors] == ["checklist"], errors
+    body = response.json()
+    assert body["code"] == code, body
+    errors = body["errors"]
+    assert [(e["field"], e["code"]) for e in errors] == [("checklist", code)], errors
     assert _CHECKLIST_ITEM["key"] in errors[0]["message"], errors
 
 
@@ -1396,7 +1396,9 @@ async def test_a_checklist_answering_one_key_twice_alike_is_refused_naming_it(
     """Two answers for one key are refused even when both are `checked: true`."""
     await _a_model_entry_with_a_checklist(client, workspace_id, grant)
     answer = {"key": _CHECKLIST_ITEM["key"], "checked": True}
-    _refused_naming_the_key(_submit_with(client, submitter_headers, [answer, answer]))
+    _refused_naming_the_key(
+        _submit_with(client, submitter_headers, [answer, answer]), "VALIDATION_FAILED"
+    )
 
 
 @pytest.mark.req("FR-352")
@@ -1407,7 +1409,7 @@ async def test_a_checklist_answering_one_key_both_ways_is_refused_naming_it(
     await _a_model_entry_with_a_checklist(client, workspace_id, grant)
     key = _CHECKLIST_ITEM["key"]
     answers = [{"key": key, "checked": False}, {"key": key, "checked": True}]
-    _refused_naming_the_key(_submit_with(client, submitter_headers, answers))
+    _refused_naming_the_key(_submit_with(client, submitter_headers, answers), "VALIDATION_FAILED")
 
 
 @pytest.mark.req("FR-352")
@@ -1428,7 +1430,7 @@ async def test_a_checklist_refusal_names_the_key_and_never_the_label(
 ) -> None:
     await _a_model_entry_with_a_checklist(client, workspace_id, grant)
     response = _submit_with(client, submitter_headers, [])
-    _refused_naming_the_key(response)
+    _refused_naming_the_key(response, "CHECKLIST_INCOMPLETE")
     assert _CHECKLIST_ITEM["label"] not in response.text, response.text
 
 
@@ -1511,32 +1513,49 @@ async def test_a_model_whose_entry_lists_an_item_is_refused_at_its_own_submit_ro
         json={"change_summary": "Refit on 2026H1."},
         headers={**headers, "If-Match": etag_for("model", "checklist-module@1", "fitted")},
     )
-    _refused_naming_the_key(response)
+    _refused_naming_the_key(response, "CHECKLIST_INCOMPLETE")
     assert await _version_status(database, workspace_id, "model", "checklist-module", 1) == (
         "fitted"
     )
 
 
+@pytest.mark.req("FR-351")
 @pytest.mark.req("FR-352")
-async def test_a_fitted_model_is_refused_at_the_general_route_with_its_checklist_answered(
+async def test_a_fitted_model_is_refused_by_its_state_before_its_checklist(
     client: TestClient, database: Database, workspace_id, grant
 ) -> None:
-    """The general route takes a version already in review (FR-351), so a `fitted` model is
-    refused there even with every item answered. With the test above: under an entry that
-    lists an item, a model has no route to review until its own route carries the checklist."""
+    """The general route takes a version already in review (FR-351), and the version is
+    resolved before the checklist is read (FR-352, as ruled 2026-12-14): a `fitted` model with
+    no answers under an entry that lists an item is refused 409 for its state, not 422 naming
+    the entry's keys. With the module-route test above: under such an entry, a model has no
+    route to review until its own route carries the checklist."""
     _, headers = await _a_fitted_model(database, workspace_id, grant, "checklist-general")
     await _a_model_entry_with_a_checklist(client, workspace_id, grant)
     response = client.post(
         "/api/v1/approval-requests",
-        json={
-            "artifact_ref": "model:checklist-general@1",
-            "change_summary": "Refit on 2026H1.",
-            "checklist": [{"key": _CHECKLIST_ITEM["key"], "checked": True}],
-        },
+        json={"artifact_ref": "model:checklist-general@1", "change_summary": "Refit on 2026H1."},
         headers=headers,
     )
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "APPROVAL_SUBJECT_NOT_IN_REVIEW"
+    assert _CHECKLIST_ITEM["key"] not in response.text, response.text
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.req("FR-386")
+async def test_a_version_never_created_is_refused_before_its_checklist(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    """A reference to a version that does not exist is refused 404 (FR-386) before the
+    checklist is read, so the refusal does not list the entry's keys."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": f"model:{MODEL_SLUG}@999", "change_summary": "Refit on 2026H1."},
+        headers=submitter_headers,
+    )
+    assert response.status_code == 404, response.text
+    assert _CHECKLIST_ITEM["key"] not in response.text, response.text
 
 
 @pytest.mark.req("FR-352")
@@ -1561,6 +1580,69 @@ async def test_a_dataset_version_whose_entry_lists_an_item_is_submitted_by_the_g
     )
     assert response.status_code == 201, response.text
     assert response.json()["status"] == "review"
+
+
+async def _submitted_events(database: Database, workspace_id, ref: str) -> list[Any]:
+    from sqlalchemy import select
+
+    from app.db.models import AuditEventRow
+
+    async with database.session() as session:
+        return list(
+            (
+                await session.execute(
+                    select(AuditEventRow.after).where(
+                        AuditEventRow.workspace_id == workspace_id,
+                        AuditEventRow.entity_ref == ref,
+                        AuditEventRow.action == "approval_request.submitted",
+                    )
+                )
+            ).scalars()
+        )
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.req("FR-356")
+async def test_the_submission_event_records_the_answers_and_the_entrys_items(
+    client: TestClient, database: Database, workspace_id, grant, submitter_headers
+) -> None:
+    """The submission's Audit Event records the answers as sent, in their order, and the
+    entry's item keys as they stood at submission (FR-352, FR-356, as ruled 2026-12-14). Two
+    of the answers are for keys the entry does not list, one checked and one not: they are
+    accepted and recorded as sent."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    answers = [
+        {"key": "extra-unchecked", "checked": False},
+        {"key": _CHECKLIST_ITEM["key"], "checked": True},
+        {"key": "extra-checked", "checked": True},
+    ]
+    response = _submit_with(client, submitter_headers, answers)
+    assert response.status_code == 201, response.text
+    assert await _submitted_events(database, workspace_id, MODEL) == [
+        {
+            "status": "review",
+            "approvers_required": 1,
+            "evidence_ids": [],
+            "checklist_answers": answers,
+            "checklist_item_keys": [_CHECKLIST_ITEM["key"]],
+        }
+    ]
+
+
+@pytest.mark.req("FR-352")
+async def test_a_refused_checklist_records_no_submission_event(
+    client: TestClient, database: Database, workspace_id, grant, submitter_headers
+) -> None:
+    """A submission refused for its checklist writes nothing: no request and no event."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    answers = [{"key": _CHECKLIST_ITEM["key"], "checked": False}]
+    _refused_naming_the_key(
+        _submit_with(client, submitter_headers, answers), "CHECKLIST_INCOMPLETE"
+    )
+    assert await _submitted_events(database, workspace_id, MODEL) == []
+    listed = client.get("/api/v1/approval-requests", headers=submitter_headers)
+    assert listed.status_code == 200, listed.text
+    assert [r for r in listed.json()["items"] if r["artifact_ref"] == MODEL] == []
 
 
 @pytest.mark.req("FR-356")

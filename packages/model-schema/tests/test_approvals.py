@@ -459,3 +459,51 @@ def test_a_policy_entry_lists_at_most_100_checklist_items() -> None:
     assert len(_model_entry_with_items(100).checklist) == 100
     with pytest.raises(ValidationError, match="checklist"):
         _model_entry_with_items(101)
+
+
+def _model_entry_with(items: list[dict[str, str]]) -> ApprovalPolicyEntry:
+    entry = DEFAULT_POLICY.entry_for("model")
+    assert entry is not None
+    return ApprovalPolicyEntry.model_validate({**entry.model_dump(), "checklist": items})
+
+
+@pytest.mark.req("FR-352")
+def test_a_policy_entry_refuses_a_checklist_key_listed_twice() -> None:
+    """Keys are unique within an entry: a submission answers by key, so two items with one
+    key could not be told apart. The labels differ, and the entry is still refused."""
+    _model_entry_with([{"key": "a", "label": "One"}, {"key": "b", "label": "Two"}])
+    with pytest.raises(ValidationError, match="unique within an entry"):
+        _model_entry_with([{"key": "a", "label": "One"}, {"key": "a", "label": "Two"}])
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize("key", ["a", "dislocation-reviewed", "a1-b2", "0", "k" * 64])
+def test_a_checklist_item_key_of_lower_case_letters_digits_and_hyphens_is_accepted(
+    key: str,
+) -> None:
+    assert _model_entry_with([{"key": key, "label": "L"}]).checklist[0].key == key
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize(
+    "key",
+    ["", "Upper", "-leading", "has space", "under_score", "dot.key", "k" * 65],
+    ids=["empty", "upper", "leading-hyphen", "space", "underscore", "dot", "65-chars"],
+)
+def test_a_checklist_item_key_outside_its_pattern_or_bound_is_refused(key: str) -> None:
+    """An item key is lower-case letters, digits and hyphens, starting with a letter or a
+    digit, and at most 64 characters (`06` §4.2)."""
+    with pytest.raises(ValidationError, match="key"):
+        _model_entry_with([{"key": key, "label": "L"}])
+
+
+@pytest.mark.req("FR-352")
+def test_a_checklist_answer_key_is_at_most_64_characters() -> None:
+    """The answer's key has the item's length bound, so an answer the event records is
+    bounded too (FR-352, as ruled 2026-12-14)."""
+    base = {"artifact_ref": "model:m@1", "change_summary": "x"}
+    ApprovalSubmission.model_validate({**base, "checklist": [{"key": "k" * 64, "checked": True}]})
+    with pytest.raises(ValidationError, match="key"):
+        ApprovalSubmission.model_validate(
+            {**base, "checklist": [{"key": "k" * 65, "checked": True}]}
+        )
