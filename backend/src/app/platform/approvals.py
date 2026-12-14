@@ -22,7 +22,8 @@ service could forget:
 from __future__ import annotations
 
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections import Counter
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Final, NamedTuple, Protocol
@@ -50,6 +51,7 @@ from model_schema import (
     VALID_APPROVAL_TRANSITIONS,
     ApprovalDecision,
     ApprovalPolicy,
+    ApprovalPolicyEntry,
     ApprovalRequest,
     ApprovalStatus,
     ArtifactRef,
@@ -60,6 +62,7 @@ from model_schema import (
     Principal,
     ScopeType,
 )
+from model_schema.approvals import ChecklistAnswer
 
 __all__ = [
     "CREATION_ACTIONS",
@@ -254,8 +257,33 @@ async def submit(
     environment: str | None = None,
     resolve: ArtifactResolver | None = None,
     additional_approvers: int = 0,
+    checklist: Sequence[ChecklistAnswer] = (),
+    evidence_ids: Sequence[str] = (),
 ) -> ApprovalRequestRow:
     """Submit an artifact for approval: `draft → review` (FR-351).
+
+    `checklist` is the submission's answers to the policy entry's checklist (FR-352), checked
+    here because every path to a request passes through this function: an entry that lists
+    items refuses a submission that does not answer each key with `checked`, naming the keys
+    (`_checklist_refusal`). The module submit routes carry no checklist yet, so for an
+    artifact type whose entry lists items they fail closed. Until a type's own route carries
+    it, such an entry makes the type unsubmittable: `POST /api/v1/approval-requests` takes
+    only a version already in review (FR-351), which only the type's own route reaches. A
+    Dataset Version, which has no route of its own, is the exception: the general route
+    submits it with its answers. An entry with no items checks only that no key is answered
+    twice; any other answers pass it, as before.
+
+    The artifact is resolved before the checklist is read (FR-352, as ruled 2026-12-14), so a
+    version that does not exist, or is not in review, is refused for that and the refusal
+    never lists the entry's keys. An incomplete checklist is refused with
+    `CHECKLIST_INCOMPLETE`; a malformed answer list, such as a key answered twice, with
+    `VALIDATION_FAILED`. The submission's audit event records the answers as sent and the
+    entry's item keys as they stood (`checklist_answers`, `checklist_item_keys`), so a later
+    policy edit can be read against what was attested.
+
+    `evidence_ids` is what the submitting path already resolved, as `{kind}:{id}` (FR-356):
+    the request stores them, so the decision is pinned to that evidence as well as to the
+    artifact version.
 
     `additional_approvers` is what the owning module's own requirement adds to the policy
     entry's count (`02` FR-152: a non-convex Custom Objective needs one more). The request
@@ -319,7 +347,6 @@ async def submit(
             f"The workspace policy defines nothing for {artifact_ref.type!r}. Approving "
             "against no policy would be approving against no requirement.",
         )
-
     # FR-386, and **after** the policy check on purpose. A `dataset:motor-gb@3` in a
     # workspace whose policy says nothing about datasets earns two correct refusals, and
     # "no approval policy for this artifact type" is the one the submitter can act on;
@@ -328,6 +355,9 @@ async def submit(
     # kind of pair — the order of two correct refusals is load-bearing.
     if resolve is not None:
         await resolve(session, workspace_id=workspace_id, artifact_ref=artifact_ref)
+    # FR-352, after the resolver (ruled 2026-12-14): a version that cannot be put forward is
+    # refused for that, and only one that can is asked for its checklist.
+    _checklist_refusal(entry, checklist)
 
     approvers_required = entry.approvers_required + additional_approvers
     row = ApprovalRequestRow(
@@ -341,6 +371,7 @@ async def submit(
         change_summary=change_summary,
         status=ApprovalStatus.REVIEW.value,
         approvers_required=approvers_required,
+        evidence_ids=list(evidence_ids),
     )
     session.add(row)
     try:
@@ -364,10 +395,70 @@ async def submit(
         after={
             "status": ApprovalStatus.REVIEW.value,
             "approvers_required": approvers_required,
+            "evidence_ids": list(evidence_ids),
+            # FR-352 (2026-12-14): what was attested, and against which items.
+            "checklist_answers": [
+                {"key": answer.key, "checked": answer.checked} for answer in checklist
+            ],
+            "checklist_item_keys": [item.key for item in entry.checklist],
         },
         justification=change_summary,
     )
     return row
+
+
+def _checklist_refusal(entry: ApprovalPolicyEntry, answers: Sequence[ChecklistAnswer]) -> None:
+    """Refuse a submission that answers one key more than once (`VALIDATION_FAILED`: the
+    answer list is malformed), or that leaves an item of `entry`'s checklist missing or
+    unchecked (`CHECKLIST_INCOMPLETE`, as ruled 2026-12-14).
+
+    FR-352's checklist limb (decided 2026-12-07): a refusal names the key of each such item,
+    never its label. A missing or unchecked key is named in the entry's order; a key answered
+    more than once is named in sorted order, whether or not the entry lists it. An entry with
+    no items asks nothing more. An answer for a key the entry does not list is not otherwise a
+    refusal: the checklist states what must be checked, not what may be said. A key answered
+    twice is refused whether or not the two answers agree (2026-12-14): which answer counts
+    would otherwise be the reader's guess.
+    """
+    keys = [answer.key for answer in answers]
+    repeated = sorted(key for key, n in Counter(keys).items() if n > 1)
+    if repeated:
+        message = (
+            f"The checklist answers a key more than once: {', '.join(repeated)}. Answer each "
+            "item once, by its key (FR-352)."
+        )
+        raise PlatformError(
+            "VALIDATION_FAILED",
+            "The checklist answers a key more than once",
+            422,
+            message,
+            errors=(FieldError(field="checklist", code="VALIDATION_FAILED", message=message),),
+        )
+    checked = {answer.key for answer in answers if answer.checked}
+    answered = set(keys)
+    missing = [item.key for item in entry.checklist if item.key not in answered]
+    unchecked = [
+        item.key for item in entry.checklist if item.key in answered and item.key not in checked
+    ]
+    if not missing and not unchecked:
+        return
+    parts = []
+    if missing:
+        parts.append("missing: " + ", ".join(missing))
+    if unchecked:
+        parts.append("unchecked: " + ", ".join(unchecked))
+    message = (
+        f"The {entry.artifact_type} policy entry's checklist is not complete ("
+        + "; ".join(parts)
+        + "). Each item must be answered by its key with `checked: true` (FR-352)."
+    )
+    raise PlatformError(
+        "CHECKLIST_INCOMPLETE",
+        "The checklist is not complete",
+        422,
+        message,
+        errors=(FieldError(field="checklist", code="CHECKLIST_INCOMPLETE", message=message),),
+    )
 
 
 class EvidenceAuthorResolver(Protocol):
@@ -829,4 +920,5 @@ def to_approval_request(
             for d in decisions
         ),
         withdrawn_reason=row.withdrawn_reason,
+        evidence_ids=tuple(row.evidence_ids),
     )
