@@ -20,7 +20,7 @@ from pricing_core.modelling.glm import GlmFitError, fit_glm
 AREA = [test_glm._factor("area", "area")]
 
 
-@pytest.mark.req("FR-121")
+@pytest.mark.req("FR-111")
 @pytest.mark.parametrize(
     ("kind", "code"),
     [("log_column", "OFFSET_REQUIRED_FOR_FREQUENCY"), ("column", "MODEL_OFFSET_MISSING")],

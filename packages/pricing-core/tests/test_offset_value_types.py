@@ -39,7 +39,7 @@ def _quote(inputs: dict[str, object]) -> QuoteContext:
     })
 
 
-@pytest.mark.req("FR-121")
+@pytest.mark.req("FR-111")
 async def test_a_declared_bool_exposure_is_refused_at_a_glm_log_offset() -> None:
     algorithm = algorithm_payload()
     algorithm["input_contract"][2] = {"name": "exposure_years", "type": "bool", "nullable": False}
@@ -65,7 +65,7 @@ def test_a_boolean_offset_column_is_refused_at_gbm_scoring(backend: str) -> None
     assert not _names_the_value(str(refused.value))
 
 
-@pytest.mark.req("FR-121")
+@pytest.mark.req("FR-111")
 def test_a_boolean_offset_column_with_a_null_is_refused_at_glm_prediction() -> None:
     """A Boolean column that also carries a null is still Boolean: refused by its type."""
     world = glm_world()
@@ -116,7 +116,7 @@ async def test_a_boolean_for_a_declared_number_is_refused_by_the_input_contract(
     assert wording in str(refused.value)
 
 
-@pytest.mark.req("FR-121", "FR-253")
+@pytest.mark.req("FR-111", "FR-253")
 async def test_a_typed_boolean_exposure_column_is_refused_on_every_batch_row() -> None:
     """A batch reads a typed dataset column, not request rows: each row reaches the model as
     a one-row frame whose column is Boolean, refused by the offset's own type check."""

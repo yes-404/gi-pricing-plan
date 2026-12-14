@@ -95,7 +95,7 @@ async def _offset_problems(database, blob_store, workspace_id, offset: OffsetSpe
     return [p for p in result.problems if p.kind is SpecProblemKind.OFFSET_MISSING]
 
 
-@pytest.mark.req("FR-153", "FR-121")
+@pytest.mark.req("FR-111")
 @pytest.mark.parametrize("kind", ["log_column", "column"])
 async def test_a_boolean_offset_column_is_reported_before_the_job(
     database, blob_store, workspace_id, kind: str
@@ -107,7 +107,7 @@ async def test_a_boolean_offset_column_is_reported_before_the_job(
     assert "Boolean" in reported[0].message
 
 
-@pytest.mark.req("FR-153")
+@pytest.mark.req("FR-111")
 async def test_a_numeric_offset_column_in_the_same_version_is_not_reported(
     database, blob_store, workspace_id
 ) -> None:
