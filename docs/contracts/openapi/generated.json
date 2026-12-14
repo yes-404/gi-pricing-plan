@@ -976,6 +976,47 @@
         "title": "ArtifactRef",
         "type": "string"
       },
+      "AssignRole": {
+        "additionalProperties": false,
+        "properties": {
+          "principal_id": {
+            "format": "uuid",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "role": {
+            "examples": [
+              "approver"
+            ],
+            "pattern": "^[a-z][a-z0-9_]{1,62}$",
+            "title": "Role",
+            "type": "string"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for a scoped assignment; absent for a workspace-wide one.",
+            "title": "Scope Id"
+          },
+          "scope_type": {
+            "$ref": "#/components/schemas/ScopeType",
+            "default": "workspace"
+          }
+        },
+        "required": [
+          "principal_id",
+          "role"
+        ],
+        "title": "AssignRole",
+        "type": "object"
+      },
       "AttributionItem": {
         "additionalProperties": false,
         "description": "One change group's Shapley part of record and its isolated and cumulative views (FR-266).",
@@ -17610,6 +17651,61 @@
         "title": "RetryState",
         "type": "object"
       },
+      "RoleAssignmentGranted": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "granted_by": {
+            "format": "uuid",
+            "title": "Granted By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "principal_id": {
+            "format": "uuid",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "scope_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Id"
+          },
+          "scope_type": {
+            "$ref": "#/components/schemas/ScopeType"
+          }
+        },
+        "required": [
+          "id",
+          "principal_id",
+          "role",
+          "scope_type",
+          "scope_id",
+          "granted_by",
+          "created_at"
+        ],
+        "title": "RoleAssignmentGranted",
+        "type": "object"
+      },
       "RoleAssignmentView": {
         "additionalProperties": false,
         "properties": {
@@ -18331,6 +18427,18 @@
         ],
         "title": "SchemaCorrection",
         "type": "object"
+      },
+      "ScopeType": {
+        "description": "What a role assignment applies to (FR-345).\n\n\"so a motor actuary cannot approve home pricing without an explicit assignment\" — the\nreason scope exists at all, and the reason a workspace-wide assignment must be a\ndeliberate choice rather than the only option.",
+        "enum": [
+          "workspace",
+          "dataset",
+          "model_family",
+          "rating_algorithm",
+          "environment"
+        ],
+        "title": "ScopeType",
+        "type": "string"
       },
       "ScoreCompareRequest": {
         "additionalProperties": false,
@@ -41518,6 +41626,148 @@
         "summary": "Read a Regression Suite version",
         "tags": [
           "rating"
+        ]
+      }
+    },
+    "/api/v1/role-assignments": {
+      "post": {
+        "description": "**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant\n(FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404\nfor a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for\nan identical live assignment.",
+        "operationId": "assign_role_api_v1_role_assignments_post",
+        "parameters": [
+          {
+            "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+            "in": "header",
+            "name": "Workspace-Id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+              "title": "Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssignRole"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleAssignmentGranted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Rate limited"
+          }
+        },
+        "summary": "Assign a role to a member",
+        "tags": [
+          "platform"
         ]
       }
     },

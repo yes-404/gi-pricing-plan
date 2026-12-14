@@ -362,9 +362,11 @@ def test_a_role_may_confer_a_permission_its_creator_does_not_hold(
 
 
 @pytest.mark.req("FR-344")
-def test_no_api_module_reaches_the_role_assignment_or_break_glass_functions() -> None:
-    """The two grant functions are not reachable from any route: a name of either one in a module
-    under `app/api` is a route that reaches it. The routes that wrap them are their own slices."""
+@pytest.mark.req("FR-345")
+def test_only_the_role_assignment_route_reaches_a_grant_function() -> None:
+    """A name of a grant function in a module under `app/api` is a route that reaches it. The
+    role-assignment route reaches `grant_role` (FR-345, built 2026-12-14); no route reaches
+    `grant_break_glass`, whose route is its own change."""
     reached = sorted(
         f"{path.name}: {node.attr if isinstance(node, ast.Attribute) else node.id}"
         for path in API_SRC.glob("*.py")
@@ -372,15 +374,17 @@ def test_no_api_module_reaches_the_role_assignment_or_break_glass_functions() ->
         if (isinstance(node, ast.Attribute) and node.attr in {"grant_role", "grant_break_glass"})
         or (isinstance(node, ast.Name) and node.id in {"grant_role", "grant_break_glass"})
     )
-    assert reached == []
+    assert reached == ["role_assignments.py: grant_role"]
 
 
 @pytest.mark.req("FR-344")
-def test_the_app_registers_no_route_for_role_assignments_or_break_glass(
+@pytest.mark.req("FR-345")
+def test_the_app_registers_the_role_assignment_route_and_no_break_glass_route(
     client: TestClient,
 ) -> None:
     paths = set(cast(Any, client.app).openapi()["paths"])
-    assert not {p for p in paths if "role-assignments" in p or "break-glass" in p}
+    assert {p for p in paths if "role-assignments" in p} == {"/api/v1/role-assignments"}
+    assert not {p for p in paths if "break-glass" in p}
     assert "/api/v1/roles" in paths
 
 
