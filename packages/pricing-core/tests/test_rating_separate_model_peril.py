@@ -128,6 +128,9 @@ _GLM_CASES = [
 ]
 
 _GBM_CASES = [
+    # Absent or null is the peril's own read, before the frequency model's: one code on both arms.
+    pytest.param(_ABSENT, "MODEL_OFFSET_MISSING", id="absent"),
+    pytest.param(None, "MODEL_OFFSET_MISSING", id="null"),
     pytest.param(0, "OFFSET_REQUIRED_FOR_FREQUENCY", id="zero"),
     pytest.param(-1, "OFFSET_REQUIRED_FOR_FREQUENCY", id="negative"),
     pytest.param(math.nan, "OFFSET_REQUIRED_FOR_FREQUENCY", id="nan"),
@@ -178,7 +181,8 @@ async def test_a_glm_frequency_peril_refuses_an_unusable_exposure_before_any_pre
 async def test_a_gbm_frequency_peril_refuses_an_unusable_exposure_before_any_prediction(
     monkeypatch: pytest.MonkeyPatch, value: object, code: str
 ) -> None:
-    """The frequency model is a GBM: its own offset code, `OFFSET_REQUIRED_FOR_FREQUENCY`."""
+    """The frequency model is a GBM: its own offset code, `OFFSET_REQUIRED_FOR_FREQUENCY`, for a
+    value it reads; absent or null is `MODEL_OFFSET_MISSING`, as for a GLM (CHANGELOG)."""
     bundle = await _bundle(_separate_resolver())
     _refused_before_any_prediction(monkeypatch, bundle, value, code)
 

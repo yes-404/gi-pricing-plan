@@ -382,10 +382,12 @@ def check_loss_treatment_route(
     adds an arm to the `match`, not a second guard (ADR-2179). `method` is the peril's, where
     the route is one peril's: a `separate_model` peril on the `burning_cost` method is refused
     naming `method` (FR-189, decided 2026-12-11 on #1507). `exposure_column` is the column a
-    reconciliation divides by, or at compile the column a peril's quote exposure is read from (the
-    frequency model's offset column, dated line (f)). It has no default: a caller states `None`
-    itself where no such column is known (a route with no structure), and the request's weight
-    rule is then not applied, so no caller skips that rule by leaving the argument out.
+    reconciliation divides by, or at compile the column a peril's quote exposure is read from
+    (`compile.exposure_column_of`, dated line (f)): the frequency model's offset column where that
+    offset is `log_column`, else `None`. It has no default: a caller states `None` itself where no
+    such column is known (a route with no structure, or a frequency offset that is not
+    `log_column`, refused below naming `offset`), and the weight rule is then not applied, so no
+    caller skips that rule by leaving the argument out.
     """
     routed = [
         m if isinstance(m, RouteModel) else RouteModel(*m, offset_column=None) for m in models
@@ -453,10 +455,12 @@ def _check_separate_model(
     The excess model declares no offset (`offset`, dated 2026-12-12): an offset already carries
     the exposure, or another model's predictor, so the Job's per-row exposure would count twice.
 
-    Dated line (f) of FR-189 (#1507, comment 7643902135), read last: the role-`frequency` model's
-    offset is `log_column` (`offset`, naming the frequency model), and the excess model's weight
-    is the column that offset names (`weight`). At a reconciliation the excess weight is also the
-    request's column, so the three are one column; at compile it is the quote's exposure column.
+    Dated line (f) of FR-189 (#1507, comment 7643902135), read after the kind and cap checks: the
+    role-`frequency` model's offset is `log_column` (`offset`, naming the frequency model), and
+    the excess model's weight is the column that offset names (`weight`). At a reconciliation the
+    excess weight is also the request's column, so the three are one column. At compile
+    `exposure_column` is the frequency's `log_column` column, so the excess weight is compared
+    with it at the `weight` check above, before the kind and cap checks.
     """
     excess_ref = str(large_loss.excess_model)
     excess = [m for m in models if m.ref == excess_ref]
@@ -487,9 +491,10 @@ def _check_separate_model(
         raise _mismatch(where, ref, "kind")
     if stop.cap_minor != large_loss.attachment_minor:
         raise _mismatch(where, ref, "cap_minor")
-    # Dated line (f): read last, so every cause above keeps its answer. The excess term is a rate
-    # per unit of the quote's exposure, read from the column the frequency model's `log_column`
-    # offset names; the excess model is weighted by that same column.
+    # Dated line (f), after the kind and cap checks. The excess term is a rate per unit of the
+    # quote's exposure, read from the column the frequency model's `log_column` offset names; the
+    # excess model is weighted by that same column. At compile `exposure_column` is already that
+    # column, so the excess weight was compared with it above (`weight`), before these checks.
     frequency = [m for m in base if m.role == "frequency"]
     if frequency:
         if frequency[0].offset_kind != "log_column":

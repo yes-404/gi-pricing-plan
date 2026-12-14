@@ -66,6 +66,7 @@ from pricing_core.modelling.factors import (
 )
 from pricing_core.modelling.groupings import grouping_ancestors
 from pricing_core.modelling.loss_treatment import (
+    RouteModel,
     RouteRole,
     check_loss_treatment_route,
     loss_treatment_of,
@@ -1399,21 +1400,23 @@ def _refuse_loss_treatment_routes(
                 route_model_of(str(ref), payloads[str(ref)], role=role)
                 for ref, role in peril_model_roles(peril)
             ]
-            frequency = next((m for m in models if m.role == "frequency"), None)
             check_loss_treatment_route(
                 f"{structure_ref} peril {peril.peril!r}",
                 peril.large_loss,
                 models,
                 method=peril.method,
-                # The column the quote's exposure is read from (FR-189 dated line (f)): the
-                # frequency model's offset column, where that offset is `log_column`. Any other
-                # offset names no exposure column, and the guard refuses it naming `offset`.
-                exposure_column=(
-                    frequency.offset_column
-                    if frequency is not None and frequency.offset_kind == "log_column"
-                    else None
-                ),
+                exposure_column=exposure_column_of(models),
             )
+
+
+def exposure_column_of(models: Sequence[RouteModel]) -> str | None:
+    """The column a quote's exposure is read from at compile (FR-189 dated line (f)): the
+    frequency model's offset column, where that offset is `log_column`. Any other offset, or no
+    frequency model, names no exposure column, and the guard refuses it naming `offset`."""
+    frequency = next((m for m in models if m.role == "frequency"), None)
+    if frequency is None or frequency.offset_kind != "log_column":
+        return None
+    return frequency.offset_column
 
 
 def _refuse_offset_loss_treatment(payloads: Mapping[str, Any]) -> None:

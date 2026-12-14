@@ -14,9 +14,10 @@ declared weight column, as the platform and compile now pass them. Three refusal
 Dated 2026-12-12 (#1507, comment 7643902135, the rating path for `separate_model`): the
 frequency model's offset is `log_column`, else refused naming `offset`; and its offset column
 is the column the excess model is weighted by, else refused naming `weight`. These two causes
-are read last, so every cause above keeps its answer. At reconcile the excess weight is also
-the reconciliation's column, so the three are one column; at compile the frequency's offset
-column is the column the quote's exposure is read from.
+are read after the kind and cap checks; at compile the excess weight is compared with the
+frequency's `log_column` column earlier, at the `weight` check. At reconcile the excess weight
+is also the reconciliation's column, so the three are one column; at compile the frequency's
+offset column is the column the quote's exposure is read from.
 
 A `(ref, treatment)` pair carries no role, and the arm reads it as it did before;
 `test_loss_treatment_route.py` holds that, unchanged.
@@ -33,6 +34,7 @@ from pricing_core.modelling.loss_treatment import (
     check_loss_treatment_route,
     route_model_of,
 )
+from pricing_core.rating.compile import exposure_column_of
 from pricing_core.safe_error import CodedError
 
 _WHERE = "peril 'AD' of peril_structure:p@1"
@@ -62,13 +64,6 @@ def _routed(
             _EXCESS_REF, _excess(), "excess", excess_response, excess_weight, offset_column=None
         ),
     ]
-
-
-def _compile_column(models: list[RouteModel]) -> str | None:
-    """The column compile passes (`_refuse_loss_treatment_routes`): the frequency model's offset
-    column where that offset is `log_column`, else none."""
-    frequency = next(m for m in models if m.role == "frequency")
-    return frequency.offset_column if frequency.offset_kind == "log_column" else None
 
 
 def _check(models: list[RouteModel], exposure_column: str | None = "exposure_years") -> None:
@@ -123,7 +118,7 @@ def test_at_compile_the_excess_weight_is_compared_with_the_frequency_offset_colu
     """Compile passes the frequency model's `log_column` offset column, the column the quote's
     exposure is read from, and the excess weight is compared with it."""
     message = _mismatch(
-        _routed(excess_weight="claim_count"), exposure_column=_compile_column(_routed())
+        _routed(excess_weight="claim_count"), exposure_column=exposure_column_of(_routed())
     )
     assert _EXCESS_REF in message
     assert "(weight differs)" in message
@@ -135,8 +130,8 @@ def test_at_compile_a_column_offset_on_another_column_than_the_excess_weight_nam
     """A `column` offset names no exposure column, so compile passes none; the offset is the
     cause, and the frequency model is named for `offset`, as at a reconciliation."""
     models = _routed(frequency_offset_kind="column", frequency_offset_column="policy_years")
-    assert _compile_column(models) is None
-    for exposure_column in (_compile_column(models), "exposure_years"):
+    assert exposure_column_of(models) is None
+    for exposure_column in (exposure_column_of(models), "exposure_years"):
         message = _mismatch(models, exposure_column=exposure_column)
         assert _FREQ in message
         assert "(offset differs)" in message
@@ -149,10 +144,11 @@ def test_a_frequency_model_without_a_log_column_offset_is_refused_naming_the_off
 ) -> None:
     """The excess term is a rate per unit of the quote's exposure, read from the column the
     frequency model's `log_column` offset names; any other offset names no exposure to read.
-    At a reconciliation the column is the request's; at compile it is none (`_compile_column`)."""
+    At a reconciliation the column is the request's; at compile it is none (`exposure_column_of`,
+    the function compile calls)."""
     column = None if kind in ("model", "none", None) else "exposure_years"
     models = _routed(frequency_offset_kind=kind, frequency_offset_column=column)
-    for exposure_column in ("exposure_years", _compile_column(models)):
+    for exposure_column in ("exposure_years", exposure_column_of(models)):
         message = _mismatch(models, exposure_column=exposure_column)
         assert _FREQ in message
         assert "(offset differs)" in message
@@ -168,7 +164,7 @@ def test_a_frequency_offset_column_other_than_the_excess_weight_is_refused_namin
     reconciliation whose column is the excess weight, where the request's own comparison
     passes and only this one can refuse."""
     models = _routed(frequency_offset_column="policy_years")
-    exposure_column = "exposure_years" if at == "reconcile" else _compile_column(models)
+    exposure_column = "exposure_years" if at == "reconcile" else exposure_column_of(models)
     message = _mismatch(models, exposure_column=exposure_column)
     assert _EXCESS_REF in message
     assert "(weight differs)" in message

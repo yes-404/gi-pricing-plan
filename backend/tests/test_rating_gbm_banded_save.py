@@ -227,8 +227,9 @@ async def test_the_excess_model_of_a_separate_model_peril_is_checked_at_save(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A `separate_model` peril's excess model is one of the structure's components (FR-189), so
-    the save check reaches it: a banded GBM as the excess model is refused, though the peril's
-    own models pass."""
+    the save check reaches it: a banded GBM as the excess model is refused. The peril's frequency
+    and severity models are not served (the session finds no row for them, and the check skips
+    an absent model), so the refusal can only come from the excess model."""
     band = _factor("driver_age_band", "driver_age", FactorType.BANDING)
     _serve(monkeypatch, (band,))
     peril = PerilComponent(
