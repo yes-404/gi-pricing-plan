@@ -149,5 +149,8 @@ async def test_an_input_step_naming_an_undeclared_input_is_refused_at_compile() 
     algorithm["input_contract"] = [
         field for field in algorithm["input_contract"] if field["name"] != "exposure_years"
     ]
-    with pytest.raises(ValueError, match="exposure_years"):
+    # The refusal is a ValidationIssue, whose message is a literal that names no name
+    # (NFR-499, #1712 S7c): the code is asserted here, the step at save in
+    # backend/tests/test_issue_refusal_errors.py.
+    with pytest.raises(ValueError, match=r"^RATING_GRAPH_UNRESOLVED_REF: "):
         await compiled_bundle(glm_world(), algorithm)

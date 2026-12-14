@@ -78,3 +78,36 @@ def test_a_real_validation_refusal_has_a_literal_detail_and_the_step_only_in_err
     assert SENT not in problem.title
     assert all(SENT not in e.message for e in problem.errors)
     assert [SENT in e.field for e in problem.errors] == [True]
+
+
+@pytest.mark.req("FR-213")
+def test_an_input_step_naming_an_undeclared_input_is_refused_naming_the_step_only() -> None:
+    """The undeclared name is the sentinel: the refusal locates the step, never the name."""
+    from model_schema.rating import RatingAlgorithm
+    from pricing_core.rating.compile import validate_algorithm
+
+    data = {
+        "slug": "motor-gb", "version": 1,
+        "input_contract": [{"name": "driver_age", "type": "int", "nullable": False}],
+        "outputs": [{"name": "payable_premium_minor", "type": "money_minor", "required": True}],
+        "steps": [
+            {"step_id": "s_in", "type": "input", "label": "age", "input_name": f"in_{SENT}",
+             "on_missing": "error", "produces": "driver_age"},
+            {"step_id": "s_calc", "type": "expression", "label": "c",
+             "expr": "driver_age * 2", "result_type": "money_minor",
+             "consumes": ["driver_age"], "produces": "premium"},
+            {"step_id": "s_out", "type": "output", "label": "o",
+             "output_name": "payable_premium_minor", "rounding": {"mode": "half_even", "dp": 0},
+             "consumes": ["premium"]},
+        ],
+    }
+    issues = validate_algorithm(RatingAlgorithm.model_validate(data))
+    with pytest.raises(PlatformError) as caught:
+        raise_first_issue(issues)
+    problem = caught.value.to_problem()
+    assert problem.status == 422
+    assert [(e.code, e.field) for e in problem.errors] == [
+        ("RATING_GRAPH_UNRESOLVED_REF", "steps.s_in.input_name")
+    ]
+    assert SENT not in (problem.detail or "")
+    assert all(SENT not in e.message for e in problem.errors)
