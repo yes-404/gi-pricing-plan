@@ -44,6 +44,8 @@ def _quote(inputs: dict[str, object]) -> QuoteContext:
 async def test_a_declared_bool_exposure_is_refused_at_a_glm_log_offset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A Bundle compiled before the compile check (FR-239), whose `bool` exposure that check
+    now refuses: what is tested is the refusal at score, at the GLM log offset."""
     # stored-bundle case (FR-239): compiled before the compile check; the compile refusal is held by
     # test_numeric_source_types.py::
     #     test_a_bool_input_mapped_to_the_offset_column_is_refused_at_compile
@@ -129,8 +131,10 @@ async def test_a_boolean_for_a_declared_number_is_refused_by_the_input_contract(
 async def test_a_typed_boolean_exposure_column_is_refused_on_every_batch_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A batch reads a typed dataset column, not request rows: each row reaches the model as
-    a one-row frame whose column is Boolean, refused by the offset's own type check."""
+    """A Bundle compiled before the compile check (FR-239), whose `bool` exposure that check
+    now refuses: what is tested is the refusal at score. A batch reads a typed dataset column,
+    not request rows: each row reaches the model as a one-row frame whose column is Boolean,
+    refused by the offset's own type check."""
     # stored-bundle case (FR-239): compiled before the compile check; the compile refusal is held by
     # test_numeric_source_types.py::
     #     test_a_bool_input_mapped_to_the_offset_column_is_refused_at_compile
