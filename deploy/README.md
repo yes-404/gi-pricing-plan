@@ -321,9 +321,17 @@ on ephemeral ports so a test project cannot collide with the dev stack.
 
 ## Thread count of a model fit
 
-A GLM fit uses the OpenMP thread pool of the `glum` library. The pool is the number of CPUs the process may use, unless `OMP_NUM_THREADS` is set. Measured on 6 December 2026 with glum 3.5.0 on main da6dde970: a negative-binomial fit of 8,000 rows (the `test_glm.py` family book) is **refused** with `GLM_DID_NOT_CONVERGE` when the pool is one thread, whether `OMP_NUM_THREADS=1` is set or only one CPU is visible to the process; at 2, 4 or 8 threads it converges in 4 iterations. A fit of the same books for Poisson, gamma, inverse-Gaussian, Tweedie, binomial and Gaussian converges at 1, 2, 4 and 8 threads, and where a fit converges its coefficients agree between pool sizes to 5.6e-16. With one visible CPU and `OMP_NUM_THREADS` set to 2 or 4, the negative-binomial fit converges as well. The compose file and the image set no thread variable, and the worker services limit memory only (no CPU limit). The test suite and CI fit at 4 threads because the root `conftest.py` sets 4 when no variable is set. This was not measured in a container, on data larger than the test books, or with more than one factor (issue #2009).
+A GLM fit runs at a fixed OpenMP thread pool of 4, which the platform sets around the fit and
+restores afterwards (ADR-2190). Nothing needs to be set in the worker's environment: the fit does
+not read `OMP_NUM_THREADS` for its own pool, and the fit result records the pool as
+`openmp_threads`. If the pool cannot be set to 4, the fit is refused with
+`GLM_THREAD_POOL_UNSETTABLE`. A host with fewer than four CPUs still runs four threads; this was
+measured to cost 7 ms on a small Poisson fit on one CPU.
 
-**What to do today:** give a fit two or more threads. Set `OMP_NUM_THREADS` to 2 or more (the tests use 4) in the environment of the worker that runs fits (for example in the shared `x-gip-env` block of `deploy/docker-compose.yml`, which the worker services share), and do not run a fit on a process with one visible CPU without it.
+The reason is that a GLM's result depended on the pool. Measured with glum 3.5.0: a negative
+binomial fit was refused with `GLM_DID_NOT_CONVERGE` at one thread and converged at two or more,
+and one visible CPU gives one thread when nothing is set (issue #2009). GBM and EBM fits did not
+change with the thread count, and the platform does not fix their pools.
 
 ## The audit anchor signing key (FR-373)
 

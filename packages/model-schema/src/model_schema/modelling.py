@@ -1923,6 +1923,10 @@ class GlmFitResult(BaseModel):
     #: rows and exposure. **Optional, and the absence is meaningful:** `None` is "not recorded" (a
     #: Model fitted before the field existed), `()` is "every row mapped".
     grouping_unmapped: tuple[GroupingUnmapped, ...] | None = None
+    #: FR-115 as amended 2026-12-14 (ADR-2190): the OpenMP thread pool the fit ran at, 4 for
+    #: every fit since that date. A fact about the fit, not the spec, so not in `spec_hash`.
+    #: `None` is "not recorded" (a Model fitted before the field existed).
+    openmp_threads: int | None = Field(default=None, ge=1)
 
     @property
     def intercept(self) -> Coefficient | None:
