@@ -288,18 +288,35 @@ def test_the_census_sees_each_shape_of_write_and_reports_a_stale_entry(tmp_path:
             encoding="utf-8",
         )
 
+    migration = tmp_path / "backend" / "migrations" / "versions" / "x_planted.py"
+    migration.parent.mkdir(parents=True)
+    migration.write_text(
+        "import sqlalchemy as sa\n"
+        "from alembic import op\n"
+        "from app.db.models import RoleAssignmentRow\n"
+        "def upgrade():\n    op.bulk_insert(sa.table('role_assignments'), [])\n"
+        "def upgrade2():\n    T = RoleAssignmentRow.__table__\n    op.execute(T.insert())\n"
+        "def upgrade3(m):\n    t = m.tables['role_assignments']\n    op.execute(t.insert())\n"
+        "def upgrade4():\n    t = sa.table('role_assignments')\n    op.execute(sa.insert(t))\n"
+        "def downgrade():\n    op.execute('GRANT SELECT ON role_assignments TO app')\n",
+        encoding="utf-8",
+    )
+
     sites = write_sites(tmp_path)
     writers = (
         Writer("backend/src/planted.py", "allowed", "planted"),
         Writer("backend/src/planted.py", "g", "planted, and stale: g only reads"),
     )
     reported = unlisted(sites, writers)
-    # a to f and i to q in the planted file, and the two aliased builds in each other root
-    assert len(reported) == 19, reported
+    # a to f and i to q in the planted file, the two aliased builds in each other root, and the
+    # four writes in the migration (a bulk insert, and an insert through each table alias); the
+    # migration's GRANT is not a write
+    assert len(reported) == 23, reported
     assert not any("allowed" in r for r in reported)
     assert {r.split(":", 1)[0] for r in reported} == {
         "backend/src/planted.py",
         "examples/elsewhere.py",
         "scripts/elsewhere.py",
+        "backend/migrations/versions/x_planted.py",
     }
     assert stale(sites, writers) == [writers[1]]
