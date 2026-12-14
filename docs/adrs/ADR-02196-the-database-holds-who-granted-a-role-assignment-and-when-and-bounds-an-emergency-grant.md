@@ -87,7 +87,7 @@ The options considered, from #2075:
    maintainer, 2026-12-12, #1494 comment 7645377738). The check is added validated, not `NOT VALID`
    (`backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py:134`),
    and the upgrade's count is built from the check's own expression (`_PRECOUNTS`, same file,
-   lines 89-93).
+   lines 90-96).
 6. **The grant events carry the assignment's id** (`after.assignment_id`), on
    `role_assignment.granted` and `break_glass.granted`.
 7. **The database checks a role's slug.** `ck_roles_slug_pattern` is `slug ~
