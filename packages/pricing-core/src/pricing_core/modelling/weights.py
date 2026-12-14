@@ -212,6 +212,13 @@ def require_usable_weights(
     `error` is the calling arm's own fit-error class (`GlmFitError`, `GbmFitError`,
     `EbmFitError`), so the platform's handler maps the one code whichever arm raised it.
     """
+    if spec.weight.kind == "column" and data.schema.get(str(spec.weight.column)) == pl.Boolean:
+        raise error(
+            WEIGHT_INVALID_CODE,
+            f"the declared weight column {str(spec.weight.column)!r} is a Boolean column in "
+            f"{what}, and a model with a weight column requires it as a number. Nothing was "
+            "estimated.",
+        )
     weights = _weights(data, spec)
     if weights is None:
         return _exclude(data, np.ones(data.height, dtype=np.bool_), spec)

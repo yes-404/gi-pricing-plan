@@ -639,6 +639,16 @@ def fit_glm(
     x = design.to_numpy()
 
     offset = None
+    if (
+        spec.offset.kind in {"log_column", "column"}
+        and data.schema.get(str(spec.offset.column)) == pl.Boolean
+    ):
+        raise GlmFitError(
+            "OFFSET_REQUIRED_FOR_FREQUENCY" if spec.offset.kind == "log_column"
+            else "MODEL_OFFSET_MISSING",
+            f"{spec.offset.column!r} is a Boolean column and an offset column must hold "
+            "numbers, so the column is refused rather than cast. Nothing was estimated.",
+        )
     if spec.offset.kind == "log_column":
         exposure = data[str(spec.offset.column)].cast(pl.Float64).to_numpy()
         if np.any(exposure <= 0):
