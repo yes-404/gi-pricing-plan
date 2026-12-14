@@ -27,20 +27,24 @@ def _names_the_value(text: str) -> bool:
     return re.search(r"(?<![\w.-])true(?![\w.])", text, re.IGNORECASE) is not None
 
 
+def _quote(inputs: dict[str, object]) -> QuoteContext:
+    return QuoteContext.model_validate({
+        "purpose": "new_business",
+        "quoted_at": datetime(2026, 11, 15, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None),
+        "effective_date": "2026-11-16",
+        "inputs": inputs,
+        "options": QuoteContextOptions(
+            rating_version_ref=ArtifactRef(type="rating_version", slug="glm-golden", version=1)
+        ),
+    })
+
+
 @pytest.mark.req("FR-121")
 async def test_a_declared_bool_exposure_is_refused_at_a_glm_log_offset() -> None:
     algorithm = algorithm_payload()
     algorithm["input_contract"][2] = {"name": "exposure_years", "type": "bool", "nullable": False}
     compiled = load_bundle(await compiled_bundle(glm_world(), algorithm))
-    ctx = QuoteContext.model_validate({
-        "purpose": "new_business",
-        "quoted_at": datetime(2026, 11, 15, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None),
-        "effective_date": "2026-11-16",
-        "inputs": {"driver_age": 25, "region": "N1", "exposure_years": True},
-        "options": QuoteContextOptions(
-            rating_version_ref=ArtifactRef(type="rating_version", slug="glm-golden", version=1)
-        ),
-    })
+    ctx = _quote({"driver_age": 25, "region": "N1", "exposure_years": True})
     with pytest.raises(ValueError, match=r"MODEL_CALL_FAILED.*MODEL_OFFSET_MISSING") as caught:
         await score_one(compiled, ctx)
     # The rating runtime passes on the code and the model, never the model's own text (NFR-499).
@@ -94,3 +98,19 @@ def test_a_boolean_column_offset_is_refused_at_gbm_scoring(backend: str) -> None
     assert refused.value.code == "OFFSET_NOT_RECONSTRUCTABLE"
     assert "exposure_years" in str(refused.value)
     assert not re.search(r"(?<![\w.-])false(?![\w.])", str(refused.value), re.IGNORECASE)
+
+
+@pytest.mark.req("FR-213")
+@pytest.mark.parametrize(
+    ("name", "wording"), [("driver_age", "must be int"), ("exposure_years", "must be numeric")]
+)
+async def test_a_boolean_for_a_declared_number_is_refused_by_the_input_contract(
+    name: str, wording: str
+) -> None:
+    """Python's `bool` is an `int`; the contract refuses it for `int` and `decimal` alike."""
+    compiled = load_bundle(await compiled_bundle(glm_world(), algorithm_payload()))
+    inputs: dict[str, object] = {"driver_age": 25, "region": "N1", "exposure_years": 1.0}
+    inputs[name] = True
+    with pytest.raises(ValueError, match="INPUT_CONTRACT_VIOLATION") as refused:
+        await score_one(compiled, _quote(inputs))
+    assert wording in str(refused.value)
