@@ -10,6 +10,7 @@ from uuid import UUID
 
 import pytest
 from backend.tests.conftest_db import seed_as_owner
+from backend.tests.test_route_scope_guard import NOT_A_PERMISSION_CHECK
 from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,6 +60,7 @@ async def _assign(
                 role_id=role.id,
                 scope_type=scope_type.value,
                 scope_id=scope_id,
+                seeded=True,
             )
         )
 
@@ -520,9 +522,11 @@ async def test_break_glass_is_time_boxed_and_expires(
         )
     assert Permission.APPROVAL_DECIDE in held
 
-    # Expire it and confirm the grant stops conferring anything.
+    # Expire it and confirm the grant stops conferring anything. The grant is moved back an hour
+    # with it: an expiry is after its creation and at most eight hours after (ADR-2196).
     async with owner_database.unit_of_work() as session:
         row = await session.get(RoleAssignmentRow, assignment.id)
+        row.created_at = datetime.now(UTC) - timedelta(hours=1)
         row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     async with database.session() as session:
         held = await rbac.effective_permissions(
@@ -638,6 +642,7 @@ async def test_a_role_assignment_on_a_service_account_confers_nothing(
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
                 scope_id=None,
+                seeded=True,
             )
         )
 
@@ -918,6 +923,35 @@ async def test_creating_a_role_never_writes_its_created_at(
     assert "created_at" not in columns
 
 
+@pytest.mark.req("FR-344", "FR-348")
+async def test_creating_a_role_names_exactly_its_five_columns(
+    database: Database, workspace_id
+) -> None:
+    """The INSERT `create_role` sends on the application's connection names exactly `id`,
+    `workspace_id`, `slug`, `description` and `permissions`: `builtin` and `created_at` are the
+    server's (their defaults), and the application holds INSERT on neither (FR-348)."""
+    admin = _user()
+    await _assign(database, workspace_id, admin, "admin")
+    statements: list[str] = []
+
+    def capture(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        if statement.lstrip().upper().startswith("INSERT INTO ROLES"):
+            statements.append(statement)
+
+    engine = database.engine.sync_engine
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        await _create_role(
+            database, workspace_id, admin, f"columns_{new_uuid7().hex[-6:]}", Permission.MODEL_READ
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    (insert,) = statements
+    named = insert.split("(", 1)[1].split(")", 1)[0]
+    columns = {column.strip() for column in named.split(",")}
+    assert columns == {"id", "workspace_id", "slug", "description", "permissions"}, columns
+
+
 @pytest.mark.req("FR-344")
 async def test_two_concurrent_creations_of_one_slug_store_one_role_and_refuse_the_other(
     database: Database, workspace_id
@@ -994,13 +1028,27 @@ async def test_a_role_with_an_environment_write_and_no_settings_read_is_refused(
 
 def _environment_checks() -> tuple[set[str], list[str]]:
     """Every permission checked with an Environment as its resource in the application's source,
-    and every mention of `ScopeType.ENVIRONMENT` that is not inside such a check."""
+    and every mention of `ScopeType.ENVIRONMENT` that is not inside such a check.
+
+    A mention inside a function of `NOT_A_PERMISSION_CHECK` (the route-scope control's list, one
+    list for both tests) is not a stray: such a function builds a resource that no permission
+    check reads. Today that is `approvals.approval_resource`, whose Environment scopes the
+    approver-role lookup of FR-345, while `approval:decide` is checked workspace-wide with no
+    resource. `test_the_approval_resource_reaches_only_the_role_lookup` (test_approval_scope.py)
+    holds that true. The exemption is by function, never by line."""
     root = Path(rbac.__file__).resolve().parents[1]
     checked: set[str] = set()
     stray: list[str] = []
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text(), filename=str(path))
         inside: set[int] = set()
+        module = "app." + ".".join(path.relative_to(root).with_suffix("").parts)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+                and (module, node.name) in NOT_A_PERMISSION_CHECK
+            ):
+                inside.update(id(inner) for inner in ast.walk(node))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -1106,6 +1154,8 @@ async def _a_role_manager_in_an_unseeded_workspace(workspace_id) -> Principal:
         )
         session.add(role)
         await session.flush()
+        # "Unseeded" means no built-in ROLE was seeded; the manager's assignment is a fixture row,
+        # marked seeded as the constraint requires.
         session.add(
             RoleAssignmentRow(
                 workspace_id=workspace_id,
@@ -1113,6 +1163,7 @@ async def _a_role_manager_in_an_unseeded_workspace(workspace_id) -> Principal:
                 principal_id=manager.id,
                 role_id=role.id,
                 scope_type="workspace",
+                seeded=True,
             )
         )
 

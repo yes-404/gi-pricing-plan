@@ -239,6 +239,7 @@ async def test_another_workspaces_account_is_404_not_403(
                 principal_id=principal.id,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
         session.add(

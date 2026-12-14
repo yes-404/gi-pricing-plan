@@ -128,6 +128,7 @@ async def test_completing_another_workspaces_upload_is_the_missing_404(
                 principal_id=principal.id,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
         session.add(WorkspaceMemberRow(user_id=principal.id, workspace_id=other))
