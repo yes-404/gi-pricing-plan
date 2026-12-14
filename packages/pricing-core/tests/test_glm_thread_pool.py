@@ -400,6 +400,32 @@ def test_a_thread_limit_below_the_pool_is_refused() -> None:
     assert "OMP_THREAD_LIMIT" in outcome["message"]
 
 
+def test_dynamic_thread_adjustment_is_refused() -> None:
+    """`OMP_DYNAMIC` true lets the runtime run a region on fewer threads than the pool, by load,
+    while the pool still reads 4, so the fit would record a pool it did not run at. It is
+    refused instead (ADR-2190 item 2)."""
+    env = {k: v for k, v in os.environ.items() if k not in {"OMP_NUM_THREADS", "OMP_THREAD_LIMIT"}}
+    env["OMP_DYNAMIC"] = "true"
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD_LIMITED, str(_TESTS)],
+        env=env, capture_output=True, text=True, timeout=300, check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    outcome = json.loads(done.stdout.strip().splitlines()[-1])
+    assert outcome["fitted"] is False, outcome
+    assert outcome["code"] == "GLM_THREAD_POOL_UNSETTABLE"
+    assert "OMP_DYNAMIC" in outcome["message"]
+
+
+def test_an_unreadable_dynamic_setting_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dynamic-adjustment setting that cannot be read is an unknown pool (ADR-2190 item 2)."""
+    monkeypatch.setattr(glm_module, "_omp_dynamic", lambda _path: None)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb()
+    assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
+    assert "OMP_DYNAMIC" in str(refused.value)
+
+
 def _first_fit_stops_after_one_step(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """Make glum's first fit of the call stop after one step (`max_iter` 1), and every later fit
     run as the spec says. The final fit is the last one, so it alone would converge."""
@@ -431,6 +457,9 @@ def test_a_cross_validation_fold_fit_that_did_not_converge_is_refused(
     assert refused.value.code == "GLM_DID_NOT_CONVERGE"
     assert "cross-validation fit of fold 0 at alpha=0" in str(refused.value)
     assert "after 1 of at most 1 iterations" in str(refused.value)
+    # The factors are named as the final fit's refusal names them (FR-115).
+    assert refused.value.terms
+    assert all(term.startswith("area") for term in refused.value.terms), refused.value.terms
     assert len(calls) == 1
 
 

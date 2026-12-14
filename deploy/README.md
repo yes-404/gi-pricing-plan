@@ -325,14 +325,15 @@ A GLM fit runs at a fixed OpenMP thread pool of 4, which the platform sets aroun
 restores afterwards (ADR-2190). Nothing needs to be set in the worker's environment: the fit does
 not read `OMP_NUM_THREADS` for its own pool, and the fit result records the pool as
 `openmp_threads`. If the pool cannot be set to 4, the fit is refused with
-`GLM_THREAD_POOL_UNSETTABLE`. So is every GLM fit under an `OMP_THREAD_LIMIT` below 4 in the
-worker's environment, or on an OpenMP runtime whose thread limit cannot be read: the limit caps
-the threads OpenMP runs without changing the pool it reports, so such a fit would run at fewer
-threads than it records. What an operator sees: every GLM fit job, and every GBM transparency
-job (its GLM approximation is a GLM fit), fails with `GLM_THREAD_POOL_UNSETTABLE`, and its message
-states the limit read and names `OMP_THREAD_LIMIT`; nothing is fitted or stored. GBM and EBM fits
-are not affected. Leave `OMP_THREAD_LIMIT`
-unset, or set it to 4 or more, restart the worker (the OpenMP runtime reads the variable when
+`GLM_THREAD_POOL_UNSETTABLE`. So is every GLM fit under an `OMP_THREAD_LIMIT` below 4 or an
+`OMP_DYNAMIC` set true in the worker's environment, or on an OpenMP runtime where either cannot be
+read: both let OpenMP run fewer threads than the pool it reports, so such a fit would run at fewer
+threads than it records. What an operator sees: every job that makes a GLM fit fails with
+`GLM_THREAD_POOL_UNSETTABLE`: a GLM fit job, and a GBM transparency job that fits its GLM
+approximation (one that reuses a stored approximation fits nothing and is not refused). The
+message states what was read and names `OMP_THREAD_LIMIT` or `OMP_DYNAMIC`; nothing is fitted or
+stored. GBM and EBM fits are not affected. Leave `OMP_THREAD_LIMIT` unset or set it to 4 or more,
+leave `OMP_DYNAMIC` unset or set it to false, restart the worker (the OpenMP runtime reads both when
 it loads), and submit the fit again. A host with
 fewer than four CPUs still runs four threads; this was
 measured to cost 7 ms on a small Poisson fit on one CPU.

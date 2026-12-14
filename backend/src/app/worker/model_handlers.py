@@ -686,6 +686,13 @@ def _fit(parameters: dict[str, Any], callback: ProgressCallback) -> JobResult:
         # gone (OQ-646); nothing here continues past it: the Job fails, coded, with a fixed
         # sentence (never the exception's text).
         raise _diagnostics_refusal(exc) from exc
+    except GlmFitError as exc:
+        # FR-172 as amended 2026-12-14: the type-III block refits the GLM without each factor,
+        # and a refit refused for its thread pool refuses the diagnostics with that code. Mapped
+        # as the fit's own refusal is, so the Job stores the code, not `JOB_HANDLER_FAILED`.
+        raise PlatformError(
+            exc.code, "The diagnostics could not be computed", 409, str(exc)
+        ) from exc
     diagnostics_seconds = time.perf_counter() - diagnostics_started
     _log.info(
         "diagnostics complete",
@@ -1353,6 +1360,13 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
             # FR-109, FR-2143: a refusal escaping the surrogate's diagnostics keeps its name, with
             # the fixed value-free sentence (never the exception's text).
             raise _diagnostics_refusal(exc) from exc
+        except GlmFitError as exc:
+            # FR-172 as amended 2026-12-14, as the fit's diagnostics: a type-III refit refused for
+            # its thread pool keeps its code.
+            raise PlatformError(
+                exc.code, "The diagnostics of the GLM approximation could not be computed", 409,
+                str(exc),
+            ) from exc
     progress.update(0.62, "tree shap")
     try:
         summary = build_shap_summary(

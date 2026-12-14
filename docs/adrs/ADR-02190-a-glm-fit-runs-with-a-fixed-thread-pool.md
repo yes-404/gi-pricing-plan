@@ -3,7 +3,7 @@ id: ADR-2190
 family: decision
 title: A GLM fit runs with a fixed thread pool
 status: active                 # draft → active → superseded | retired (§1.2a)
-created: 2026-12-14
+created: 2026-12-06
 owner: decision-maker          # creates via adr-write; maintainer accepts draft → active
 tree: 332bd91a8f83e9307547a25aab18ef6690807ee7
 supersedes: []
@@ -63,6 +63,11 @@ Options considered:
    limit of 2 a fit read its pool as 4, ran at two threads and recorded 4. The thread limit of
    each OpenMP runtime is therefore read too (`omp_get_thread_limit`), and a fit is refused with
    `GLM_THREAD_POOL_UNSETTABLE` when any limit is below 4 or cannot be read.
+   *Added 2026-12-14, on a whole read of the change and a measurement:* `OMP_DYNAMIC` true is the
+   same gap: the runtime may run a region on fewer threads than the pool, by load, while the pool
+   still reads 4, and under it the negative binomial fit that converges at 4 was refused
+   `GLM_DID_NOT_CONVERGE`. Dynamic adjustment is read from each runtime too (`omp_get_dynamic`),
+   and a fit is refused with `GLM_THREAD_POOL_UNSETTABLE` when it is on or cannot be read.
 3. **The fit result records the pool** in the optional field `openmp_threads`. The field is not
    part of `spec_hash`: it is a fact about the fit, not about the spec.
 4. **The field is left out of the serialised result when it is not recorded.** It is declared

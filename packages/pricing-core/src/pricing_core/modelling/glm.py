@@ -326,6 +326,7 @@ def _fit_cv_path(
     offset: np.ndarray | None,
     weights: np.ndarray | None,
     report: ProgressCallback,
+    terms: Sequence[str] = (),
 ) -> tuple[float, CrossValidationDiagnostics]:
     """Score every alpha in `spec.cv.alphas` over `spec.cv.folds` held-out folds, and
     return the alpha with the lowest mean held-out deviance alongside the full scanned
@@ -335,7 +336,8 @@ def _fit_cv_path(
     built for the final fit — CV selects the penalty a single fit at that alpha would use,
     so the folds are drawn from `x`/`response`/`offset`/`weights` directly. `data` is
     passed only so `assign_folds` can read `key_column`/`time_column` by name; the fold
-    index it returns is what actually slices the arrays.
+    index it returns is what actually slices the arrays. `terms` are the design's column names,
+    which a fold fit's refusal names as the final fit's does (FR-115).
     """
     from glum import GeneralizedLinearRegressor
 
@@ -392,6 +394,7 @@ def _fit_cv_path(
             _require_converged(
                 fold_estimator, spec,
                 fit=f"the cross-validation fit of fold {fold} at alpha={alpha:g}",
+                terms=terms,
             )
             held_offset = offset[test_mask] if offset is not None else None
             mu = fold_estimator.predict(x[test_mask], offset=held_offset)
@@ -651,6 +654,19 @@ def fixed_openmp_pool() -> Iterator[int]:
                 "cannot be known to run (set `OMP_THREAD_LIMIT` to 4 or more, or leave it "
                 "unset). A GLM fit runs only at its fixed pool (ADR-2190); nothing was fitted.",
             )
+        # `OMP_DYNAMIC` true lets the runtime give a parallel region fewer threads than the
+        # pool, by load, while the pool still reads 4; read from each runtime as the limit is,
+        # and one that cannot be read is an unknown pool too.
+        dynamic = [_omp_dynamic(p.get("filepath")) for p in openmp]
+        if any(flag is None or flag != 0 for flag in dynamic):
+            shown_dynamic = ["unreadable" if flag is None else bool(flag) for flag in dynamic]
+            raise GlmFitError(
+                "GLM_THREAD_POOL_UNSETTABLE",
+                f"dynamic thread adjustment reads {shown_dynamic}, so a pool of "
+                f"{GLM_OPENMP_THREADS} cannot be known to run (set `OMP_DYNAMIC` to false, or "
+                "leave it unset). A GLM fit runs only at its fixed pool (ADR-2190); nothing was "
+                "fitted.",
+            )
         yield GLM_OPENMP_THREADS
     except BaseException as body_error:
         try:
@@ -663,15 +679,28 @@ def fixed_openmp_pool() -> Iterator[int]:
 
 
 def _omp_thread_limit(path: str | None) -> int | None:
-    """`omp_get_thread_limit()` of the OpenMP runtime loaded from `path`, or `None` if unreadable.
+    """`omp_get_thread_limit()` of the OpenMP runtime loaded from `path`, or `None` if it
+    cannot be read."""
+    return _omp_query(path, "omp_get_thread_limit")
 
-    The OpenMP API's own query, read through `ctypes` from the library threadpoolctl reports;
-    the runtime is already loaded, so this opens no new copy of it.
+
+def _omp_dynamic(path: str | None) -> int | None:
+    """`omp_get_dynamic()` of the OpenMP runtime loaded from `path` (non-zero when the runtime may
+    run a region on fewer threads than the pool), or `None` if unreadable."""
+    return _omp_query(path, "omp_get_dynamic")
+
+
+def _omp_query(path: str | None, name: str) -> int | None:
+    """An argument-free `int` query of the OpenMP API, or `None` if it cannot be read.
+
+    Read through `ctypes` from the library threadpoolctl reports; the runtime is already
+    loaded, so this opens no new copy of it. Both queries read the calling thread's setting,
+    which is the thread the fit runs on.
     """
     if not path:
         return None
     try:
-        query = ctypes.CDLL(path).omp_get_thread_limit
+        query = getattr(ctypes.CDLL(path), name)
     except (OSError, AttributeError):
         return None
     query.restype = ctypes.c_int
@@ -823,7 +852,7 @@ def _fit_glm(
         report.update(0.16, f"cross-validating over {len(spec.cv.alphas)} alpha(s)")  # type: ignore[union-attr]
         fit_alpha, cv_diagnostics = _fit_cv_path(
             data, x, response, spec=spec, family=family, link=link,
-            offset=offset, weights=weights, report=report,
+            offset=offset, weights=weights, report=report, terms=design.columns,
         )
 
     estimator = GeneralizedLinearRegressor(
