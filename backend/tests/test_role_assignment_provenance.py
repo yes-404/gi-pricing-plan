@@ -880,6 +880,59 @@ async def _upgrade_refused(scratch: str) -> str:
     return "the upgrade ran"
 
 
+@pytest.mark.req("FR-2163")
+async def test_the_upgrade_names_each_row_it_marks_seeded_a_seed_row_and_a_direct_row_alike(
+    scratch_database: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """At the previous revision the owner writes, in one workspace, a row as the seed writes it
+    (a built-in role, no granter) and a row written directly (a custom role, no granter); in a
+    second workspace, 51 rows with no granter. The upgrade cannot tell the seed's row from the
+    direct one: it marks every one seeded. It prints, per workspace, the count it marked and each
+    row's role and principal ids; over 50 rows it prints the first 50 and says so."""
+    monkeypatch.setenv("GIP_MIGRATION_DATABASE_URL", scratch_database)
+    await _alembic(command.upgrade, _alembic_config(), PREVIOUS_REVISION)
+    one, many = sorted([new_uuid7(), new_uuid7()], key=str)
+    seed_principal, direct_principal = new_uuid7(), new_uuid7()
+
+    async def write(connection: AsyncConnection) -> tuple[UUID, UUID, list[tuple[str, str]]]:
+        seed_role = await _insert_role(connection, one, slug="approver", builtin=True)
+        direct_role = await _insert_role(connection, one, builtin=False)
+        await _insert_assignment(
+            connection, workspace_id=one, role_id=seed_role, principal_id=seed_principal
+        )
+        await _insert_assignment(
+            connection, workspace_id=one, role_id=direct_role, principal_id=direct_principal
+        )
+        role = await _insert_role(connection, many, builtin=False)
+        rows = []
+        for _ in range(51):
+            principal = new_uuid7()
+            await _insert_assignment(
+                connection, workspace_id=many, role_id=role, principal_id=principal
+            )
+            rows.append((str(role), str(principal)))
+        return seed_role, direct_role, sorted(rows)
+
+    seed_role, direct_role, many_rows = await _as_the_owner(scratch_database, write)
+    capsys.readouterr()
+    await _alembic(command.upgrade, _alembic_config(), REVISION)
+    lines = capsys.readouterr().out.splitlines()
+
+    seeded = "SELECT count(*) FILTER (WHERE seeded) FROM role_assignments"
+    assert await _scalar(scratch_database, seeded) == 53
+    first = lines.index(f"workspace {one}: 2 row(s) marked seeded")
+    assert sorted(lines[first + 1 : first + 3]) == sorted(
+        [
+            f"  role {seed_role} principal {seed_principal}",
+            f"  role {direct_role} principal {direct_principal}",
+        ]
+    ), lines
+    second = lines.index(f"workspace {many}: 51 row(s) marked seeded; the first 50 are listed")
+    listed = lines[second + 1 : second + 52]
+    assert listed[:50] == [f"  role {r} principal {p}" for r, p in many_rows[:50]], lines
+    assert not listed[50:] or not listed[50].startswith("  role "), lines
+
+
 @pytest.mark.req("FR-349")
 async def test_the_upgrade_refuses_a_database_holding_an_emergency_grant_outside_the_bound(
     scratch_database: str, monkeypatch: pytest.MonkeyPatch
