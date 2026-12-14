@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -843,10 +844,9 @@ async def rollback(
         session, workspace_id=workspace_id, ref=ref
     )
     # `03` FR-269: a rollback is the recovery path and is not refused on a flagged component;
-    # its event records the flags the target's components carry now.
-    flags = await rating_versions_service.pinned_component_flags(
-        session, workspace_id=workspace_id, row=version_row, lock=False
-    )
+    # its event records the flags the target's components carry now. The flags serve the event
+    # only, so a read that refuses (a component that no longer resolves) is recorded, not raised.
+    recorded_flags = await _rollback_flags(session, workspace_id=workspace_id, row=version_row)
     deployment_id = new_uuid7()
     prepare, commit_message = await _prepare(
         switch,
@@ -886,13 +886,33 @@ async def rollback(
         after={
             **model.model_dump(mode="json"),
             "prepared": sorted(prepare.prepared),
-            "flags": [flag.as_json() for flag in flags],
+            **recorded_flags,
         },
         justification=body.reason,
     )
     return Deployed(
         model, prepare.prepared, prepare.receivers, prepare.pruned_stale, commit_message
     )
+
+
+async def _rollback_flags(
+    session: AsyncSession, *, workspace_id: UUID, row: RatingVersionRow
+) -> dict[str, Any]:
+    """The rollback event's flag fields (`03` FR-269): `flags`, or `flags: null` and
+    `flags_unreadable` (the refusal's code, or the error's class) when the read refuses.
+
+    Only a refusal raised in Python is caught, never a database error, so the transaction the
+    rollback commits in is not one a failed statement aborted.
+    """
+    try:
+        flags = await rating_versions_service.pinned_component_flags(
+            session, workspace_id=workspace_id, row=row, lock=False
+        )
+    except PlatformError as refused:
+        return {"flags": None, "flags_unreadable": refused.code}
+    except ValidationError as invalid:
+        return {"flags": None, "flags_unreadable": type(invalid).__name__}
+    return {"flags": [flag.as_json() for flag in flags]}
 
 
 async def rollback_and_switch(

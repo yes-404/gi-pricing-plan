@@ -1132,6 +1132,12 @@ class DatasetVersionRow(Base):
     #: "2026-10-14 13:27:39 BST"). **Set by `dataset_versions_snapshot_guard()`, never by the
     #: application** (nothing assigns it), and never changed after. Read-only here.
     data_frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The status the version held when it moved to `archived` (`01` FR-53 as amended
+    #: 2026-12-14): `validated`, `draft` or `failed`. **Set by the trigger
+    #: `dataset_versions_stamp_archived_from`, never by the application**, and never changed
+    #: after. NULL on a version that is not archived, and on an archived version whose prior
+    #: status is not known, which does not hold a model's fit (it fails closed).
+    archived_from: Mapped[str | None] = mapped_column(String(16))
     #: The previous version id in the same dataset, null on version 1.
     parent_id: Mapped[UUID | None] = mapped_column(PgUUID(as_uuid=True))
     labels: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict)
@@ -1155,10 +1161,18 @@ class DatasetVersionRow(Base):
             "period_to IS NULL OR period_from IS NULL OR period_to >= period_from",
             name="period_is_ordered",
         ),
+        CheckConstraint(
+            "archived_from IS NULL OR "
+            "(status = 'archived' AND archived_from IN ('draft', 'validated', 'failed'))",
+            name="archived_from_only_when_archived",
+        ),
         {
             "info": {
                 "immutability": "guarded",
-                "guards": ["dataset_versions_snapshot_guard"],
+                "guards": [
+                    "dataset_versions_snapshot_guard",
+                    "dataset_versions_stamp_archived_from",
+                ],
                 "reason": (
                     "'the immutable snapshot' (00 §2): "
                     "the data frozen from the first draft → validating, forever; "

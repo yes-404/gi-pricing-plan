@@ -57,6 +57,7 @@ PINNED_GUARD_FUNCTION_MD5: dict[str, str] = {
     "custom_objectives_definition_immutable": "d1632812ed74bd6752c02179f3aca414",
     "custom_objectives_undeletable": "ab2cbcacacd4f23e63344ac9e811176a",
     "dataset_versions_snapshot_guard": "3f3dd1ac44588b1f4c2e9d88154cb476",
+    "dataset_versions_stamp_archived_from": "a7c8918ba05d35252eecbc5b5c744a33",
     "models_fit_immutable": "1be27a4ea6ec706b7062b1dd1d1af3d5",
     "models_fitted_undeletable": "52df4a4825e7971dfdee640a6d1712fc",
     "peril_structures_composition_immutable": "53d6958a1db9583f458168c72da2e8f8",

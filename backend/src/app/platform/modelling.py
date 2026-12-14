@@ -1335,11 +1335,19 @@ def fit_payload(row: ModelRow) -> dict[str, Any]:
 # rule, the owning module owns the state.
 
 
-#: The Dataset Version statuses under which a model's fit still holds. `01` FR-53 defines
-#: invalidation as a re-run that fails and takes the version back to `draft`; `archived`
-#: retires a version without any such re-run, so it does not invalidate the models fitted on
-#: it, and a missing version (`None`) does.
-_FIT_HOLDS: Final = frozenset({DatasetStatus.VALIDATED, DatasetStatus.ARCHIVED})
+def _fit_holds(status: DatasetStatus, archived_from: str | None) -> bool:
+    """Whether a model's fit holds on a Dataset Version (`01` FR-53, `02` FR-205, amended
+    2026-12-14): `validated`, or `archived` straight from `validated`.
+
+    Archiving retires a version and fixes nothing, so a version archived from `draft` (after
+    FR-53's failed re-run) or from `failed` keeps flagging the models fitted on it, and so does
+    an archived version whose prior status is not recorded (`archived_from` NULL: it fails
+    closed). The prior status is the one the database recorded at the move
+    (`dataset_versions_stamp_archived_from`), never inferred. A missing version flags too.
+    """
+    if status is DatasetStatus.VALIDATED:
+        return True
+    return status is DatasetStatus.ARCHIVED and archived_from == DatasetStatus.VALIDATED.value
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -1366,15 +1374,17 @@ async def _flags_of_rows(
     change takes `FOR UPDATE` on the same row, so it cannot land between this read and the
     caller's commit, and a decision or deploy cannot pass a flag that arrived meanwhile.
     """
-    versions = select(DatasetVersionRow.id, DatasetVersionRow.status).where(
+    versions = select(
+        DatasetVersionRow.id, DatasetVersionRow.status, DatasetVersionRow.archived_from
+    ).where(
         DatasetVersionRow.id.in_({row.dataset_version_id for row in rows})
     )
     if lock:
         versions = versions.with_for_update(read=True)
     holds = {
         version_id
-        for version_id, status in (await session.execute(versions)).all()
-        if DatasetStatus(status) in _FIT_HOLDS
+        for version_id, status, archived_from in (await session.execute(versions)).all()
+        if _fit_holds(DatasetStatus(status), archived_from)
     }
     objective_refs = {
         row.id: ref for row in rows if (ref := _custom_objective_ref(row)) is not None
@@ -1396,8 +1406,8 @@ async def _flags_of_rows(
             (slug, version): ObjectiveStatus(status)
             for slug, version, status in (await session.execute(objectives)).all()
         }
-        for text, ref in wanted.items():
-            status = status_of.get((ref.slug, ref.version))
+        for text, objective in wanted.items():
+            status = status_of.get((objective.slug, objective.version))
             if status is None:
                 # As `objectives.resolve_ref` refuses it: a model naming no objective is a
                 # broken reference, not a flag.
