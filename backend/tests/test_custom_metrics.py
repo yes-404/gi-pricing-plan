@@ -147,7 +147,7 @@ async def test_the_approval_request_pins_the_metric_certificate(
             metric_id=row.id,
             change_summary="certified, ready for review",
         )
-    assert request.evidence_ids == (f"metric_certificate:{row.certificate_id}",)
+    assert request.evidence_ids == [f"metric_certificate:{row.certificate_id}"]
 
 
 @pytest.mark.req("FR-154")

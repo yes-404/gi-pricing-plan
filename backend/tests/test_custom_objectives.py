@@ -501,7 +501,7 @@ async def test_the_approval_request_pins_the_objective_certificate(
             session, workspace_id=workspace_id, actor=actor,
             objective_id=row.id, change_summary="certified, ready for review",
         )
-    assert request.evidence_ids == (f"objective_certificate:{row.certificate_id}",)
+    assert request.evidence_ids == [f"objective_certificate:{row.certificate_id}"]
 
 
 @pytest.mark.req("FR-163")
