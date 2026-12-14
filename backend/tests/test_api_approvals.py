@@ -1295,8 +1295,11 @@ _CHECKLIST_ITEM = {
 }
 
 
-async def _a_model_entry_with_a_checklist(client: TestClient, workspace_id, grant) -> None:
-    """Put the workspace's policy with `MODEL`'s type carrying one checklist item.
+async def _a_model_entry_with_a_checklist(
+    client: TestClient, workspace_id, grant, artifact_type: str = "model"
+) -> None:
+    """Put the workspace's policy with `MODEL`'s type (or `artifact_type`) carrying one
+    checklist item.
 
     The policy is read and written back through `/api/v1/approval-policy`, as an admin
     would. The PUT's own status is asserted with its body as the message: before the
@@ -1306,7 +1309,7 @@ async def _a_model_entry_with_a_checklist(client: TestClient, workspace_id, gran
     admin = new_uuid7()
     await grant("admin", principal_id=admin)
     policy = client.get("/api/v1/approval-policy", headers=_headers(admin, workspace_id)).json()
-    model_entries = [e for e in policy["policies"] if e["artifact_type"] == "model"]
+    model_entries = [e for e in policy["policies"] if e["artifact_type"] == artifact_type]
     assert len(model_entries) == 1, policy
     model_entries[0]["checklist"] = [_CHECKLIST_ITEM]
     response = client.put(
@@ -1470,6 +1473,94 @@ async def test_a_policy_entry_of_101_checklist_items_is_refused(
     assert [(e["field"], e["code"]) for e in errors] == [
         (f"policies.{index}.checklist", "TOO_LONG")
     ], errors
+
+
+async def _a_fitted_model(database: Database, workspace_id, grant, slug: str) -> tuple[Any, Any]:
+    """A `fitted` GLM version `slug@1` with its diagnostics (`_create_artifact`), and the
+    headers of a `pricing_actuary`, who holds `model:submit`."""
+    from sqlalchemy import select
+
+    await _create_artifact(database, workspace_id, "model", slug, 1, status="fitted")
+    async with database.session() as session:
+        model_id = (
+            await session.execute(
+                select(ModelRow.id).where(
+                    ModelRow.workspace_id == workspace_id, ModelRow.model_family_slug == slug
+                )
+            )
+        ).scalar_one()
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    return model_id, _headers(submitter, workspace_id)
+
+
+@pytest.mark.req("FR-352")
+async def test_a_model_whose_entry_lists_an_item_is_refused_at_its_own_submit_route(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """The model's submit route carries no checklist yet: its body has only `change_summary`,
+    so it submits no answers, and an entry that lists an item refuses it naming the key. The
+    `If-Match` is the model's tag as the route computes it (`etag_for` over the identity and
+    the status). The model stays `fitted`."""
+    from app.api.concurrency import etag_for
+
+    model_id, headers = await _a_fitted_model(database, workspace_id, grant, "checklist-module")
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = client.post(
+        f"/api/v1/models/{model_id}/submit",
+        json={"change_summary": "Refit on 2026H1."},
+        headers={**headers, "If-Match": etag_for("model", "checklist-module@1", "fitted")},
+    )
+    _refused_naming_the_key(response)
+    assert await _version_status(database, workspace_id, "model", "checklist-module", 1) == (
+        "fitted"
+    )
+
+
+@pytest.mark.req("FR-352")
+async def test_a_fitted_model_is_refused_at_the_general_route_with_its_checklist_answered(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """The general route takes a version already in review (FR-351), so a `fitted` model is
+    refused there even with every item answered. With the test above: under an entry that
+    lists an item, a model has no route to review until its own route carries the checklist."""
+    _, headers = await _a_fitted_model(database, workspace_id, grant, "checklist-general")
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={
+            "artifact_ref": "model:checklist-general@1",
+            "change_summary": "Refit on 2026H1.",
+            "checklist": [{"key": _CHECKLIST_ITEM["key"], "checked": True}],
+        },
+        headers=headers,
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "APPROVAL_SUBJECT_NOT_IN_REVIEW"
+
+
+@pytest.mark.req("FR-352")
+async def test_a_dataset_version_whose_entry_lists_an_item_is_submitted_by_the_general_route(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """A Dataset Version has no submit route of its own and is submitted by the general route,
+    which carries the checklist: with the item answered, it is accepted."""
+    await _allow_the_type(client, workspace_id, grant, database, "dataset_version")
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant, "dataset_version")
+    await _create_artifact(database, workspace_id, "dataset_version", "checklist-dv", 1)
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={
+            "artifact_ref": "dataset_version:checklist-dv@1",
+            "change_summary": "Annual refresh.",
+            "checklist": [{"key": _CHECKLIST_ITEM["key"], "checked": True}],
+        },
+        headers=_headers(submitter, workspace_id),
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "review"
 
 
 @pytest.mark.req("FR-356")
