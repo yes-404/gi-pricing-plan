@@ -22,7 +22,7 @@ from sklearn.exceptions import ConvergenceWarning
 from test_glm import _FAMILIES, _NB_THETA_R, _factor, _family_book, _spec
 from threadpoolctl import threadpool_info, threadpool_limits
 
-from model_schema import GlmSpec, OffsetSpec
+from model_schema import GlmCvSpec, GlmSpec, OffsetSpec, TweediePowerSpec
 from pricing_core.modelling import GlmFitError, fit_glm
 from pricing_core.modelling import glm as glm_module
 
@@ -321,6 +321,7 @@ def test_an_unreadable_thread_limit_is_refused(monkeypatch: pytest.MonkeyPatch) 
         _fit_nb()
     assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
     assert "thread limit" in str(refused.value)
+    assert "OMP_THREAD_LIMIT" in str(refused.value)
 
 
 _CHILD_LIMITED = textwrap.dedent(
@@ -358,6 +359,59 @@ def test_a_thread_limit_below_the_pool_is_refused() -> None:
     assert outcome["fitted"] is False, outcome
     assert outcome["code"] == "GLM_THREAD_POOL_UNSETTABLE"
     assert "thread limit" in outcome["message"]
+    assert "OMP_THREAD_LIMIT" in outcome["message"]
+
+
+def _first_fit_stops_after_one_step(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Make glum's first fit of the call stop after one step (`max_iter` 1), and every later fit
+    run as the spec says. The final fit is the last one, so it alone would converge."""
+    calls: list[float] = []
+    original = GeneralizedLinearRegressor.fit
+
+    def first_stops(self: GeneralizedLinearRegressor, *args: Any, **kwargs: Any) -> Any:
+        if not calls:
+            self.max_iter = 1
+        calls.append(float(self.alpha or 0.0))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GeneralizedLinearRegressor, "fit", first_stops)
+    return calls
+
+
+def test_a_cross_validation_fold_fit_that_did_not_converge_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-115 as amended 2026-12-14 judges every fit of the whole fit from the solver's final
+    state: a fold fit that stopped short would score the alpha from wherever it stopped, and the
+    alpha it picks is the final fit's penalty."""
+    calls = _first_fit_stops_after_one_step(monkeypatch)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb(
+            select_by="cv",
+            cv=GlmCvSpec(method="random", folds=4, alphas=(0.0, 0.1)),
+        )
+    assert refused.value.code == "GLM_DID_NOT_CONVERGE"
+    assert "cross-validation fit of fold 0 at alpha=0" in str(refused.value)
+    assert "after 1 of at most 1 iterations" in str(refused.value)
+    assert len(calls) == 1
+
+
+def test_a_tweedie_profile_refit_that_did_not_converge_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The profile-likelihood refits of FR-114 are part of the whole fit too: a refit that
+    stopped short would put a point on the profile that is not the fit at that power."""
+    calls = _first_fit_stops_after_one_step(monkeypatch)
+    spec = _spec(
+        family="tweedie", link="log", response_column="y", offset=OffsetSpec(kind="none"),
+        tweedie=TweediePowerSpec(p_grid=(1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9)),
+    )
+    with pytest.raises(GlmFitError) as refused:
+        fit_glm(_family_book("tweedie"), spec, [_factor("area", "area")])
+    assert refused.value.code == "GLM_DID_NOT_CONVERGE"
+    assert "refit at Tweedie power 1.1" in str(refused.value)
+    assert "after 1 of at most 1 iterations" in str(refused.value)
+    assert len(calls) == 1
 
 
 _CHILD = textwrap.dedent(
