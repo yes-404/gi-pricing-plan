@@ -385,7 +385,8 @@ paths:
       description: FR-352. Evidence bundle and checklist completeness are validated at submission.
       responses:
         '201': {description: Submitted}
-        '422': {$ref: '#/components/responses/Problem', description: 'EVIDENCE_INCOMPLETE | CHECKLIST_INCOMPLETE | ARTIFACT_FLAGGED'}
+        '409': {$ref: '#/components/responses/Problem', description: 'ARTIFACT_FLAGGED'}
+        '422': {$ref: '#/components/responses/Problem', description: 'EVIDENCE_INCOMPLETE | CHECKLIST_INCOMPLETE'}
         default: {$ref: '#/components/responses/Problem'}
 
   /approval-requests/{id}/decide:

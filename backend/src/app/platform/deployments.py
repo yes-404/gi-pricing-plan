@@ -33,6 +33,7 @@ from app.db.models import (
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import approvals, audit, environments, rbac
+from app.platform import rating_versions as rating_versions_service
 from app.platform.bundle_hydration import Revalidate
 from app.platform.deployment_switch import (
     COMMIT_TIMEOUT_SECONDS,
@@ -44,6 +45,7 @@ from app.platform.deployment_switch import (
     commit_round,
     prepare_round,
 )
+from app.platform.modelling import ComponentFlag, flagged_refusal
 from model_schema import (
     ApprovalStatus,
     ArtifactRef,
@@ -196,6 +198,26 @@ async def _approved_compiled_version(
     return row, str(content_hash), str(payload_sha256)
 
 
+async def _refuse_flagged(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    row: RatingVersionRow,
+    ref: ArtifactRef,
+    action: str,
+) -> tuple[ComponentFlag, ...]:
+    """`03` FR-267 with `06` FR-359: a deploy, and the submission of a Deployment Request, are
+    refused `ARTIFACT_FLAGGED` while a component the version pins carries a flag. Read after
+    the bundle re-validation and locked, so a flag cannot arrive before the commit. Returns
+    the flags (empty), which the deploy's event records."""
+    flags = await rating_versions_service.pinned_component_flags(
+        session, workspace_id=workspace_id, row=row, lock=True
+    )
+    if flags:
+        raise flagged_refusal(str(ref), flags, action=action)
+    return flags
+
+
 async def _predecessor_deployment(
     session: AsyncSession, *, workspace_id: UUID, env: EnvironmentRow, ref: ArtifactRef
 ) -> tuple[str | None, DeploymentRow | None]:
@@ -294,8 +316,17 @@ async def submit_request(
         count_management=count_management,
     )
     ref = body.rating_version_ref
-    await _approved_compiled_version(session, workspace_id=workspace_id, ref=ref)
+    version_row, _, _ = await _approved_compiled_version(
+        session, workspace_id=workspace_id, ref=ref
+    )
     await revalidate(session, ref=ref)
+    await _refuse_flagged(
+        session,
+        workspace_id=workspace_id,
+        row=version_row,
+        ref=ref,
+        action="put into a Deployment Request",
+    )
 
     policy = await approvals.policy_for(session, workspace_id)
     entry = policy.entry_for("deployment", env.slug)
@@ -577,10 +608,13 @@ async def deploy(
         slug=environment,
         count_management=count_management,
     )
-    _, bundle_hash, payload_sha256 = await _approved_compiled_version(
+    version_row, bundle_hash, payload_sha256 = await _approved_compiled_version(
         session, workspace_id=workspace_id, ref=ref
     )
     await revalidate(session, ref=ref)
+    flags = await _refuse_flagged(
+        session, workspace_id=workspace_id, row=version_row, ref=ref, action="deployed"
+    )
 
     entry = (await approvals.policy_for(session, workspace_id)).entry_for("deployment", env.slug)
     predecessor, deployed = await _predecessor_deployment(
@@ -694,7 +728,11 @@ async def deploy(
             env.slug,
             await _request_ref_of(session, previous.deployment_request_id),
         ).model_dump(mode="json"),
-        after={**model.model_dump(mode="json"), "prepared": sorted(prepare.prepared)},
+        after={
+            **model.model_dump(mode="json"),
+            "prepared": sorted(prepare.prepared),
+            "flags": [flag.as_json() for flag in flags],
+        },
         justification=body.reason,
     )
     return Deployed(
@@ -801,8 +839,13 @@ async def rollback(
     ).scalar_one()
     await revalidate(session, ref=ref)
     # The target version is approved, so its row's digest is held by the content guard (ADR-2157).
-    _, _, payload_sha256 = await _approved_compiled_version(
+    version_row, _, payload_sha256 = await _approved_compiled_version(
         session, workspace_id=workspace_id, ref=ref
+    )
+    # `03` FR-269: a rollback is the recovery path and is not refused on a flagged component;
+    # its event records the flags the target's components carry now.
+    flags = await rating_versions_service.pinned_component_flags(
+        session, workspace_id=workspace_id, row=version_row, lock=False
     )
     deployment_id = new_uuid7()
     prepare, commit_message = await _prepare(
@@ -840,7 +883,11 @@ async def rollback(
             env.slug,
             await _request_ref_of(session, previous.deployment_request_id),
         ).model_dump(mode="json"),
-        after={**model.model_dump(mode="json"), "prepared": sorted(prepare.prepared)},
+        after={
+            **model.model_dump(mode="json"),
+            "prepared": sorted(prepare.prepared),
+            "flags": [flag.as_json() for flag in flags],
+        },
         justification=body.reason,
     )
     return Deployed(

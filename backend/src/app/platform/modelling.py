@@ -17,15 +17,16 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
     ApprovalRequestRow,
+    CustomObjectiveRow,
     DatasetVersionRow,
     DiagnosticsRow,
     FactorRow,
@@ -1334,6 +1335,93 @@ def fit_payload(row: ModelRow) -> dict[str, Any]:
 # rule, the owning module owns the state.
 
 
+#: The Dataset Version statuses under which a model's fit still holds. `01` FR-53 defines
+#: invalidation as a re-run that fails and takes the version back to `draft`; `archived`
+#: retires a version without any such re-run, so it does not invalidate the models fitted on
+#: it, and a missing version (`None`) does.
+_FIT_HOLDS: Final = frozenset({DatasetStatus.VALIDATED, DatasetStatus.ARCHIVED})
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class ComponentFlag:
+    """One flag a model carries, named by the model's reference (`06` FR-359, `02` FR-205).
+
+    The unit a flag propagates in: a Rating Version or Peril Structure that pins the model
+    is refused on it, and a Deployment records it.
+    """
+
+    source_ref: ArtifactRef
+    flag: ModelFlag
+
+    def as_json(self) -> dict[str, str]:
+        return {"source_ref": str(self.source_ref), "flag": self.flag.value}
+
+
+async def _flags_of_rows(
+    session: AsyncSession, *, workspace_id: UUID, rows: Sequence[ModelRow], lock: bool
+) -> dict[UUID, tuple[ModelFlag, ...]]:
+    """FR-205's and R4's flags for each row, in two batched reads whatever the count.
+
+    With `lock`, the Dataset Version and custom objective rows are read `FOR SHARE`: a status
+    change takes `FOR UPDATE` on the same row, so it cannot land between this read and the
+    caller's commit, and a decision or deploy cannot pass a flag that arrived meanwhile.
+    """
+    versions = select(DatasetVersionRow.id, DatasetVersionRow.status).where(
+        DatasetVersionRow.id.in_({row.dataset_version_id for row in rows})
+    )
+    if lock:
+        versions = versions.with_for_update(read=True)
+    holds = {
+        version_id
+        for version_id, status in (await session.execute(versions)).all()
+        if DatasetStatus(status) in _FIT_HOLDS
+    }
+    objective_refs = {
+        row.id: ref for row in rows if (ref := _custom_objective_ref(row)) is not None
+    }
+    approved: set[str] = set()
+    if objective_refs:
+        wanted = {ref: ArtifactRef.model_validate(ref) for ref in objective_refs.values()}
+        objectives = select(
+            CustomObjectiveRow.slug, CustomObjectiveRow.version, CustomObjectiveRow.status
+        ).where(
+            CustomObjectiveRow.workspace_id == workspace_id,
+            tuple_(CustomObjectiveRow.slug, CustomObjectiveRow.version).in_(
+                [(ref.slug, ref.version) for ref in wanted.values()]
+            ),
+        )
+        if lock:
+            objectives = objectives.with_for_update(read=True)
+        status_of = {
+            (slug, version): ObjectiveStatus(status)
+            for slug, version, status in (await session.execute(objectives)).all()
+        }
+        for text, ref in wanted.items():
+            status = status_of.get((ref.slug, ref.version))
+            if status is None:
+                # As `objectives.resolve_ref` refuses it: a model naming no objective is a
+                # broken reference, not a flag.
+                raise PlatformError(
+                    "NOT_FOUND",
+                    "Custom objective not found",
+                    404,
+                    f"{text} resolves to no custom objective in this workspace.",
+                )
+            # DP-5: one set for both doors; anything but `approved` is flagged (`02` R4).
+            if status is ObjectiveStatus.APPROVED:
+                approved.add(text)
+    found: dict[UUID, tuple[ModelFlag, ...]] = {}
+    for row in rows:
+        flags: list[ModelFlag] = []
+        if row.dataset_version_id not in holds:
+            flags.append(ModelFlag.DATASET_INVALIDATED)
+        objective_ref = objective_refs.get(row.id)
+        if objective_ref is not None and objective_ref not in approved:
+            flags.append(ModelFlag.CUSTOM_OBJECTIVE_NOT_APPROVED)
+        found[row.id] = tuple(flags)
+    return found
+
+
 async def flags_for(
     session: AsyncSession, *, workspace_id: UUID, row: ModelRow
 ) -> tuple[ModelFlag, ...]:
@@ -1345,23 +1433,12 @@ async def flags_for(
     A column written at fit time would then say `[]` for exactly the model FR-205
     exists to stop.
 
-    The cost is a read per model, which is why it is not called on the list path.
+    The cost is a read per model, which is why it is not called on the list path; a caller
+    with many models uses `component_flags`, which batches the reads.
     """
-    flags: list[ModelFlag] = []
-    version = await session.get(DatasetVersionRow, row.dataset_version_id)
-    if version is None or DatasetStatus(version.status) is not DatasetStatus.VALIDATED:
-        flags.append(ModelFlag.DATASET_INVALIDATED)
-    objective_ref = _custom_objective_ref(row)
-    if objective_ref is not None:
-        from app.platform import objectives as objective_service
-
-        objective = await objective_service.resolve_ref(
-            session, workspace_id=workspace_id, ref=objective_ref
-        )
-        # DP-5: one set for both doors; anything but `approved` is flagged (`02` R4).
-        if objective.status is not ObjectiveStatus.APPROVED:
-            flags.append(ModelFlag.CUSTOM_OBJECTIVE_NOT_APPROVED)
-    return tuple(flags)
+    return (await _flags_of_rows(session, workspace_id=workspace_id, rows=[row], lock=False))[
+        row.id
+    ]
 
 
 _FLAG_REASONS: dict[ModelFlag, Callable[[ModelRow], str]] = {
@@ -1383,6 +1460,113 @@ def _custom_objective_ref(row: ModelRow) -> str | None:
     if isinstance(objective, dict) and objective.get("kind") == "custom":
         return str(objective["ref"])
     return None
+
+
+async def _models_by_ref(
+    session: AsyncSession, *, workspace_id: UUID, refs: Sequence[ArtifactRef]
+) -> list[ModelRow]:
+    if not refs:
+        return []
+    return list(
+        (
+            await session.execute(
+                select(ModelRow).where(
+                    ModelRow.workspace_id == workspace_id,
+                    tuple_(ModelRow.model_family_slug, ModelRow.version).in_(
+                        [(ref.slug, ref.version) for ref in refs]
+                    ),
+                )
+            )
+        ).scalars()
+    )
+
+
+def _offset_source_ref(row: ModelRow) -> ArtifactRef | None:
+    """The model a GLM's offset is taken from (FR-116), if any."""
+    offset = row.spec.get("offset") if isinstance(row.spec, dict) else None
+    if not isinstance(offset, dict) or offset.get("kind") != "model":
+        return None
+    source = offset.get("offset_model_ref")
+    return ArtifactRef.model_validate(source) if source else None
+
+
+async def component_flags(
+    session: AsyncSession, *, workspace_id: UUID, refs: Iterable[ArtifactRef], lock: bool
+) -> tuple[ComponentFlag, ...]:
+    """The flags of the models `refs` name, and of each one's offset source (FR-116, one hop:
+    a model whose offset source has a model offset of its own is refused at fit,
+    `MODEL_OFFSET_REF_INVALID`), sorted by reference then flag.
+
+    A ref that is not a model is ignored, and so is one that resolves to no model: that is not
+    a flag, and a pin that does not resolve is refused at compile (FR-240), before submission.
+    The reads are batched (four whatever the count); `lock` is `_flags_of_rows`'s.
+    """
+    wanted = list(dict.fromkeys(ref for ref in refs if ref.type == "model"))
+    rows = await _models_by_ref(session, workspace_id=workspace_id, refs=wanted)
+    reached = {(row.model_family_slug, row.version) for row in rows}
+    sources = [
+        source
+        for row in rows
+        if (source := _offset_source_ref(row)) is not None
+        and (source.slug, source.version) not in reached
+    ]
+    rows += await _models_by_ref(
+        session, workspace_id=workspace_id, refs=list(dict.fromkeys(sources))
+    )
+    flags = await _flags_of_rows(session, workspace_id=workspace_id, rows=rows, lock=lock)
+    found = {
+        ComponentFlag(
+            ArtifactRef(type="model", slug=row.model_family_slug, version=row.version), flag
+        )
+        for row in rows
+        for flag in flags[row.id]
+    }
+    return tuple(sorted(found, key=lambda c: (str(c.source_ref), c.flag.value)))
+
+
+#: How many flagged components a refusal names; the rest are counted (`06` FR-359's surface
+#: is bounded, whatever the size of the pin set).
+FLAGS_NAMED_AT_MOST: Final = 20
+
+_COMPONENT_FLAG_REASONS: Final[dict[ModelFlag, str]] = {
+    ModelFlag.DATASET_INVALIDATED: (
+        "`dataset_invalidated` (`01` FR-53, `02` FR-205): the model's Dataset Version no "
+        "longer holds; re-validating it, or refitting on one that holds, clears it."
+    ),
+    ModelFlag.CUSTOM_OBJECTIVE_NOT_APPROVED: (
+        "`custom_objective_not_approved` (`02` R4): the model's custom objective is not "
+        "`approved`."
+    ),
+}
+
+
+def flagged_refusal(
+    subject: str, flags: Sequence[ComponentFlag], *, action: str
+) -> PlatformError:
+    """`ARTIFACT_FLAGGED` 409 for an artifact over flagged components (`06` FR-359).
+
+    Names each component's reference and the flag's name, never a value, at most
+    `FLAGS_NAMED_AT_MOST` of them with the total alongside. Fail closed, no override: the Admin
+    override is FR-360's and is not built.
+    """
+    named = "; ".join(
+        f"{c.source_ref} is flagged {c.flag.value}" for c in flags[:FLAGS_NAMED_AT_MOST]
+    )
+    more = (
+        f"; and {len(flags) - FLAGS_NAMED_AT_MOST} more"
+        if len(flags) > FLAGS_NAMED_AT_MOST
+        else ""
+    )
+    reasons = " ".join(_COMPONENT_FLAG_REASONS[f] for f in dict.fromkeys(c.flag for c in flags))
+    kind = subject.split(":", 1)[0].replace("_", " ")
+    return PlatformError(
+        "ARTIFACT_FLAGGED",
+        f"This {kind} pins a flagged component and cannot be {action}",
+        409,
+        f"{subject} pins {len(flags)} flagged component(s): {named}{more}. {reasons} "
+        "The flag is computed, not stored, so nothing needs unsetting once its referent is "
+        "fixed.",
+    )
 
 
 def _require_transition(row: ModelRow, target: ModelStatus) -> ModelStatus:
