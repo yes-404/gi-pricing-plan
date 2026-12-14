@@ -356,6 +356,9 @@ async def test_recording_a_split_names_the_parent_version_by_slug(
 async def test_creating_a_reference_table_names_it_with_its_version(
     database: Database, workspace_id: UUID
 ) -> None:
+    """A Reference Table is versioned (FR-70): its creation is recorded under the reference of
+    its first version, `@1`, so that version's history begins with the creation (06, dated
+    sentence of 2026-12-14)."""
     admin = await _with_role(database, workspace_id, "admin")
     async with database.unit_of_work() as session:
         await reference.create_table(
