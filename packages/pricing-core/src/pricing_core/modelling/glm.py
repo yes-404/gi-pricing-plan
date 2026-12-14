@@ -836,9 +836,12 @@ def _fit_glm(
 
     # FR-115 as amended 2026-12-14: convergence is the solver's own test on its final state —
     # the gradient of its last iteration below `gradient_tol` — and never the text of a warning.
+    # A closed-form solve is exact and has no iterations to test, so it is converged; any other
+    # solve that reports no final gradient has not shown convergence and is refused.
     gradient = _final_gradient(estimator)
     iterations = int(getattr(estimator, "n_iter_", 0) or 0)
-    if gradient is None or not gradient < spec.tolerance:
+    converged = gradient is not None and gradient < spec.tolerance
+    if not (converged or _solved_in_closed_form(estimator)):
         reached = "no final gradient" if gradient is None else f"a final gradient of {gradient:.3g}"
         raise GlmFitError(
             "GLM_DID_NOT_CONVERGE",
@@ -888,6 +891,21 @@ def _fit_glm(
         ),
         covariance_bytes=covariance_bytes,
         cv=cv_diagnostics,
+    )
+
+
+def _solved_in_closed_form(estimator: Any) -> bool:
+    """Whether glum solved the fit in closed form rather than by iteration.
+
+    glum 3.5.0 takes its closed-form path (`_tikhonov_solver`) for a Gaussian fit on the
+    identity link with no L1 penalty: one direct least-squares solve, `n_iter_` 1 and
+    `diagnostics_` `None`. glum records the path it took in `_solver`; that attribute is read
+    here because it is the only record of it, and a Gaussian fit's convergence test fails
+    loudly (`GLM_DID_NOT_CONVERGE`) if a later glum renames it.
+    """
+    return (
+        getattr(estimator, "_solver", None) == "closed-form"
+        and getattr(estimator, "diagnostics_", None) is None
     )
 
 

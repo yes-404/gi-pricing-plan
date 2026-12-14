@@ -73,6 +73,10 @@ Options considered:
    `GLM_DID_NOT_CONVERGE` when the gradient the solver reports for its last iteration is not below
    the spec's `tolerance`. This is the solver's own test. A warning is not by itself a refusal,
    and the refusal states the final gradient and the iteration count.
+   *Added 2026-12-14, on an independent read of the change:* a fit `glum` solves in closed form
+   (a Gaussian fit on the identity link with no L1 penalty, glum 3.5.0) is one exact solve with
+   no iterations to test and reports no gradient; it is converged. Any other solve that reports
+   no final gradient is refused.
 6. **NFR-481 holds across processes and machines**, at the pinned library versions and the
    recorded pool. No agreement between CPU models is claimed.
 7. **GBM and EBM fits are not changed.**
