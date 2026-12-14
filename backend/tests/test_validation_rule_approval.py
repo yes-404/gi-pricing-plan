@@ -693,12 +693,21 @@ async def test_an_approved_rules_dry_run_cannot_be_replaced(
     grant,
 ) -> None:
     """FD-1415: a dry run re-run on an `approved` rule would rewrite the evidence it was
-    approved on. The refusal rolls the stored report back with the job."""
+    approved on. The route refuses it before a job is queued (`06` FR-356, as ruled
+    2026-12-14), and a dry run queued while the rule was a `draft` fails at its attach,
+    rolling the stored report back with the job."""
     version = await _a_version(database, blob_store, workspace_id, principal)
     created = _new_rule(client, author)
     assert await _dry_run(client, database, blob_store, author, created["id"], version) is (
         JobStatus.SUCCEEDED
     )
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    queued = client.post(
+        f"/api/v1/validation-rules/{created['id']}/dry-run",
+        json={"dataset_version_id": str(version)},
+        headers=author,
+    )
+    assert queued.status_code == 202, queued.text
     # Test-only write: the workflow's end state, without the workflow (the plan's
     # `mark_approved` route), so this test does not depend on the code under repair.
     async with database.unit_of_work() as session:
@@ -708,14 +717,19 @@ async def test_an_approved_rules_dry_run_cannot_be_replaced(
         await mark_approved(session, stored)
     first_report = (await _row(database, created["id"])).dry_run_report_id
 
-    version = await _a_version(database, blob_store, workspace_id, principal)
+    refused = client.post(
+        f"/api/v1/validation-rules/{created['id']}/dry-run",
+        json={"dataset_version_id": str(version)},
+        headers=author,
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "RULE_VERSION_IMMUTABLE", refused.text
     async with database.session() as session:
         before = (
             await session.execute(select(func.count()).select_from(ValidationReportRow))
         ).scalar_one()
-    job_id, status = await _dry_run_job(
-        client, database, blob_store, author, created["id"], version
-    )
+    job_id = UUID(queued.json()["id"])
+    status = await execute_job(database, job_id, blob_store)
     assert status is not JobStatus.SUCCEEDED
     async with database.session() as session:
         failed = await session.get(JobRow, job_id)
