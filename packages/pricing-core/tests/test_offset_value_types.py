@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 import polars as pl
 import pytest
 from test_gbm import BACKENDS, FACTORS, _frequency_data, _spec
-from test_rating_glm_model_call import algorithm_payload, compiled_bundle, glm_world
+from test_rating_glm_model_call import MODEL_REF, algorithm_payload, compiled_bundle, glm_world
 
 from model_schema.modelling import OffsetSpec
 from model_schema.refs import ArtifactRef
@@ -43,7 +43,8 @@ async def test_a_declared_bool_exposure_is_refused_at_a_glm_log_offset() -> None
     })
     with pytest.raises(ValueError, match=r"MODEL_CALL_FAILED.*MODEL_OFFSET_MISSING") as caught:
         await score_one(compiled, ctx)
-    assert "exposure_years" in str(caught.value)
+    # The rating runtime passes on the code and the model, never the model's own text (NFR-499).
+    assert MODEL_REF in str(caught.value)
     assert not _names_the_value(str(caught.value))
 
 
