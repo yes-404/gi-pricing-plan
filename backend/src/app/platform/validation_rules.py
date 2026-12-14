@@ -325,9 +325,11 @@ async def _refuse_sql_unless_enabled(
 
 
 async def load_rule(
-    session: AsyncSession, *, workspace_id: UUID, rule_id: UUID
+    session: AsyncSession, *, workspace_id: UUID, rule_id: UUID, for_update: bool = False
 ) -> ValidationRuleRow:
-    row = await session.get(ValidationRuleRow, rule_id)
+    """The rule, in this workspace. `for_update` reads it `FOR UPDATE`: the dry run's attach
+    and the submission each take the row, so one waits for the other (`06` FR-356)."""
+    row = await session.get(ValidationRuleRow, rule_id, with_for_update=for_update)
     if row is None or row.workspace_id != workspace_id:
         raise PlatformError(
             "NOT_FOUND", "Validation rule not found", 404, f"No rule {rule_id}."
@@ -421,7 +423,19 @@ async def attach_dry_run(
     evidence other than the pinned id. The worker stores the report and attaches it in one
     unit of work, so this refusal rolls the report back with it.
     """
-    row = await load_rule(session, workspace_id=workspace_id, rule_id=rule_id)
+    row = await load_rule(session, workspace_id=workspace_id, rule_id=rule_id, for_update=True)
+    require_dry_run_attachable(row)
+    row.dry_run_report_id = report_id
+    await session.flush()
+    return row
+
+
+def require_dry_run_attachable(row: ValidationRuleRow) -> None:
+    """Refuse a dry run for a rule in `review` or `approved` (`06` FR-356; `01` §4.5 step 4).
+
+    The route calls it before it queues the job, and the job's attach calls it again, so a
+    dry run queued while the rule was a `draft` cannot replace a report pinned since.
+    """
     if row.status == REVIEW:
         raise PlatformError(
             "RULE_VERSION_IMMUTABLE",
@@ -440,9 +454,6 @@ async def attach_dry_run(
             "an approved rule is immutable, and its dry-run report is its approval "
             "evidence. Dry-run a new version instead.",
         )
-    row.dry_run_report_id = report_id
-    await session.flush()
-    return row
 
 
 async def submit_for_review(
@@ -459,7 +470,7 @@ async def submit_for_review(
     `objectives.submit_for_review` files its own, so that approval is a decision on a
     request (`apply_approval_decision`) and not a status this module writes by itself.
     """
-    row = await load_rule(session, workspace_id=workspace_id, rule_id=rule_id)
+    row = await load_rule(session, workspace_id=workspace_id, rule_id=rule_id, for_update=True)
     if row.status != DRAFT:
         raise PlatformError(
             "RULE_NOT_APPROVED",

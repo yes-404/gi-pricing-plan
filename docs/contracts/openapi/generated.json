@@ -2450,6 +2450,7 @@
           "key": {
             "maxLength": 64,
             "minLength": 1,
+            "pattern": "^[a-z0-9][a-z0-9-]*$",
             "title": "Key",
             "type": "string"
           }
@@ -44806,7 +44807,7 @@
     },
     "/api/v1/validation-rules/{rule_id}/dry-run": {
       "post": {
-        "description": "**202**. FR-50 step 2: a rule cannot be approved until it has run somewhere.\n\nThe dry run is what makes the approval a decision rather than a signature — an approver\nreading a rule's JSON cannot tell whether it selects three rows or three million.",
+        "description": "**202**. FR-50 step 2: a rule cannot be approved until it has run somewhere.\n\nThe dry run is what makes the approval a decision rather than a signature — an approver\nreading a rule's JSON cannot tell whether it selects three rows or three million.\n**409** `RULE_VERSION_IMMUTABLE` for a rule in `review` or `approved`, before a job is\nqueued (`06` FR-356); the job's attach refuses again.",
         "operationId": "dry_run_api_v1_validation_rules__rule_id__dry_run_post",
         "parameters": [
           {

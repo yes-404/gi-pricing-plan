@@ -184,6 +184,13 @@ DEFAULT_APPROXIMATION_DEVIATION: Final = ApproximationDeviation(
 CHECKLIST_MAX_ITEMS: Final = 100
 
 
+#: A checklist key, in an item and in an answer: lower-case letters, digits and hyphens,
+#: starting with a letter or a digit, at most 64 characters (`06` FR-352). An answer for a
+#: key the entry does not list is recorded as sent, so the pattern is what keeps a recorded
+#: key a key and never free text (as ruled 2026-12-14).
+CHECKLIST_KEY_PATTERN: Final = r"^[a-z0-9][a-z0-9-]*$"
+
+
 class ChecklistItem(BaseModel):
     """One item of a policy entry's checklist (`06` FR-352; the checklist limb, decided 2026-12-07).
 
@@ -193,7 +200,7 @@ class ChecklistItem(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    key: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    key: str = Field(min_length=1, max_length=64, pattern=CHECKLIST_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=200)
 
 
@@ -202,7 +209,7 @@ class ChecklistAnswer(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    key: str = Field(min_length=1, max_length=64)
+    key: str = Field(min_length=1, max_length=64, pattern=CHECKLIST_KEY_PATTERN)
     #: An attestation, so only the JSON `true` or `false`: a string or a number is refused
     #: rather than read as one (FR-352, 2026-12-14).
     checked: StrictBool
