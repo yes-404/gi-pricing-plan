@@ -390,22 +390,30 @@ async def submit(
 
 
 def _checklist_refusal(entry: ApprovalPolicyEntry, answers: Sequence[ChecklistAnswer]) -> None:
-    """Refuse a submission that leaves an item of `entry`'s checklist missing or unchecked.
+    """Refuse a submission that leaves an item of `entry`'s checklist missing or unchecked,
+    or that answers one key more than once.
 
     FR-352's checklist limb (decided 2026-12-07): a refusal names the key of each such item,
     in the entry's order, and never its label. An entry with no items asks nothing. An answer
     for a key the entry does not list is not a refusal: the checklist states what must be
-    checked, not what may be said.
+    checked, not what may be said. A key answered twice is refused whether or not the two
+    answers agree (2026-12-14): which answer counts would otherwise be the reader's guess.
     """
+    keys = [answer.key for answer in answers]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
     checked = {answer.key for answer in answers if answer.checked}
-    answered = {answer.key for answer in answers}
+    answered = set(keys)
     missing = [item.key for item in entry.checklist if item.key not in answered]
     unchecked = [
-        item.key for item in entry.checklist if item.key in answered and item.key not in checked
+        item.key
+        for item in entry.checklist
+        if item.key in answered and item.key not in checked and item.key not in repeated
     ]
-    if not missing and not unchecked:
+    if not repeated and not missing and not unchecked:
         return
     parts = []
+    if repeated:
+        parts.append("answered more than once: " + ", ".join(repeated))
     if missing:
         parts.append("missing: " + ", ".join(missing))
     if unchecked:

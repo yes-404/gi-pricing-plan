@@ -22,7 +22,7 @@ from decimal import Decimal
 from typing import Final
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from model_schema.dislocation import ABS_CHANGE_PCT_QUANTILE_KEYS
 from model_schema.input_free import InputFreeError
@@ -197,7 +197,9 @@ class ChecklistAnswer(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     key: str = Field(min_length=1, max_length=64)
-    checked: bool
+    #: An attestation, so only the JSON `true` or `false`: a string or a number is refused
+    #: rather than read as one (FR-352, 2026-12-14).
+    checked: StrictBool
 
 
 class ApprovalPolicyEntry(BaseModel):
