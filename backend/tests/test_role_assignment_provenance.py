@@ -47,7 +47,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
 from app.config import Settings
-from app.db.models import AuditEventRow, RoleRow
+from app.db.models import AuditEventRow, RoleAssignmentRow, RoleRow
 from app.db.session import Database
 from app.platform import rbac, reconcile
 from model_schema import ActorKind, Permission, Principal, new_uuid7
@@ -1206,6 +1206,25 @@ def test_the_slug_pattern_is_one_rule_in_the_migration_the_model_and_the_writer(
         if isinstance(constraint, CheckConstraint) and str(constraint.name).endswith("slug_pattern")
     ]
     assert str(declared.sqltext) == migration.SLUG, (str(declared.sqltext), migration.SLUG)
+
+
+@pytest.mark.req("FR-349")
+def test_the_emergency_bound_is_one_number_in_the_migration_the_model_and_the_writer() -> None:
+    """The model's declared bound is the migration's expression, and the migration's hours are the
+    writer's `rbac.MAX_BREAK_GLASS_HOURS`. A drift in any of the three fails here, with no
+    database."""
+    migration = _migration()
+    assert migration.BOUND_HOURS == rbac.MAX_BREAK_GLASS_HOURS, (
+        migration.BOUND_HOURS,
+        rbac.MAX_BREAK_GLASS_HOURS,
+    )
+    (declared,) = [
+        constraint
+        for constraint in RoleAssignmentRow.__table__.constraints
+        if isinstance(constraint, CheckConstraint)
+        and str(constraint.name).endswith("break_glass_within_eight_hours")
+    ]
+    assert str(declared.sqltext) == migration.BOUND, (str(declared.sqltext), migration.BOUND)
 
 
 @pytest.mark.req("FR-344")
