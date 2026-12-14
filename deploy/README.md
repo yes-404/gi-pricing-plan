@@ -333,6 +333,8 @@ binomial fit was refused with `GLM_DID_NOT_CONVERGE` at one thread and converged
 and one visible CPU gives one thread when nothing is set (issue #2009). GBM and EBM fits did not
 change with the thread count, and the platform does not fix their pools.
 
+*Added 2026-12-14, on an independent read of the change:* The measurements above were taken under the earlier rule, which judged convergence from the text of a warning. Under the gradient rule as first written, a Gaussian fit on the identity link with no L1 penalty was refused, because glum solves it in closed form and reports no gradient; the rule now counts that solve as converged, and a test crosses every family with every solver path glum takes.
+
 ## The audit anchor signing key (FR-373)
 
 The audit anchor (`POST /api/v1/audit/anchor`) is the customer's ritual: it is offered, never on by
