@@ -270,6 +270,23 @@ async def test_a_column_offset_on_another_column_than_the_excess_weight_is_refus
 
 
 @pytest.mark.req("FR-189", "FR-240")
+async def test_compile_reads_the_excess_weight_before_the_severity_cap() -> None:
+    """Two causes at once: the excess model weighted by `policy_years`, not the frequency offset's
+    column, and a severity cap one minor unit above the attachment. Compile passes the column the
+    quote's exposure is read from (`exposure_column_of`), so the weight is compared first and is
+    the cause named; with no column the guard would reach the cap first and name `cap_minor`."""
+    payloads = _separate_payloads(excess_weight=POLICY_YEARS)
+    treatment = payloads[AD_SEV]["spec"]["loss_treatment"]
+    treatment["cap_minor"] = treatment["cap_minor"] + 1
+    with pytest.raises(ValueError, match="LOSS_TREATMENT_MISMATCH") as caught:
+        await _bundle(_separate_resolver(payloads))
+    message = str(caught.value)
+    assert AD_EXCESS in message
+    assert "(weight differs)" in message
+    assert "cap_minor" not in message
+
+
+@pytest.mark.req("FR-189", "FR-240")
 async def test_compile_refuses_a_glm_frequency_with_no_offset() -> None:
     resolver = _separate_resolver()
     with pytest.raises(ValueError, match="LOSS_TREATMENT_MISMATCH") as caught:

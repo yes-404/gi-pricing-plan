@@ -1411,8 +1411,11 @@ def _refuse_loss_treatment_routes(
 
 def exposure_column_of(models: Sequence[RouteModel]) -> str | None:
     """The column a quote's exposure is read from at compile (FR-189 dated line (f)): the
-    frequency model's offset column, where that offset is `log_column`. Any other offset, or no
-    frequency model, names no exposure column, and the guard refuses it naming `offset`."""
+    frequency model's offset column, where that offset is `log_column`, else `None`. A frequency
+    model with any other offset is refused by the guard naming `offset`. A route with no frequency
+    model passes `None` and is not refused for it here: the one such peril, on the `burning_cost`
+    method, is refused earlier, naming `method`. The column sets which cause is named first: the
+    excess weight is compared with it before the kind and cap checks."""
     frequency = next((m for m in models if m.role == "frequency"), None)
     if frequency is None or frequency.offset_kind != "log_column":
         return None
