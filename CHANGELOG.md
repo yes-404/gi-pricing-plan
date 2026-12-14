@@ -116,6 +116,12 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
   The re-written copy is a temporary file in the default temporary directory (deflated, removed when
   the read ends); on a host whose temporary directory is memory-backed it costs memory up to the limit.
 
+### Fixed
+
+- **A Dataset Version's history now holds its ingestion and schema-correction events.** The two events were recorded under a reference the history does not match (the Dataset's uuid in place of its slug, or the version's uuid with no version number). Events stored before this release keep their old reference and are not in the history. (#2093, FR-369, FR-383)
+- **Six more events are now recorded under their subject's own reference, so an artifact's history holds them.** A Dataset's dictionary and owner changes (before, `dataset:<slug>` with no version) and its subject purges (before, the Dataset's uuid) are in the Dataset's history, `dataset:<slug>@1`. A recorded split (before, the Dataset's uuid) is in its parent version's history. A Model's transparency event (before, the Model's uuid with no version) is in the history of `model:<family slug>@<version>`. A Reference Table's creation (before, no version) is recorded under `reference_table:<slug>@1`, the reference of its first version, so that version's history begins with the creation. Events stored before this release keep their old reference and are not in those histories. (FR-369, FR-383)
+- **A subject purge of an unknown Dataset, or of one in another workspace, is now `404 NOT_FOUND`, and nothing is recorded.** Before, the purge was recorded in the caller's workspace under the Dataset id that was sent. **A transparency artifact for an unknown Model, or for one in another workspace, is likewise `404 NOT_FOUND`**, and no row or event is written; before, both were written in the caller's workspace. (FR-81, FR-369)
+
 ### Security
 
 - Two advisories are published for the GLM change above (#1882), both fixed on `main` at
