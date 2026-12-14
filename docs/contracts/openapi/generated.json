@@ -42558,7 +42558,7 @@
     },
     "/api/v1/roles": {
       "get": {
-        "description": "One page, in creation order: the built-in roles first, then the custom ones.",
+        "description": "One page, in creation order: the built-in roles first, then the custom ones. The built-in\nroles come first only because they are seeded before any custom role.",
         "operationId": "list_roles_api_v1_roles_get",
         "parameters": [
           {

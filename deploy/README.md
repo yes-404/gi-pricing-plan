@@ -384,6 +384,43 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   exception's text: a stored row can carry input.
 - **`legacy`:** a mismatch whose chain evidence lies wholly before the workspace's first decision event that
   carries the request and decision ids, by chain sequence and never by timestamp. It is reported and counted like any other; the exit code stays `1`. `legacy` means "no later than the cut-over as far as the chain shows", never "benign": a workspace with no decision event carrying the ids has no cut-over, and nothing in it is marked legacy. A deployment's mismatch is never marked legacy.
+- **Role assignments (ADR-2196):** the run also reports a role assignment that is not a seeded row
+  and has no matching grant event (`RA1`), and one that is neither a seeded row nor has a granter
+  (`RA2`), each by `role_assignment:<id>`. Each workspace line counts `assignments_checked` and
+  `assignments_seeded`, the seeded rows `RA1` leaves out. Neither rule is ever `legacy`. `RA2`
+  covers a row that is neither seeded nor granted; it does not report a seeded row with a granter
+  or a seeded emergency grant, because the provenance check refuses both and the upgrade counts
+  them with the check's own expression before it adds the check, which it adds validated. The run's
+  workspace ids also take each role assignment's `workspace_id`, so an id that only an assignment
+  carries is reconciled, and reported as an id with no `workspaces` row.
+- **The revision behind it (`7ab12bb34b7d`):** the upgrade first counts the existing rows that
+  any of its three checks would refuse: an emergency grant that expires no later than it is
+  created, or more than 8 hours after, or that has no granter, and a role whose slug is not a lower-case letter followed by 1 to 62 lower-case
+  letters, digits or underscores. If any count is above zero it stops, names the rule and the
+  count, and changes nothing: correct or remove those rows, then upgrade again. An emergency grant
+  of the full 8 hours written before this revision took its expiry from the application's clock,
+  so it can exceed the bound by that clock's lead, and is then refused; no route of the application calls
+  `grant_break_glass`, so only a grant written by a script can be one, and it is an audited row.
+  A correction or removal of a refused row is an edit made as the database owner, and the
+  platform writes no audit event for it: record each one outside the platform (the row, what was
+  changed, who changed it and why) before the upgrade is run again.
+  The upgrade marks every existing assignment with no granter that is not an emergency grant as
+  seeded. It cannot tell a row the seed wrote from a row written directly before this revision,
+  and a seeded row is outside RA1 and RA2 from then on. So it prints, per workspace, each row it
+  marks (`workspace <id>: <n> row(s) marked seeded`, then
+  `assignment <id> role <id> principal <id> scope <type> <id or ->`, the first 50 rows with a
+  note when there are more; the whole set is `SELECT id, workspace_id, role_id, principal_id,
+  scope_type, scope_id FROM role_assignments WHERE seeded`). Before
+  serving, check that list against what the seed writes: a workspace-wide assignment of a
+  built-in role to each of the seed's own users. A row that is not the seed's is removed as the
+  database owner (`DELETE FROM role_assignments WHERE id = ...`, the id the list prints after
+  `assignment`), recorded as above, and, if
+  the access is still wanted, granted again through the application, which records the granter
+  and the grant event.
+  A downgrade drops the `seeded` marker and the three checks, removes the default of
+  `roles.builtin`, and restores
+  the application's table-level `INSERT`; run it only with an application version from before
+  the revision.
 - **What the run cannot show:** a chain rewritten consistently (FR-373: the chain is tamper-evident,
   not tamper-proof). The anchors of FR-373, kept in a store the operator does not control, are the
   record outside the platform. This check does not widen FR-372 or FR-373.

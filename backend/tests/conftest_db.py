@@ -1041,6 +1041,20 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "(grant_role, grant_break_glass, ensure_member, ...) as the owner",
     ),
     (
+        "backend/tests/test_audit_entity_refs.py::"
+        "test_a_subject_purge_names_the_dataset_by_slug_and_refuses_an_unknown_one",
+        "DP-22",
+        "runs purge_subject, which has no application caller and inserts a subject_purges "
+        "row; the application role holds SELECT only on subject_purges (b7e4c2a91d36)",
+    ),
+    (
+        "backend/tests/test_audit_entity_refs.py::"
+        "test_purging_another_workspaces_dataset_is_not_found_and_records_nothing",
+        "DP-22",
+        "runs purge_subject, which has no application caller and inserts a subject_purges "
+        "row; the application role holds SELECT only on subject_purges (b7e4c2a91d36)",
+    ),
+    (
         "backend/tests/test_artifact_immutability.py::"
         "test_a_stored_report_cannot_be_rewritten",
         "owner-subject",
@@ -1348,6 +1362,55 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "migration",
         "creates a scratch database and runs the grant revision's upgrade and "
         "downgrade as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_refuses_a_database_holding_an_emergency_grant_outside_the_bound",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "emergency grant of nine hours, which the upgrade refuses",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_refuses_a_database_holding_an_emergency_grant_with_no_granter",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, an "
+        "emergency grant with no granter, which the upgrade refuses",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_refuses_a_database_holding_a_role_whose_slug_breaks_the_pattern",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, a role "
+        "whose slug breaks the pattern, which the upgrade refuses",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_marks_an_existing_row_with_no_granter_as_seeded",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, a row with "
+        "no granter, which the upgrade marks seeded",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_names_each_row_it_marks_seeded_a_seed_row_and_a_direct_row_alike",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, a seed row "
+        "and direct rows with no granter, which the upgrade marks seeded and lists",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_and_downgrade_round_trip",
+        "migration",
+        "creates a scratch database and runs the revision up, down and up, reading its checks and "
+        "grants as the owner",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_run_reports_an_assignment_neither_seeded_nor_granted",
+        "migration",
+        "creates a scratch database at the revision and, as the owner, drops the provenance check "
+        "and writes a row it refuses",
     ),
     (
         "backend/tests/test_role_assignment_workspace_and_self_grant.py::"
@@ -1773,6 +1836,7 @@ async def grant_roles_as_owner(
                     principal_id=principal_id,
                     role_id=role.id,
                     scope_type=ScopeType.WORKSPACE.value,
+                    seeded=True,
                 )
             )
         if membership:
