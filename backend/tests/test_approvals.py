@@ -829,3 +829,44 @@ async def test_withdrawing_an_approved_request_leaves_its_decision_time_unchange
     assert withdrawn.status_code == 200, withdrawn.text
     assert withdrawn.json()["status"] == "withdrawn"
     assert await decision_time() == approved_at
+
+
+@pytest.mark.req("FR-385")
+async def test_a_non_convex_objective_adds_one_to_the_expedited_count(
+    database: Database, workspace_id
+) -> None:
+    """`02` FR-152's +1 is a rule no policy can remove, so it applies to the expedited count
+    too: under `expedited` 1 and one additional approver, the request stores 2. Predicted
+    red before the expedited slice: the policy refuses `expedited`, and `submit` has no
+    `expedited` parameter."""
+    from model_schema import ApprovalPolicy
+
+    admin = _user("a")
+    await _with_role(database, workspace_id, admin, "admin")
+    policy = ApprovalPolicy.model_validate(
+        {**DEFAULT_POLICY.model_dump(mode="json"), "expedited": {"approvers_required": 1}}
+    )
+    async with database.unit_of_work() as session:
+        await approvals.set_policy(session, workspace_id=workspace_id, actor=admin, policy=policy)
+
+    async with database.unit_of_work() as session:
+        await audit.record(
+            session,
+            workspace_id=workspace_id,
+            actor=AUTHOR,
+            source=JobSource.API,
+            action=approvals.CREATION_ACTIONS[MODEL.type],
+            entity_ref=str(MODEL),
+        )
+        row = await approvals.submit(
+            session,
+            workspace_id=workspace_id,
+            submitter=_user("s"),
+            artifact_ref=MODEL,
+            change_summary="Hotfix.",
+            additional_approvers=1,
+            expedited=True,
+            expedited_reason="A filing error in the live table.",
+        )
+        assert row.approvers_required == 2
+        assert (row.expedited, row.expedited_reason) == (True, "A filing error in the live table.")

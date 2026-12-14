@@ -1400,3 +1400,45 @@ async def test_the_permission_check_comes_before_the_retired_refusal_and_an_unkn
     ):
         assert missing.status_code == 404
         assert missing.json()["code"] == "NOT_FOUND"
+
+
+@pytest.mark.req("FR-385")
+async def test_an_expedited_deployment_request_needs_the_reduced_count(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    """The Deployment Request route carries the marker (#1495 slice 2, Q2 (b)): with the
+    `prod` entry at 2 and `expedited` 1, the request's approval stores 1 and the marker."""
+    admin = await seat("admin")
+    deployer = await seat("deployer")
+    ref = await approved_version(database, workspace_id, new_uuid7())
+    promoted_to_uat(client, deployer, ref)
+    policy = client.get("/api/v1/approval-policy", headers=admin.headers).json()
+    (prod,) = [
+        e
+        for e in policy["policies"]
+        if e["artifact_type"] == "deployment" and e["environment"] == "prod"
+    ]
+    prod["approvers_required"] = 2
+    policy["expedited"] = {"approvers_required": 1}
+    put = client.put("/api/v1/approval-policy", json=policy, headers=admin.headers)
+    assert put.status_code == 200, put.text
+
+    created = request_into(
+        client, deployer, "prod", ref,
+        expedited=True, expedited_reason="A filing error in the live table.",
+    )
+    assert created.status_code == 201, created.text
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                select(ApprovalRequestRow).where(
+                    ApprovalRequestRow.workspace_id == workspace_id,
+                    ApprovalRequestRow.artifact_ref == created.json()["ref"],
+                )
+            )
+        ).scalar_one()
+    assert (row.approvers_required, row.expedited, row.expedited_reason) == (
+        1,
+        True,
+        "A filing error in the live table.",
+    )

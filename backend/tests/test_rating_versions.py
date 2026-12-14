@@ -1823,3 +1823,53 @@ async def test_golden_delta_is_visible_to_an_approver_through_the_api(
     assert response.status_code == 200, response.text
     (change,) = response.json()["evidence"]["golden_quotes"]["delta"]["changes"]
     assert change["steps"][0]["author"] == str(b.id)
+
+
+@pytest.mark.req("FR-385")
+def test_an_expedited_rating_version_needs_the_reduced_count(
+    api_client, workspace_id, principal, grant, database, monkeypatch
+) -> None:
+    """The rating version's own submit route carries the marker (#1495 slice 2, Q2 (b)): a
+    policy with `expedited` 1 stores 1 on the request of a version whose entry needs 2."""
+    import asyncio
+
+    from app.api.deps import DEV_PRINCIPAL_HEADER
+
+    loop = asyncio.get_event_loop()
+    loop.run_until_complete(grant("pricing_actuary"))
+    admin = new_uuid7()
+    loop.run_until_complete(grant("admin", principal_id=admin))
+    headers = {DEV_PRINCIPAL_HEADER: str(principal.id), "Workspace-Id": str(workspace_id)}
+    admin_headers = {DEV_PRINCIPAL_HEADER: str(admin), "Workspace-Id": str(workspace_id)}
+    policy = api_client.get("/api/v1/approval-policy", headers=admin_headers).json()
+    policy["expedited"] = {"approvers_required": 1}
+    put = api_client.put("/api/v1/approval-policy", json=policy, headers=admin_headers)
+    assert put.status_code == 200, put.text
+
+    created = api_client.post(
+        "/api/v1/rating-versions",
+        json={
+            "slug": "fremtpl2-expedited",
+            "dataset_version_id": str(new_uuid7()),
+            "model_ref": ArtifactRef(type="model", slug="fremtpl2-glm", version=1).model_dump(),
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    rating_id = created.json()["id"]
+    _submittable_over_http(database, workspace_id, principal, rating_id, monkeypatch)
+    submitted = api_client.post(
+        f"/api/v1/rating-versions/{rating_id}/submit",
+        json={
+            "change_summary": "Correct a filing error.",
+            "expedited": True,
+            "expedited_reason": "The live table carries a filing error.",
+        },
+        headers=headers,
+    )
+    assert submitted.status_code == 200, submitted.text
+    listed = api_client.get("/api/v1/approval-requests", headers=headers).json()["items"]
+    (request,) = [
+        r for r in listed if r["artifact_ref"].startswith("rating_version:fremtpl2-expedited@")
+    ]
+    assert (request["approvers_required"], request["expedited"]) == (1, True)
