@@ -809,17 +809,19 @@ async def test_an_identical_assignment_at_a_dataset_is_a_409(
 @pytest.mark.req("FR-345")
 @pytest.mark.req("FR-349")
 @pytest.mark.parametrize("first", ["emergency", "ordinary"])
-async def test_an_emergency_grant_and_an_ordinary_one_do_not_block_each_other_yet(
+async def test_an_emergency_grant_and_an_identical_ordinary_one_block_each_other(
     client: TestClient,  # noqa: F811
     admin_headers: dict[str, str],  # noqa: F811
     database: Database,
     workspace_id: UUID,
     first: str,
 ) -> None:
-    """FR-345 (2026-12-14): the duplicate rule is between ordinary assignments. A live
-    emergency grant does not block an identical ordinary one through the route, and the one
-    writer stores an emergency grant beside a live identical ordinary one. Both rows are live.
-    Pinned as it is today, so the emergency grant's own rule (#1980) changes it on purpose."""
+    """#1980 (both decisions of 22 November 2026): no two identical live assignments, whatever
+    kind each is, and the code says which kind it met. Over a live emergency grant, an identical
+    ordinary assignment through the route is 409 `BREAK_GLASS_ALREADY_ACTIVE`, whose detail gives
+    the live grant's expiry; over a live ordinary one, the one writer refuses an identical
+    emergency grant with 409 `ROLE_ALREADY_ASSIGNED`. One row stays. Red before the change: until
+    then the rule was between ordinary assignments only, and both rows were stored."""
     target = await _member(workspace_id)
     role_id = await _role_id(workspace_id, "approver")
 
@@ -835,21 +837,28 @@ async def test_an_emergency_grant_and_an_ordinary_one_do_not_block_each_other_ye
                 scope_id=None,
                 granted_by=new_uuid7(),
                 expires_at=func.now() + timedelta(hours=1),
-                reason="pinned overlap",
+                reason="an identical emergency grant",
                 break_glass=True,
             )
 
     if first == "emergency":
         await emergency()
         response = client.post(URL, json=_body(target), headers=admin_headers)
-        assert response.status_code == 201, response.text
+        assert response.status_code == 409, response.text
+        assert response.json()["code"] == "BREAK_GLASS_ALREADY_ACTIVE"
+        (live,) = await _rows(database, workspace_id, target)
+        assert live.expires_at is not None
+        assert live.expires_at.isoformat() in response.json()["detail"]
+        assert live.break_glass is True
     else:
         response = client.post(URL, json=_body(target), headers=admin_headers)
         assert response.status_code == 201, response.text
-        await emergency()
-    rows = await _rows(database, workspace_id, target)
-    assert sorted(r.break_glass for r in rows) == [False, True]
-    assert all(r.revoked_at is None for r in rows)
+        with pytest.raises(PlatformError) as refused:
+            await emergency()
+        assert refused.value.code == "ROLE_ALREADY_ASSIGNED"
+        assert refused.value.status_code == 409
+        (live,) = await _rows(database, workspace_id, target)
+        assert live.break_glass is False
 
 
 @pytest.mark.req("FR-345")
