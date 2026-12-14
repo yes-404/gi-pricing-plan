@@ -292,6 +292,74 @@ def test_a_pool_set_in_part_is_restored(monkeypatch: pytest.MonkeyPatch) -> None
         assert set(_openmp_pools()) == {3}
 
 
+def test_an_iteration_count_is_the_number_of_solver_steps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """glum 3.5.0's IRLS records its starting point before the first step (`n_iter` -1 then 0),
+    so `n_iter_` counts the steps taken and the diagnostics hold one more row than that. The
+    refusal's "after N of at most M iterations" reads `n_iter_`, so it counts steps."""
+    fitted: list[GeneralizedLinearRegressor] = []
+    original = GeneralizedLinearRegressor.fit
+
+    def keep(self: GeneralizedLinearRegressor, *args: Any, **kwargs: Any) -> Any:
+        out = original(self, *args, **kwargs)
+        fitted.append(self)
+        return out
+
+    monkeypatch.setattr(GeneralizedLinearRegressor, "fit", keep)
+    _fit_nb()
+    estimator = fitted[-1]
+    assert estimator._solver == "irls-ls"
+    assert estimator.n_iter_ >= 1
+    assert len(estimator.diagnostics_) == estimator.n_iter_ + 1
+
+
+def test_an_unreadable_thread_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A thread limit that cannot be read is an unknown pool (ADR-2190 item 2)."""
+    monkeypatch.setattr(glm_module, "_omp_thread_limit", lambda _path: None)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb()
+    assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
+    assert "thread limit" in str(refused.value)
+
+
+_CHILD_LIMITED = textwrap.dedent(
+    """
+    import json, os, sys
+    sys.path.insert(0, sys.argv[1])
+    from test_glm import _factor, _family_book
+    from test_glm_thread_pool import _nb_spec
+    from pricing_core.modelling import GlmFitError, fit_glm
+
+    try:
+        result = fit_glm(
+            _family_book("negative_binomial"), _nb_spec(), [_factor("area", "area")]
+        ).result
+        print(json.dumps({"fitted": True, "openmp_threads": result.openmp_threads}))
+    except GlmFitError as refused:
+        print(json.dumps({"fitted": False, "code": refused.code, "message": str(refused)}))
+    sys.stdout.flush()
+    os._exit(0)
+    """
+)
+
+
+def test_a_thread_limit_below_the_pool_is_refused() -> None:
+    """`OMP_THREAD_LIMIT` caps the threads OpenMP runs without changing the pool size it reports,
+    so a fit under a limit of 2 ran at two threads and recorded 4. It is refused instead."""
+    env = {k: v for k, v in os.environ.items() if k != "OMP_NUM_THREADS"}
+    env["OMP_THREAD_LIMIT"] = "2"
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD_LIMITED, str(_TESTS)],
+        env=env, capture_output=True, text=True, timeout=300, check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    outcome = json.loads(done.stdout.strip().splitlines()[-1])
+    assert outcome["fitted"] is False, outcome
+    assert outcome["code"] == "GLM_THREAD_POOL_UNSETTABLE"
+    assert "thread limit" in outcome["message"]
+
+
 _CHILD = textwrap.dedent(
     """
     import json, os, sys
