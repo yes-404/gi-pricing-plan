@@ -67,6 +67,8 @@ from model_schema import (
     new_uuid7,
     promotion_order_refusal,
 )
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.safe_error import CodedError
 
 __all__ = [
     "Deployed",
@@ -899,7 +901,9 @@ async def _rollback_flags(
     session: AsyncSession, *, workspace_id: UUID, row: RatingVersionRow
 ) -> dict[str, Any]:
     """The rollback event's flag fields (`03` FR-269): `flags`, or `flags: null` and
-    `flags_unreadable` (the refusal's code, or the error's class) when the read refuses.
+    `flags_unreadable` (the refusal's code, or the error's class) when the read refuses. A
+    stored payload that does not validate (`STORED_ARTIFACT_PAYLOAD_INVALID`, FR-240) is such a
+    refusal; any other `CodedError` is raised unchanged.
 
     Only a refusal raised in Python is caught, never a database error, so the transaction the
     rollback commits in is not one a failed statement aborted.
@@ -912,6 +916,11 @@ async def _rollback_flags(
         return {"flags": None, "flags_unreadable": refused.code}
     except ValidationError as invalid:
         return {"flags": None, "flags_unreadable": type(invalid).__name__}
+    except CodedError as stored:
+        # `CodedError` carries no code attribute: its text is `CODE: message`.
+        if not str(stored).startswith(f"{STORED_PAYLOAD_INVALID}:"):
+            raise
+        return {"flags": None, "flags_unreadable": STORED_PAYLOAD_INVALID}
     return {"flags": [flag.as_json() for flag in flags]}
 
 

@@ -74,6 +74,7 @@ from model_schema import (
     RatingVersionStatus,
     new_uuid7,
 )
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
 
 #: The model `_Gate.version()` and `approved_version()` name in `model_ref` (FR-440's column).
 _GATE_MODEL = ArtifactRef(type="model", slug="motor-ad-frequency", version=7)
@@ -88,6 +89,7 @@ async def _approved_model(
     ref: ArtifactRef = _GATE_MODEL,
     *,
     objective_ref: str | None = None,
+    offset_model_ref: str | None = None,
 ) -> tuple[UUID, UUID]:
     """An `approved` model on its own `validated` Dataset Version; returns (model id, DV id).
 
@@ -112,6 +114,8 @@ async def _approved_model(
         spec: dict[str, Any] = (
             {"objective": {"kind": "custom", "ref": objective_ref}} if objective_ref else {}
         )
+        if offset_model_ref is not None:
+            spec["offset"] = {"kind": "model", "offset_model_ref": offset_model_ref}
         model = ModelRow(
             workspace_id=workspace_id, model_family_slug=ref.slug, version=ref.version,
             status=ModelStatus.DRAFT.value, dataset_version_id=dv.id, spec=spec,
@@ -774,6 +778,42 @@ async def test_a_rollback_whose_flag_read_fails_proceeds_and_records_why(
         ).scalars().all()
     assert back.after["flags"] is None
     assert back.after["flags_unreadable"] == "NOT_FOUND"
+
+
+@pytest.mark.req("FR-269")
+@pytest.mark.req("FR-240")
+async def test_a_rollback_over_a_stored_payload_that_does_not_validate_proceeds(
+    client, database: Database, workspace_id, seat
+) -> None:
+    """A component whose stored payload does not validate refuses the flag read with
+    `STORED_ARTIFACT_PAYLOAD_INVALID` (FR-240); the rollback still proceeds (`03` FR-269) and its
+    event records that code. The model `model_ref` names is created after both deploys with an
+    offset source that is not a reference."""
+    deployer = await seat("deployer")
+    older = await approved_version(database, workspace_id, new_uuid7())
+    newer = await approved_version(database, workspace_id, new_uuid7())
+    assert deploy(client, deployer, "dev", older).status_code == 201
+    assert deploy(client, deployer, "dev", newer).status_code == 201
+    await _approved_model(database, workspace_id, offset_model_ref="not a reference")
+
+    rolled = client.post(
+        "/api/v1/environments/dev/deployments/rollback",
+        json={"rating_version_ref": older, "reason": "recovery"},
+        headers=deployer.headers,
+    )
+
+    assert rolled.status_code == 201, rolled.text
+    async with database.session() as session:
+        (back,) = (
+            await session.execute(
+                select(AuditEventRow).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "deployment.rolled_back",
+                )
+            )
+        ).scalars().all()
+    assert back.after["flags"] is None
+    assert back.after["flags_unreadable"] == STORED_PAYLOAD_INVALID
 
 
 @pytest.mark.req("FR-267")

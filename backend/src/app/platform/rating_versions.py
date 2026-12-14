@@ -535,7 +535,6 @@ async def submit_for_review(
         after={
             "status": RatingVersionStatus.REVIEW.value,
             "approval_request_id": str(request.id),
-            "flags": [flag.as_json() for flag in flags],
         },
         justification=change_summary,
     )

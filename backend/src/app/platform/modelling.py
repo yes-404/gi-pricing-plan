@@ -1497,7 +1497,11 @@ def _offset_source_ref(row: ModelRow) -> ArtifactRef | None:
     if not isinstance(offset, dict) or offset.get("kind") != "model":
         return None
     source = offset.get("offset_model_ref")
-    return ArtifactRef.model_validate(source) if source else None
+    if not source:
+        return None
+    return validated(
+        ArtifactRef, source, artifact=f"model:{row.model_family_slug}@{row.version}"
+    )
 
 
 async def component_flags(
