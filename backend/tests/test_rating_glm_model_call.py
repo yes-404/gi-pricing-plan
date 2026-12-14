@@ -45,14 +45,17 @@ def assert_served_at_declared_scale(served: object, expected: float) -> None:
     assert float(served) == pytest.approx(expected, abs=0.5 * 10**-RISK_OUT_DP)
 
 
-def _algorithm(model_ref: str, feature_map: dict[str, str]) -> dict[str, Any]:
-    """Inputs -> `model_call` -> an `output` that rounds once, at the output (FR-226)."""
+def _algorithm(
+    model_ref: str, feature_map: dict[str, str], *, exposure_type: str = "decimal"
+) -> dict[str, Any]:
+    """Inputs -> `model_call` -> an `output` that rounds once, at the output (FR-226). A `bool`
+    exposure is the one declared type that lets a Boolean through the input contract (FR-213)."""
     return {
         "slug": "glm-score",
         "version": 1,
         "input_contract": [
             {"name": "area", "type": "enum", "domain": ["urban", "rural"], "nullable": False},
-            {"name": "exposure_years", "type": "decimal", "nullable": False},
+            {"name": "exposure_years", "type": exposure_type, "nullable": False},
         ],
         "outputs": [{"name": "risk_out", "type": "decimal", "required": True}],
         "steps": [
@@ -82,11 +85,14 @@ async def _approve(database: Any, model_id: UUID) -> str:
 def _compile(
     http: TestClient, headers: dict[str, str], database: Any, blob_store: Any,
     principal: Any, workspace_id: UUID, model_ref: str, feature_map: dict[str, str],
+    *, exposure_type: str = "decimal",
 ) -> tuple[Bundle, str]:
     """Save the algorithm, pin the model, compile through the real Job; return the Bundle."""
     register_rating_handlers()
     created = http.post(
-        "/api/v1/rating-algorithms", json=_algorithm(model_ref, feature_map), headers=headers
+        "/api/v1/rating-algorithms",
+        json=_algorithm(model_ref, feature_map, exposure_type=exposure_type),
+        headers=headers,
     )
     assert created.status_code == 201, created.text
     row = asyncio.get_event_loop().run_until_complete(
@@ -146,6 +152,40 @@ def test_a_rating_version_pinning_a_fitted_glm_compiles_and_scores(
     # oracle at the declared scale (dp 9, half_even): str with 9 dp + abs=half-quantum
     # — to-lead 2026-10-25 15:23:06 GMT
     assert_served_at_declared_scale(response.json()["outputs"]["risk_out"], expected)
+
+
+@pytest.mark.req("FR-111", "FR-222")
+def test_a_boolean_exposure_at_a_glm_log_offset_is_refused_by_score(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    scoring_headers: dict[str, str],  # noqa: F811
+    database: Any, blob_store: Any, principal: Any, workspace_id: UUID,
+) -> None:
+    """`POST /api/v1/score` on a GLM whose `log_column` offset reads a Boolean exposure: the quote
+    is refused as `MODEL_CALL_FAILED` carrying `MODEL_OFFSET_MISSING`, never priced at 1.0, and the
+    problem names no value (NFR-499)."""
+    loop = asyncio.get_event_loop()
+    _, model_id, *_ = loop.run_until_complete(_fitted_model(database, blob_store, workspace_id))
+    model_ref = loop.run_until_complete(_approve(database, model_id))
+    _, version_ref = _compile(
+        client, admin_headers, database, blob_store, principal, workspace_id, model_ref,
+        {"area": "area", "exposure_years": "exposure_years"}, exposure_type="bool",
+    )
+    response = client.post(
+        SCORE_URL,
+        json={
+            "purpose": "new_business", "quoted_at": "2026-10-10T09:00:00Z",
+            "effective_date": "2026-10-11", "inputs": {"area": "urban", "exposure_years": True},
+            "options": {"rating_version_ref": version_ref},
+        },
+        headers=scoring_headers,
+    )
+    assert response.status_code == 422, response.text
+    problem = response.json()
+    assert problem["code"] == "MODEL_CALL_FAILED"
+    detail = str(problem["detail"])
+    assert "MODEL_OFFSET_MISSING" in detail
+    assert not re.search(r"(?<![\w.-])(true|false)(?![\w.])", detail, re.IGNORECASE)
 
 
 @pytest.mark.req("FR-116")
