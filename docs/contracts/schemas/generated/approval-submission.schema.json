@@ -1,4 +1,28 @@
 {
+  "$defs": {
+    "ChecklistAnswer": {
+      "additionalProperties": false,
+      "description": "A submission's answer to one checklist item, by its key (`06` FR-352).",
+      "properties": {
+        "checked": {
+          "title": "Checked",
+          "type": "boolean"
+        },
+        "key": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Key",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "checked"
+      ],
+      "title": "ChecklistAnswer",
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "description": "The body of `POST /api/v1/approval-requests` (`06` §5.1): an artifact put forward.\n\nMoved here from the API module (WK-674 Slice 2, `PL-1392` Acceptance 16, DP-S2-6 (c)) so the\nrequest body is a published shape rather than a class the backend defines. The route's 2xx\nstays untyped until `FD-1335` Part B (owner FD 9752).",
   "properties": {
@@ -11,6 +35,15 @@
       "minLength": 1,
       "title": "Change Summary",
       "type": "string"
+    },
+    "checklist": {
+      "default": [],
+      "description": "The answers to the policy entry's checklist, by key (FR-352). An entry that lists no items needs none.",
+      "items": {
+        "$ref": "#/$defs/ChecklistAnswer"
+      },
+      "title": "Checklist",
+      "type": "array"
     },
     "environment": {
       "anyOf": [
