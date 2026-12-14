@@ -589,6 +589,77 @@ async def test_the_approval_request_pins_the_dry_run_report(
     assert request.evidence_ids == [f"dry_run_result:{row.dry_run_report_id}"]
 
 
+@pytest.mark.req("FR-356")
+async def test_the_submission_audit_event_records_the_requests_evidence_ids(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    await _dry_run(client, database, blob_store, author, created["id"], version)
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+    assert submitted.status_code == 200, submitted.text
+    row = await _row(database, created["id"])
+    (request,) = await _requests(database, workspace_id, row)
+    (event,) = await _events(database, workspace_id, row, "approval_request.submitted")
+    assert event.after["evidence_ids"] == request.evidence_ids
+    assert event.after["evidence_ids"] == [f"dry_run_result:{row.dry_run_report_id}"]
+
+
+#: A checklist item for the module-route tests below (FR-352, 2026-12-12: the module submit
+#: routes carry no checklist, so an entry that lists one refuses them).
+_ITEM = {"key": "rule-reviewed", "label": "Rule reviewed with the data owner"}
+
+
+@pytest.mark.req("FR-352")
+async def test_a_module_submit_under_a_checklist_entry_is_refused_naming_the_key(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+    grant,
+) -> None:
+    """The validation-rule submit route sends no answers, so an entry with an item refuses
+    it, naming the key and not the label, and the rule leaves no request and no event."""
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    await _dry_run(client, database, blob_store, author, created["id"], version)
+    admin = new_uuid7()
+    await grant("admin", principal_id=admin)
+    admin_headers = _headers(admin, workspace_id)
+    policy = client.get("/api/v1/approval-policy", headers=admin_headers).json()
+    for entry in policy["policies"]:
+        if entry["artifact_type"] == "validation_rule":
+            entry["checklist"] = [_ITEM]
+    put = client.put("/api/v1/approval-policy", json=policy, headers=admin_headers)
+    assert put.status_code == 200, put.text
+
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+
+    assert submitted.status_code == 422, submitted.text
+    errors = submitted.json()["errors"]
+    assert [e["field"] for e in errors] == ["checklist"], errors
+    assert _ITEM["key"] in errors[0]["message"], errors
+    assert _ITEM["label"] not in submitted.text
+    row = await _row(database, created["id"])
+    assert await _requests(database, workspace_id, row) == []
+    assert await _events(database, workspace_id, row, "validation_rule.submitted") == []
+
+
 @pytest.mark.req("FR-355")
 async def test_the_carry_records_the_request_it_carried(
     client: TestClient,

@@ -366,6 +366,77 @@ async def test_a_skipped_predecessor_pins_no_deployment_id(
     ]
 
 
+
+@pytest.mark.req("FR-356")
+@pytest.mark.asyncio
+async def test_the_submission_audit_event_records_the_deployment_requests_evidence_ids(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    _, _, request = await _request_for_prod(client, database, workspace_id, seat)
+    async with database.session() as session:
+        event = (
+            await session.execute(
+                select(AuditEventRow).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "approval_request.submitted",
+                    AuditEventRow.entity_ref == request["ref"],
+                )
+            )
+        ).scalar_one()
+    assert event.after["evidence_ids"] == await _evidence_ids(
+        database, workspace_id, request["ref"]
+    )
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.asyncio
+async def test_a_deployment_request_under_a_checklist_entry_is_refused_and_leaves_nothing(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    """The deployment route writes its Deployment Request and its creation event before it
+    submits for approval, and sends no checklist answers. Under a `prod` entry with an item
+    it is refused naming the key and not the label, and both writes are rolled back."""
+    item = {"key": "change-board", "label": "Approved at the change board"}
+    admin = await seat("admin")
+    deployer = await seat("deployer")
+    ref = await approved_version(database, workspace_id, new_uuid7())
+    promoted_to_uat(client, deployer, ref)
+    policy = client.get("/api/v1/approval-policy", headers=admin.headers).json()
+    for entry in policy["policies"]:
+        if entry["artifact_type"] == "deployment" and entry["environment"] == "prod":
+            entry["checklist"] = [item]
+    put = client.put("/api/v1/approval-policy", json=policy, headers=admin.headers)
+    assert put.status_code == 200, put.text
+
+    refused = request_into(client, deployer, "prod", ref)
+
+    assert refused.status_code == 422, refused.text
+    errors = refused.json()["errors"]
+    assert [e["field"] for e in errors] == ["checklist"], errors
+    assert item["key"] in errors[0]["message"], errors
+    assert item["label"] not in refused.text
+    async with database.session() as session:
+        prod_requests = (
+            await session.execute(
+                select(DeploymentRequestRow)
+                .join(EnvironmentRow, EnvironmentRow.id == DeploymentRequestRow.environment_id)
+                .where(
+                    DeploymentRequestRow.workspace_id == workspace_id,
+                    EnvironmentRow.slug == "prod",
+                )
+            )
+        ).scalars().all()
+        created_events = (
+            await session.execute(
+                select(AuditEventRow.entity_ref).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "deployment_request.created",
+                )
+            )
+        ).scalars().all()
+    assert prod_requests == []
+    assert not [e for e in created_events if e.startswith("deployment:prod@")], created_events
+
 # --- Acceptance 4: the refusals, each by its cause -----------------------------------------
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -1370,6 +1371,64 @@ async def test_a_submission_with_every_checklist_item_checked_is_accepted(
     assert response.json()["status"] == "review"
 
 
+def _submit_with(client: TestClient, headers, checklist: list[dict]) -> Any:
+    return client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": MODEL, "change_summary": "Refit on 2026H1.", "checklist": checklist},
+        headers=headers,
+    )
+
+
+def _refused_naming_the_key(response: Any) -> None:
+    assert response.status_code == 422, response.text
+    errors = response.json()["errors"]
+    assert [e["field"] for e in errors] == ["checklist"], errors
+    assert _CHECKLIST_ITEM["key"] in errors[0]["message"], errors
+
+
+@pytest.mark.req("FR-352")
+async def test_a_checklist_answering_one_key_twice_alike_is_refused_naming_it(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    """Two answers for one key are refused even when both are `checked: true`."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    answer = {"key": _CHECKLIST_ITEM["key"], "checked": True}
+    _refused_naming_the_key(_submit_with(client, submitter_headers, [answer, answer]))
+
+
+@pytest.mark.req("FR-352")
+async def test_a_checklist_answering_one_key_both_ways_is_refused_naming_it(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    """`unchecked` then `checked` for one key is refused, not read as the last answer."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    key = _CHECKLIST_ITEM["key"]
+    answers = [{"key": key, "checked": False}, {"key": key, "checked": True}]
+    _refused_naming_the_key(_submit_with(client, submitter_headers, answers))
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize("checked", ["true", 1], ids=["string", "integer"])
+async def test_a_checklist_answer_is_checked_only_by_a_json_true(
+    checked: Any, client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    """An attestation is the JSON boolean `true`, never a string or a number read as one."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    answers = [{"key": _CHECKLIST_ITEM["key"], "checked": checked}]
+    response = _submit_with(client, submitter_headers, answers)
+    assert response.status_code == 422, response.text
+
+
+@pytest.mark.req("FR-352")
+async def test_a_checklist_refusal_names_the_key_and_never_the_label(
+    client: TestClient, workspace_id, grant, submitter_headers
+) -> None:
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    response = _submit_with(client, submitter_headers, [])
+    _refused_naming_the_key(response)
+    assert _CHECKLIST_ITEM["label"] not in response.text, response.text
+
+
 @pytest.mark.req("FR-356")
 def test_a_request_records_the_evidence_ids_it_was_submitted_with(
     client: TestClient, submitter_headers
@@ -1382,7 +1441,7 @@ def test_a_request_records_the_evidence_ids_it_was_submitted_with(
     assert response.status_code == 201, response.text
     body = response.json()
     assert "evidence_ids" in body, f"the request records no evidence ids: {sorted(body)}"
-    assert isinstance(body["evidence_ids"], list)
+    assert body["evidence_ids"] == [], "the general route pins no evidence by id"
 
 
 @pytest.mark.req("FR-352")
