@@ -383,6 +383,11 @@ async def test_the_submission_audit_event_records_the_deployment_requests_eviden
                 )
             )
         ).scalar_one()
+    evidence = request["evidence"]
+    assert event.after["evidence_ids"] == [
+        f"rating_version_approval:{evidence['rating_version_approval']}",
+        f"uat_deployment:{evidence['uat_deployment']}",
+    ]
     assert event.after["evidence_ids"] == await _evidence_ids(
         database, workspace_id, request["ref"]
     )
