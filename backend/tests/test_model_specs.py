@@ -591,16 +591,44 @@ def test_an_upper_model_that_is_not_the_excess_conditional_on_exceeding_is_refus
 
 
 @pytest.mark.req("FR-127")
-def test_an_upper_model_with_a_model_offset_is_refused() -> None:
+@pytest.mark.parametrize(
+    "offset",
+    [
+        {"kind": "log_column", "column": "exposure"},
+        {"kind": "column", "column": "log_exposure"},
+        {"kind": "model", "offset_model_ref": "model:base@1"},
+    ],
+    ids=["log_column", "column", "model"],
+)
+def test_an_upper_model_with_any_offset_is_refused(offset: dict[str, str]) -> None:
+    """FR-127 item 2, item 10 (iii) and the slice-4 follow-up (c), dated 2026-12-12: the upper
+    model of a splice declares no offset of any kind, because the composition has no offset to
+    give it at scoring (decided by the maintainer on #2098). Each kind is refused, naming
+    `offset` and the cause and never the offset's column or reference."""
     from model_schema import OffsetSpec
 
-    offset = OffsetSpec(kind="model", offset_model_ref="model:base@1")
     why = model_service.splice_refusals(
-        _splice_spec(), field="excess_model", ref_spec=_upper_spec(offset=offset), fitted=True,
+        _splice_spec(), field="excess_model",
+        ref_spec=_upper_spec(offset=OffsetSpec.model_validate(offset)), fitted=True,
         own_ref=None, ref="model:upper@1",
     )
     assert why is not None
-    assert "model offset" in why
+    assert "`excess_model`" in why
+    assert "an offset" in why
+    assert "`offset`" in why
+    assert "exposure" not in why
+    assert "model:base@1" not in why
+
+
+@pytest.mark.req("FR-127")
+def test_an_upper_model_with_no_offset_is_accepted() -> None:
+    from model_schema import OffsetSpec
+
+    assert model_service.splice_refusals(
+        _splice_spec(), field="excess_model",
+        ref_spec=_upper_spec(offset=OffsetSpec(kind="none")), fitted=True, own_ref=None,
+        ref="model:upper@1",
+    ) is None
 
 
 @pytest.mark.req("FR-127")
