@@ -4,9 +4,10 @@ The excess term is the excess model's rate per unit of exposure times the quote'
 The exposure is read from the quote, from the column the frequency model's `log_column` offset
 names (#1507, comment 7643902135). So compile refuses a frequency model with any other offset,
 naming `offset`, and an excess model weighted by another column than that one, naming `weight`.
-At score the exposure is read before any component model is called, and a quote whose exposure
-is absent, null, not finite, not above 0 or a boolean is refused with the frequency model's own
-offset code. The message names the peril and the column, never the value (NFR-499).
+At score the exposure is read before any component model is called. A quote whose exposure is
+absent or null is refused with `MODEL_OFFSET_MISSING`, and one that is not finite, not above 0 or a
+boolean with the frequency model's own offset code. The message names the peril and the column,
+never the value (NFR-499).
 """
 
 from __future__ import annotations
@@ -244,6 +245,24 @@ async def test_compile_refuses_a_gbm_frequency_without_a_log_column_offset(
     message = str(caught.value)
     assert AD_FREQ in message
     assert "(offset differs)" in message
+
+
+@pytest.mark.req("FR-189", "FR-240")
+async def test_a_column_offset_on_another_column_than_the_excess_weight_is_refused_for_offset(
+) -> None:
+    """A frequency offset of kind `column` on `policy_years`, the excess weighted by the exposure:
+    the offset is the cause, so compile names the frequency model and `offset`, as a
+    reconciliation does. Only a `log_column` offset names the quote's exposure column, so only
+    that one is compared with the excess weight."""
+    resolver = _separate_resolver(
+        _separate_payloads(frequency_offset={"kind": "column", "column": POLICY_YEARS})
+    )
+    with pytest.raises(ValueError, match="LOSS_TREATMENT_MISMATCH") as caught:
+        await _bundle(resolver)
+    message = str(caught.value)
+    assert AD_FREQ in message
+    assert "(offset differs)" in message
+    assert "(weight differs)" not in message
 
 
 @pytest.mark.req("FR-189", "FR-240")

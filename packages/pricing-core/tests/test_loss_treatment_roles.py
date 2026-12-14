@@ -64,6 +64,13 @@ def _routed(
     ]
 
 
+def _compile_column(models: list[RouteModel]) -> str | None:
+    """The column compile passes (`_refuse_loss_treatment_routes`): the frequency model's offset
+    column where that offset is `log_column`, else none."""
+    frequency = next(m for m in models if m.role == "frequency")
+    return frequency.offset_column if frequency.offset_kind == "log_column" else None
+
+
 def _check(models: list[RouteModel], exposure_column: str | None = "exposure_years") -> None:
     check_loss_treatment_route(_WHERE, _separate(), models, exposure_column=exposure_column)
 
@@ -113,11 +120,26 @@ def test_an_excess_model_weighted_by_another_column_than_the_exposure_is_refused
 
 @pytest.mark.req("FR-189")
 def test_at_compile_the_excess_weight_is_compared_with_the_frequency_offset_column() -> None:
-    """Compile states no reconciliation column (`None`), and the excess weight is still compared:
-    with the frequency model's offset column, the column the quote's exposure is read from."""
-    message = _mismatch(_routed(excess_weight="claim_count"), exposure_column=None)
+    """Compile passes the frequency model's `log_column` offset column, the column the quote's
+    exposure is read from, and the excess weight is compared with it."""
+    message = _mismatch(
+        _routed(excess_weight="claim_count"), exposure_column=_compile_column(_routed())
+    )
     assert _EXCESS_REF in message
     assert "(weight differs)" in message
+
+
+@pytest.mark.req("FR-189")
+def test_at_compile_a_column_offset_on_another_column_than_the_excess_weight_names_the_offset(
+) -> None:
+    """A `column` offset names no exposure column, so compile passes none; the offset is the
+    cause, and the frequency model is named for `offset`, as at a reconciliation."""
+    models = _routed(frequency_offset_kind="column", frequency_offset_column="policy_years")
+    assert _compile_column(models) is None
+    for exposure_column in (_compile_column(models), "exposure_years"):
+        message = _mismatch(models, exposure_column=exposure_column)
+        assert _FREQ in message
+        assert "(offset differs)" in message
 
 
 @pytest.mark.req("FR-189")
@@ -126,28 +148,28 @@ def test_a_frequency_model_without_a_log_column_offset_is_refused_naming_the_off
     kind: str | None,
 ) -> None:
     """The excess term is a rate per unit of the quote's exposure, read from the column the
-    frequency model's `log_column` offset names; any other offset names no exposure to read."""
+    frequency model's `log_column` offset names; any other offset names no exposure to read.
+    At a reconciliation the column is the request's; at compile it is none (`_compile_column`)."""
     column = None if kind in ("model", "none", None) else "exposure_years"
-    for exposure_column in ("exposure_years", None):
-        message = _mismatch(
-            _routed(frequency_offset_kind=kind, frequency_offset_column=column),
-            exposure_column=exposure_column,
-        )
+    models = _routed(frequency_offset_kind=kind, frequency_offset_column=column)
+    for exposure_column in ("exposure_years", _compile_column(models)):
+        message = _mismatch(models, exposure_column=exposure_column)
         assert _FREQ in message
         assert "(offset differs)" in message
 
 
 @pytest.mark.req("FR-189")
-@pytest.mark.parametrize("exposure_column", ["exposure_years", None])
+@pytest.mark.parametrize("at", ["reconcile", "compile"])
 def test_a_frequency_offset_column_other_than_the_excess_weight_is_refused_naming_the_weight(
-    exposure_column: str | None,
+    at: str,
 ) -> None:
     """Frequency offset on `policy_years`, excess weighted by `exposure_years`: refused at
-    compile (`None`), and at a reconciliation whose column is the excess weight, where the
-    request's own comparison passes and only this one can refuse."""
-    message = _mismatch(
-        _routed(frequency_offset_column="policy_years"), exposure_column=exposure_column
-    )
+    compile (which passes `policy_years`, the frequency's `log_column` column), and at a
+    reconciliation whose column is the excess weight, where the request's own comparison
+    passes and only this one can refuse."""
+    models = _routed(frequency_offset_column="policy_years")
+    exposure_column = "exposure_years" if at == "reconcile" else _compile_column(models)
+    message = _mismatch(models, exposure_column=exposure_column)
     assert _EXCESS_REF in message
     assert "(weight differs)" in message
     assert "policy_years" not in message
