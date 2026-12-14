@@ -5,8 +5,16 @@ about. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en
 
 ## [Unreleased]
 
+### Added
+
+- **`POST /api/v1/role-assignments` assigns a role to a member of the caller's workspace, workspace-wide or at a named Dataset or Environment; it needs `admin:manage_roles`.**
+  The scope kinds `model_family` and `rating_algorithm` are declared and refused with `422 VALIDATION_FAILED` until they can be assigned. A grant to the caller itself and a grant to a Service Account are refused with 403; a scope, a grantee or a role that is not of the caller's workspace is refused with 404. An identical live ordinary assignment is refused with `409 ROLE_ALREADY_ASSIGNED`. The route answers 201 with the assignment (FR-345).
+- **`POST /api/v1/break-glass` grants one role, workspace-wide, for 1 to 8 hours, with a reason; it needs `admin:break_glass`.**
+  The reason is required and holds at most 2000 characters; `hours` must be a JSON integer. The holder of `admin:break_glass` may grant to itself. Each grant records one `break_glass.granted` Audit Event, which carries the reason, and logs a warning. A Service Account grantee is refused with 403, and a grantee who is not a member with 404. A second live emergency grant of the same role to the same member is refused with the new `409 BREAK_GLASS_ALREADY_ACTIVE`, whose detail gives only the live grant's expiry; a live identical ordinary assignment is refused with `409 ROLE_ALREADY_ASSIGNED` (FR-349).
+
 ### Changed
 
+- **`POST /api/v1/role-assignments` also answers `409 BREAK_GLASS_ALREADY_ACTIVE` when an identical emergency grant is live.** No two identical live role assignments exist, whatever kind each is (FR-345).
 - **Every Redis client the platform builds now states its socket timeout, connect timeout, retry count and health-check interval; on redis 6.4.0 no value changes.**
   The rate limiter's client, which the scoring and management-API limits use and the readiness probe shares, has 50 ms timeouts and no retry; the deployment-switch subscriber's has no read timeout, a 5 s connect timeout, no retry and a 30 s health check; the tenancy check's and the diff cache's have no timeouts and no retry. In redis-py 6.4.0, a retry repeats the command, and a reconnect with its handshake inside a retried command is repeated with it; the socket connect itself and a command's first connection are not retried.
 - **A spliced model whose upper model (`excess_model`) declares an offset of any kind is now refused** with `SPLICE_EXCESS_MODEL_INVALID`, naming `offset`; before, only a `model` offset was refused. The refusal is seen when the spec is validated and when it is fitted; saving a spec does not refuse it. The reason, decided by the maintainer on 2026-12-12: the composition scores the upper model on a quote and has no offset to give it, and the platform cannot tell an exposure column from any other column (FR-127 item 2).
