@@ -64,7 +64,7 @@ from app.db.models import (
 )
 from app.db.session import Database
 from app.errors import PlatformError
-from app.platform import rbac
+from app.platform import approvals, rbac
 from app.platform.rbac import ResourceRef
 from model_schema import ActorKind, Permission, Principal, ScopeType, new_uuid7
 
@@ -640,10 +640,13 @@ async def test_a_grantee_who_is_not_a_member_is_a_404_and_leaves_no_trace(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """FR-345 (mirroring #1494, comment 7068300922): 404 "no such member", with no row, no
-    event and no
-    log line, because the check is made before `grant_role` writes anything. A membership of
-    another workspace is not a membership of this one. Plant: the membership check after the
-    insert, relying on the rollback -> red on the log line or the event.
+    event and no log line. A membership of another workspace is not a membership of this one.
+    Plant: the membership check removed -> red (201). This test does not pin where the check
+    sits: the row and the event are in the request's one transaction, which the refusal rolls
+    back, and an ordinary grant writes no log line, so a check moved after the insert gives the
+    same 404 and leaves the same nothing. "Nothing is written on a refusal" is held by the
+    transaction; the order the API can show is held by
+    `test_a_service_account_grantee_is_the_same_403_member_or_not`.
 
     `caplog` is taken after `client`, which builds the app, so the app's logging setup does not
     remove `caplog`'s handler (#1894); the probe record proves the capture is live."""
@@ -879,8 +882,10 @@ async def test_the_duplicate_rule_and_the_permission_read_share_the_transactions
     """FR-345 (2026-12-14): an assignment is live when its expiry is after the transaction's
     time, `now()`, the time the transaction's rows are stamped with. In one transaction, a grant
     that expires exactly at `now()` is not live for the duplicate rule (an identical grant is
-    stored) nor for either permission read; one that expires a microsecond later is live for
-    all three. The transaction is rolled back."""
+    stored), for either permission read, or for the approval decision's role check (FR-354);
+    one that expires a microsecond later is live for all four. The transaction is rolled back.
+    The role check read the application's clock before, which is later than `now()`, so the
+    later case was red there."""
     target = await _member(workspace_id)
     role_id = await _role_id(workspace_id, "approver")
     subject = Principal(kind=ActorKind.USER, id=target, display="clock@insurer.example")
@@ -911,6 +916,7 @@ async def test_the_duplicate_rule_and_the_permission_read_share_the_transactions
                 principal=subject,
                 permission=Permission.APPROVAL_DECIDE,
             )
+            roles = await approvals._roles_of(session, workspace_id, subject, None)
             if live:
                 with pytest.raises(PlatformError) as refusal:
                     await store(None)
@@ -921,6 +927,7 @@ async def test_the_duplicate_rule_and_the_permission_read_share_the_transactions
             await transaction.rollback()
     assert (Permission.APPROVAL_DECIDE in held) is live
     assert anywhere is live
+    assert ("approver" in roles) is live
 
 
 # -- the role's workspace and a granter who holds the permission only at a scope --------------

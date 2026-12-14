@@ -398,7 +398,6 @@ def _refused_fields(response: Any) -> list[str]:
     return [error["field"] for error in response.json()["errors"]]
 
 
-@pytest.mark.req("FR-343")
 @pytest.mark.req("FR-344")
 @pytest.mark.parametrize("write", ["deployment:promote", "admin:manage_settings"])
 def test_a_role_with_an_environment_write_and_no_settings_read_is_a_422(

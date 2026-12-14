@@ -184,7 +184,8 @@ async def assign_role(
             scope_id=body.scope_id,
         )
         granted_by = row.granted_by
-        assert granted_by is not None  # `grant_role` stores the granter's id
+        if granted_by is None:  # `grant_role` stores the granter's id; checked, not assumed
+            raise RuntimeError("grant_role stored a role assignment without its granter")
         return RoleAssignmentGranted(
             id=row.id,
             principal_id=row.principal_id,

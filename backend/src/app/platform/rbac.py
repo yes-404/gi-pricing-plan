@@ -76,11 +76,12 @@ _log = get_logger("app.rbac")
 MAX_BREAK_GLASS_HOURS = 8
 
 #: The permissions the platform checks with an Environment as the resource: promoting a
-#: deployment (`deployments.py`) and configuring shadow scoring (`shadow.py`). Those routes load
-#: the Environment before they check the permission, so an unknown slug is "not found" for every
-#: caller; that is sound only while every role holding one of these also holds `settings:read`,
-#: under which the Environments can be listed (FR-343). `create_role` holds custom roles to it,
-#: and a test holds this set equal to what the routes check (decided 2026-12-11).
+#: deployment (`deployments.py`) and configuring shadow scoring (`shadow.py`). Every role holding
+#: one of these also holds `settings:read`, under which the Environments can be listed: a role
+#: that can write to an Environment can see the Environments it writes to. `create_role` holds
+#: custom roles to it, and a test holds this set equal to what the routes check (FR-344, decided
+#: 2026-12-11). It is a role-design guard, no longer FR-343's condition for answering "not
+#: found" before the permission check, which rests on membership since 2026-12-14.
 ENVIRONMENT_SCOPED_WRITES: frozenset[Permission] = frozenset(
     {Permission.DEPLOYMENT_PROMOTE, Permission.ADMIN_MANAGE_SETTINGS}
 )
@@ -446,7 +447,7 @@ async def create_role(
         raise _invalid(
             "permissions",
             "An Environment write needs settings:read",
-            f"a role listing {', '.join(writes)} also lists settings:read (FR-343)",
+            f"a role listing {', '.join(writes)} also lists settings:read (FR-344)",
         )
     if slug in BUILTIN_ROLES:
         raise _role_already_exists(slug)
