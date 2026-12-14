@@ -5,7 +5,8 @@
 | `POST` | `/api/v1/break-glass` | **201** Grant one role, workspace-wide, for 1 to 8 hours |
 
 Needs `admin:break_glass`, held by the route's own dependency, so a caller without it is
-refused before the body is read. As on the role-assignment route, the route refuses a Service
+refused before the body is validated (a body that is not JSON at all is 422 first, as on every
+route). As on the role-assignment route, the route refuses a Service
 Account grantee (FR-347) and then a grantee who is not a member; `rbac.grant_break_glass` then
 checks the reason, the window and the role before it stores the row, records the
 `break_glass.granted` Audit Event and logs the warning (FR-349's order). A refused grant leaves
@@ -60,7 +61,8 @@ class GrantBreakGlass(BaseModel):
     # No lower bound here: a blank reason is `BREAK_GLASS_REASON_REQUIRED`, which
     # `grant_break_glass` raises after the permission check (FR-349's order).
     reason: str = Field(max_length=MAX_REASON_LENGTH)
-    hours: int = Field(ge=1, le=rbac.MAX_BREAK_GLASS_HOURS)
+    # Strict: JSON `true` or `"2"` is refused, never read as a number of hours.
+    hours: int = Field(ge=1, le=rbac.MAX_BREAK_GLASS_HOURS, strict=True)
 
 
 class BreakGlassGranted(BaseModel):

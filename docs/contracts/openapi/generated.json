@@ -1957,6 +1957,55 @@
         "title": "Body_preview_source_api_v1_sources__source_id__preview_post",
         "type": "object"
       },
+      "BreakGlassGranted": {
+        "additionalProperties": false,
+        "properties": {
+          "break_glass": {
+            "title": "Break Glass",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "granted_by": {
+            "format": "uuid",
+            "title": "Granted By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "principal_id": {
+            "format": "uuid",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "principal_id",
+          "role",
+          "expires_at",
+          "break_glass",
+          "granted_by",
+          "created_at"
+        ],
+        "title": "BreakGlassGranted",
+        "type": "object"
+      },
       "BuildTransparency": {
         "additionalProperties": false,
         "properties": {
@@ -9007,6 +9056,43 @@
           }
         },
         "title": "GoldenQuoteTolerance",
+        "type": "object"
+      },
+      "GrantBreakGlass": {
+        "additionalProperties": false,
+        "properties": {
+          "hours": {
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Hours",
+            "type": "integer"
+          },
+          "principal_id": {
+            "format": "uuid",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "title": "Reason",
+            "type": "string"
+          },
+          "role": {
+            "examples": [
+              "approver"
+            ],
+            "pattern": "^[a-z][a-z0-9_]{1,62}$",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "principal_id",
+          "role",
+          "reason",
+          "hours"
+        ],
+        "title": "GrantBreakGlass",
         "type": "object"
       },
       "Grouping": {
@@ -24282,6 +24368,148 @@
         "summary": "Download a blob",
         "tags": [
           "blobs"
+        ]
+      }
+    },
+    "/api/v1/break-glass": {
+      "post": {
+        "description": "**201** with the emergency grant. In FR-349's order: 403 without `admin:break_glass`;\n422 for a body out of bounds; 403 for a Service Account grantee; 404 for a grantee who is\nnot a member; 422 for a blank reason; 404 for an unknown role; 409\n`BREAK_GLASS_ALREADY_ACTIVE` over a live emergency grant, or `ROLE_ALREADY_ASSIGNED` over\na live ordinary one.",
+        "operationId": "grant_break_glass_api_v1_break_glass_post",
+        "parameters": [
+          {
+            "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+            "in": "header",
+            "name": "Workspace-Id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+              "title": "Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantBreakGlass"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreakGlassGranted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Rate limited"
+          }
+        },
+        "summary": "Grant a role for an emergency",
+        "tags": [
+          "platform"
         ]
       }
     },
@@ -41631,7 +41859,7 @@
     },
     "/api/v1/role-assignments": {
       "post": {
-        "description": "**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant\n(FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404\nfor a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for\nan identical live assignment.",
+        "description": "**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant\n(FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404\nfor a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for\nan identical live ordinary assignment, or `BREAK_GLASS_ALREADY_ACTIVE` for an identical live\nemergency grant.",
         "operationId": "assign_role_api_v1_role_assignments_post",
         "parameters": [
           {

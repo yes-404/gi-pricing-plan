@@ -148,7 +148,8 @@ async def assign_role(
     """**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant
     (FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404
     for a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for
-    an identical live assignment."""
+    an identical live ordinary assignment, or `BREAK_GLASS_ALREADY_ACTIVE` for an identical live
+    emergency grant."""
     _check_shape(body)
     rbac.refuse_self_grant(caller.principal, body.principal_id)
     async with database.unit_of_work() as session:

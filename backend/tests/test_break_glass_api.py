@@ -15,7 +15,9 @@ The rulings this file holds:
   the role-assignment route (FR-349's order, amended 2026-12-14): the Service Account's 403
   (FR-347, #1884 item 3), then the non-member's 404, both before `grant_break_glass` checks the
   reason or the role, so a refused grant leaves no row, no event and no warning. A blank reason
-  to a non-member is therefore the member's 404.
+  to a non-member is therefore the member's 404. `grant_break_glass` keeps its own Service
+  Account refusal for a direct caller, and a request with two faults answers for the earlier
+  stage.
 - **An emergency grant may be made to oneself** (#1494, comment 7481631577).
 - **No two identical live assignments, whatever kind each is** (#1980, both decisions of
   22 November 2026): an emergency grant over a live emergency grant of the same role is 409
@@ -274,6 +276,8 @@ async def test_an_admin_may_elevate_itself(
         pytest.param({"hours": 0}, "VALIDATION_FAILED", id="zero-hours"),
         pytest.param({"hours": 9}, "VALIDATION_FAILED", id="nine-hours"),
         pytest.param({"hours": -1}, "VALIDATION_FAILED", id="negative-hours"),
+        pytest.param({"hours": True}, "VALIDATION_FAILED", id="hours-true"),
+        pytest.param({"hours": "2"}, "VALIDATION_FAILED", id="hours-string"),
         pytest.param({"extra": 1}, "VALIDATION_FAILED", id="undeclared-field"),
     ],
 )
@@ -286,7 +290,9 @@ async def test_a_reason_or_a_window_out_of_bounds_is_a_422_and_stores_nothing(
     code: str,
 ) -> None:
     """FR-349: reason-required (a blank reason is `BREAK_GLASS_REASON_REQUIRED`), at most 2000
-    characters (#1494 D5), a window of 1 to 8 hours, and no field the body does not declare."""
+    characters (#1494 D5), a window of 1 to 8 hours, and no field the body does not declare. The
+    window is a JSON integer: `true` and `"2"` are refused, not read as hours. Red before the
+    change, for those two: a one-hour and a two-hour grant were stored."""
     target = await _member(workspace_id)
     before = await _written(database, [workspace_id], [target])
     response = client.post(URL, json=_body(target, **over), headers=admin_headers)
@@ -344,6 +350,109 @@ async def test_grant_break_glass_checks_the_permission_before_the_reason(
             )
     assert refused.value.status_code == 403
     assert refused.value.code == "PERMISSION_DENIED"
+
+
+@pytest.mark.req("FR-347")
+@pytest.mark.req("FR-349")
+async def test_grant_break_glass_refuses_a_service_account_itself(
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+) -> None:
+    """FR-349's order (amended 2026-12-14): `grant_break_glass` keeps its own Service Account
+    refusal, with the route's 403 and text, for a direct caller. The account is a member, so no
+    membership answer could stand in for it. Red when that refusal is removed: the row is
+    stored."""
+    account = await _service_account(workspace_id, member=True)
+    admin = Principal(kind=ActorKind.USER, id=_caller_id(admin_headers))
+    before = await _written(database, [workspace_id], [account])
+    with pytest.raises(PlatformError) as refused:
+        async with database.session() as session, session.begin():
+            await rbac.grant_break_glass(
+                session,
+                workspace_id=workspace_id,
+                granter=admin,
+                principal_id=account,
+                role_slug="approver",
+                reason=REASON,
+                hours=1,
+            )
+    assert refused.value.status_code == 403
+    assert refused.value.code == "PERMISSION_DENIED"
+    assert refused.value.title == "Cannot grant a role to a service account"
+    assert await _written(database, [workspace_id], [account]) == before
+
+
+@pytest.mark.req("FR-349")
+@pytest.mark.parametrize(
+    ("case", "status", "code"),
+    [
+        pytest.param("no-permission", 403, "PERMISSION_DENIED", id="no-permission-and-nine-hours"),
+        pytest.param(
+            "service-account-blank-reason",
+            403,
+            "PERMISSION_DENIED",
+            id="service-account-and-blank-reason",
+        ),
+        pytest.param(
+            "service-account-unknown-role",
+            403,
+            "PERMISSION_DENIED",
+            id="service-account-and-unknown-role",
+        ),
+        pytest.param(
+            "service-account-nine-hours",
+            422,
+            "VALIDATION_FAILED",
+            id="service-account-and-nine-hours",
+        ),
+        pytest.param(
+            "non-member-nine-hours", 422, "VALIDATION_FAILED", id="non-member-and-nine-hours"
+        ),
+        pytest.param(
+            "blank-reason-unknown-role",
+            422,
+            "BREAK_GLASS_REASON_REQUIRED",
+            id="blank-reason-and-unknown-role",
+        ),
+    ],
+)
+async def test_two_faults_at_once_get_the_earlier_stages_answer(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Database,
+    workspace_id: UUID,
+    grant: Any,
+    case: str,
+    status: int,
+    code: str,
+) -> None:
+    """FR-349's order at each boundary: permission, body, Service Account, membership, reason,
+    role. A request with two faults answers for the earlier stage. The Service Account here is a
+    member, so its 403 is not the membership's 404. Red when the role is looked up before the
+    reason: the last case answers 404."""
+    headers = admin_headers
+    if case == "no-permission":
+        headers = await _user_headers(grant, workspace_id, "analyst")
+    if case.startswith("service-account"):
+        target = await _service_account(workspace_id, member=True)
+    elif case.startswith("non-member"):
+        target = new_uuid7()
+    else:
+        target = await _member(workspace_id)
+    body = {
+        "no-permission": _body(target, hours=9),
+        "service-account-blank-reason": _body(target, reason="   "),
+        "service-account-unknown-role": _body(target, role="no_such_role"),
+        "service-account-nine-hours": _body(target, hours=9),
+        "non-member-nine-hours": _body(target, hours=9),
+        "blank-reason-unknown-role": _body(target, reason="   ", role="no_such_role"),
+    }[case]
+    before = await _written(database, [workspace_id], [target])
+    response = client.post(URL, json=body, headers=headers)
+    assert response.status_code == status, response.text
+    assert response.json()["code"] == code
+    assert await _written(database, [workspace_id], [target]) == before
 
 
 @pytest.mark.req("FR-349")
@@ -573,7 +682,7 @@ async def test_two_identical_emergency_grants_at_once_store_one(
 # -- the management limit ---------------------------------------------------------------------
 
 
-@pytest.mark.req("FR-349")
+@pytest.mark.req("FR-452")
 async def test_a_403_is_not_counted_against_the_management_limit_and_a_404_is(
     client: TestClient,  # noqa: F811
     admin_headers: dict[str, str],  # noqa: F811
