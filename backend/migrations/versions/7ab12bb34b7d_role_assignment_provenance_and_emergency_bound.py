@@ -28,6 +28,9 @@ the default of `roles.builtin`, drops the three checks and drops `seeded`; it ed
 column and deletes no row. A downgrade loses the marker: run it only with an application version
 from before this revision.
 
+The revision runs online only: its upgrade reads the database before it changes it, so
+`alembic upgrade --sql` cannot render it.
+
 Revision ID: 7ab12bb34b7d
 Revises: 8c908b2e1376
 Create Date: 2026-12-11 20:00:00.000000+00:00
@@ -91,8 +94,8 @@ _PRECOUNTS = (
         "SELECT count(*) FROM role_assignments WHERE NOT ("
         + PROVENANCE.replace("seeded", SEEDED_BY_BACKFILL)
         + ")",
-        "a role assignment is a seeded row with no granter that is not a"
-        "n emergency grant, or is not seeded and has a granter",
+        "a role assignment is a seeded row with no granter that is not an "
+        "emergency grant, or is not seeded and has a granter",
     ),
     (
         f"SELECT count(*) FROM role_assignments WHERE NOT ({BOUND})",
@@ -122,12 +125,21 @@ LISTED_PER_WORKSPACE = 50
 
 def _marked_report(rows: Sequence[Sequence[object]]) -> list[str]:
     """The upgrade's list of the rows it marks seeded, as lines: per workspace, the count and each
-    row's role and principal ids, sorted, the first `LISTED_PER_WORKSPACE` only, with a note when
-    there are more. The upgrade cannot tell a row the seed wrote from a row written directly
+    row's assignment id, role id, principal id and scope (its type, then its id or `-`), sorted by
+    role, principal and assignment, the first `LISTED_PER_WORKSPACE` only, with a note when there
+    are more. Ids and the scope type only: no text a person wrote. The upgrade cannot tell a row the seed wrote from a row written directly
     before provenance existed: the list is what an operator checks against the seed's rows."""
-    by_workspace: dict[str, list[tuple[str, str]]] = {}
-    for workspace_id, role_id, principal_id in rows:
-        by_workspace.setdefault(str(workspace_id), []).append((str(role_id), str(principal_id)))
+    by_workspace: dict[str, list[tuple[str, str, str, str, str]]] = {}
+    for assignment_id, workspace_id, role_id, principal_id, scope_type, scope_id in rows:
+        by_workspace.setdefault(str(workspace_id), []).append(
+            (
+                str(role_id),
+                str(principal_id),
+                str(assignment_id),
+                str(scope_type),
+                "-" if scope_id is None else str(scope_id),
+            )
+        )
     lines = []
     for workspace_id, marked in sorted(by_workspace.items()):
         marked.sort()
@@ -136,8 +148,8 @@ def _marked_report(rows: Sequence[Sequence[object]]) -> list[str]:
             head += f"; the first {LISTED_PER_WORKSPACE} are listed"
         lines.append(head)
         lines.extend(
-            f"  role {role} principal {principal}"
-            for role, principal in marked[:LISTED_PER_WORKSPACE]
+            f"  assignment {assignment} role {role} principal {principal} scope {kind} {scope}"
+            for role, principal, assignment, kind, scope in marked[:LISTED_PER_WORKSPACE]
         )
     return lines
 
@@ -158,7 +170,7 @@ def upgrade() -> None:
         .execute(
             sa.text(
                 f"UPDATE role_assignments SET seeded = true WHERE {SEEDED_BY_BACKFILL} "
-                "RETURNING workspace_id, role_id, principal_id"
+                "RETURNING id, workspace_id, role_id, principal_id, scope_type, scope_id"
             )
         )
         .all()

@@ -403,12 +403,14 @@ fact, writes nothing (not even an Audit Event) and prevents no write.
   The upgrade marks every existing assignment with no granter that is not an emergency grant as
   seeded. It cannot tell a row the seed wrote from a row written directly before this revision,
   and a seeded row is outside RA1 and RA2 from then on. So it prints, per workspace, each row it
-  marks (`workspace <id>: <n> row(s) marked seeded`, then `role <id> principal <id>`, the first
-  50 rows with a note when there are more; the whole set is
-  `SELECT workspace_id, role_id, principal_id FROM role_assignments WHERE seeded`). Before
+  marks (`workspace <id>: <n> row(s) marked seeded`, then
+  `assignment <id> role <id> principal <id> scope <type> <id or ->`, the first 50 rows with a
+  note when there are more; the whole set is `SELECT id, workspace_id, role_id, principal_id,
+  scope_type, scope_id FROM role_assignments WHERE seeded`). Before
   serving, check that list against what the seed writes: a workspace-wide assignment of a
   built-in role to each of the seed's own users. A row that is not the seed's is removed as the
-  database owner (`DELETE FROM role_assignments WHERE id = ...`), recorded as above, and, if
+  database owner (`DELETE FROM role_assignments WHERE id = ...`, the id the list prints after
+  `assignment`), recorded as above, and, if
   the access is still wanted, granted again through the application, which records the granter
   and the grant event.
   A downgrade drops the `seeded` marker and the three checks, removes the default of

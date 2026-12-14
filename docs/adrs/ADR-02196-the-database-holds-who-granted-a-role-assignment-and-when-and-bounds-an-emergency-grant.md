@@ -85,9 +85,9 @@ The options considered, from #2075:
    granter or a seeded emergency grant: the check of decision 2 refuses both, and the upgrade
    counts them before it adds the check, so no stored row has either shape (decided by the
    maintainer, 2026-12-12, #1494 comment 7645377738). The check is added validated, not `NOT VALID`
-   (`backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py:169`),
+   (`backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py:181`),
    and the upgrade's count is built from the check's own expression (`_PRECOUNTS`, same file,
-   lines 90-96).
+   lines 93-99).
 6. **The grant events carry the assignment's id** (`after.assignment_id`), on
    `role_assignment.granted` and `break_glass.granted`.
 7. **The database checks a role's slug.** `ck_roles_slug_pattern` is `slug ~
@@ -138,7 +138,7 @@ existed, so every such row becomes seeded and is outside RA1 and RA2 from then o
 
 | Residual risk | Now specified as |
 |---|---|
-| A row written around the application before this revision, with no granter, is marked seeded and is never reported by RA1 or RA2 | The upgrade prints, per workspace, the count it marks seeded and each row's role and principal ids (the first 50, with a line when there are more): `backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py`, `_marked_report`. `deploy/README.md` says to check that list against the seed's rows before serving, and how to remove a row that is not the seed's. `06` FR-2163, dated sentence of 2026-12-14 |
+| A row written around the application before this revision, with no granter, is marked seeded and is never reported by RA1 or RA2 | The upgrade prints, per workspace, the count it marks seeded and each row's assignment id, role id, principal id and scope (the first 50, with a line when there are more): `backend/migrations/versions/7ab12bb34b7d_role_assignment_provenance_and_emergency_bound.py`, `_marked_report`. `deploy/README.md` says to check that list against the seed's rows before serving, and how to remove a row that is not the seed's. `06` FR-2163, dated sentence of 2026-12-14 |
 
 Evidence: `test_the_upgrade_names_each_row_it_marks_seeded_a_seed_row_and_a_direct_row_alike`
 in `backend/tests/test_role_assignment_provenance.py`.
