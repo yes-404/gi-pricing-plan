@@ -14,9 +14,11 @@ import pytest
 from test_gbm import BACKENDS, FACTORS, _frequency_data, _spec
 from test_rating_glm_model_call import algorithm_payload, compiled_bundle, glm_world
 
+from model_schema.modelling import OffsetSpec
 from model_schema.refs import ArtifactRef
 from model_schema.scoring import QuoteContext, QuoteContextOptions
 from pricing_core.modelling.gbm import GbmFitError, fit_gbm, predict_gbm
+from pricing_core.modelling.predict import PredictionError, predict_glm
 from pricing_core.rating.runtime import load_bundle
 from pricing_core.rating.score import score_one
 
@@ -56,3 +58,38 @@ def test_a_boolean_offset_column_is_refused_at_gbm_scoring(backend: str) -> None
     assert refused.value.code == "OFFSET_REQUIRED_FOR_FREQUENCY"
     assert "exposure_years" in str(refused.value)
     assert not _names_the_value(str(refused.value))
+
+
+@pytest.mark.req("FR-121")
+def test_a_boolean_offset_column_with_a_null_is_refused_at_glm_prediction() -> None:
+    """A Boolean column that also carries a null is still Boolean: refused by its type."""
+    world = glm_world()
+    frame = pl.DataFrame([
+        {"driver_age": 25, "region": "N1", "exposure_years": True},
+        {"driver_age": 45, "region": "S2", "exposure_years": None},
+    ])
+    assert frame.schema["exposure_years"] == pl.Boolean
+    with pytest.raises(PredictionError) as refused:
+        predict_glm(
+            world.fit, frame, world.factors, world.spec,
+            bandings={b.id: b for b in world.bandings},
+            groupings={g.id: g for g in world.groupings},
+        )
+    assert refused.value.code == "MODEL_OFFSET_MISSING"
+    assert "exposure_years" in str(refused.value)
+    assert not _names_the_value(str(refused.value))
+
+
+@pytest.mark.req("FR-126")
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_boolean_column_offset_is_refused_at_gbm_scoring(backend: str) -> None:
+    """`kind="column"` adds the column as it stands, so a Boolean column is refused there too."""
+    data = _frequency_data()
+    spec = _spec(backend, offset=OffsetSpec(kind="column", column="exposure_years"))
+    fit = fit_gbm(data, spec, FACTORS)
+    scoring = data.head(20).with_columns(pl.lit(False).alias("exposure_years"))
+    with pytest.raises(GbmFitError) as refused:
+        predict_gbm(fit.result, fit.booster_bytes, scoring)
+    assert refused.value.code == "OFFSET_NOT_RECONSTRUCTABLE"
+    assert "exposure_years" in str(refused.value)
+    assert not re.search(r"(?<![\w.-])false(?![\w.])", str(refused.value), re.IGNORECASE)
