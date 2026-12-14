@@ -1406,8 +1406,13 @@ def _refuse_loss_treatment_routes(
                 models,
                 method=peril.method,
                 # The column the quote's exposure is read from (FR-189 dated line (f)): the
-                # frequency model's offset column, where the peril has a frequency model.
-                exposure_column=None if frequency is None else frequency.offset_column,
+                # frequency model's offset column, where that offset is `log_column`. Any other
+                # offset names no exposure column, and the guard refuses it naming `offset`.
+                exposure_column=(
+                    frequency.offset_column
+                    if frequency is not None and frequency.offset_kind == "log_column"
+                    else None
+                ),
             )
 
 
