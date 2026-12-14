@@ -594,13 +594,21 @@ def fixed_openmp_pool() -> Iterator[int]:
     OpenMP pool at all, is refused as `GLM_THREAD_POOL_UNSETTABLE`, so no fit is made at a pool
     that is not known. glum's compiled modules bring the OpenMP runtime with them, so the
     caller imports glum before entering. The previous limits are restored however the body
-    ends, a refused fit included.
+    ends, a refused fit included, and also when the set itself fails part-way. A restore that
+    fails is noted on the body's own exception rather than replacing it.
     """
-    from threadpoolctl import threadpool_info, threadpool_limits
+    from threadpoolctl import ThreadpoolController, threadpool_info, threadpool_limits
 
+    before = [
+        (lib, lib.num_threads)
+        for lib in ThreadpoolController().select(user_api="openmp").lib_controllers
+    ]
     try:
         limiter = threadpool_limits(limits=GLM_OPENMP_THREADS, user_api="openmp")
     except (OSError, RuntimeError, ValueError, AttributeError) as exc:
+        # No limiter exists to restore from, but the set may have changed some pools first.
+        for lib, threads in before:
+            lib.set_num_threads(threads)
         raise GlmFitError(
             "GLM_THREAD_POOL_UNSETTABLE",
             f"the OpenMP thread pool could not be set to {GLM_OPENMP_THREADS}: {exc!r}. "
@@ -616,7 +624,13 @@ def fixed_openmp_pool() -> Iterator[int]:
                 "nothing was fitted.",
             )
         yield GLM_OPENMP_THREADS
-    finally:
+    except BaseException as body_error:
+        try:
+            limiter.restore_original_limits()
+        except Exception as restore_error:
+            body_error.add_note(f"restoring the outer OpenMP pool also failed: {restore_error!r}")
+        raise
+    else:
         limiter.restore_original_limits()
 
 
