@@ -1252,6 +1252,11 @@ async def test_the_run_reports_an_assignment_neither_seeded_nor_granted(
         )
 
     workspace, assignment_id = await _as_the_owner(scratch_database, write)
+    # The run is the current code's, so the scratch database is brought to the head first:
+    # the reconciliation's queries read a later revision's columns (`approval_requests.
+    # evidence_ids`, b3e5d81c4a27). This stays right while the revisions after this one touch
+    # only `approval_requests`: none restores the dropped check or writes `role_assignments`.
+    await _alembic(command.upgrade, _alembic_config(), "head")
     scratch = Database(Settings(database_url=scratch_database))
     try:
         report = await _reconciled(scratch, workspace)

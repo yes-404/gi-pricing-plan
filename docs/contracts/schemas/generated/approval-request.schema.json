@@ -115,6 +115,14 @@
       "default": null,
       "title": "Environment"
     },
+    "evidence_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Ids",
+      "type": "array"
+    },
     "id": {
       "format": "uuid",
       "title": "Id",
