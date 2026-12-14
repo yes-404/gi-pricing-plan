@@ -300,3 +300,37 @@ def test_a_separate_model_frequency_without_a_log_column_offset_is_a_409_naming_
     assert refused.value.status_code == 409
     assert FREQUENCY in (refused.value.detail or "")
     assert "(offset differs)" in (refused.value.detail or "")
+
+
+@pytest.mark.req("FR-189")
+def test_an_excess_weight_other_than_the_requests_column_is_answered_before_the_offset() -> None:
+    """A structure that breaks two rules is answered by the first the guard reads. The excess
+    model is weighted by `exposure_years`, the request divides by `claim_count`, and the frequency
+    model declares no offset: the excess block is read before dated line (f), so the excess
+    model's weight answers, not the frequency model's offset."""
+    with pytest.raises(PlatformError) as refused:
+        _refuse_loss_treatment_mismatch(
+            _separate_structure(), _separate_rows({"kind": "none"}), exposure_column="claim_count"
+        )
+    detail = refused.value.detail or ""
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert EXCESS in detail
+    assert "(weight differs)" in detail
+    assert FREQUENCY not in detail
+
+
+@pytest.mark.req("FR-189")
+def test_a_missing_frequency_offset_is_answered_before_the_excess_weight_against_it() -> None:
+    """Dated line (f) reads the frequency model's offset before it compares the excess weight
+    with the column that offset names. A frequency model with no offset breaks both, since it
+    names no column for the excess weight to equal: the offset answers, naming the frequency
+    model, at a reconciliation whose column is the excess model's weight."""
+    with pytest.raises(PlatformError) as refused:
+        _refuse_loss_treatment_mismatch(
+            _separate_structure(), _separate_rows({"kind": "none"}), exposure_column=EXPOSURE
+        )
+    detail = refused.value.detail or ""
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert FREQUENCY in detail
+    assert "(offset differs)" in detail
+    assert "(weight differs)" not in detail
