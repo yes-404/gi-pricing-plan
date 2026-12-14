@@ -389,6 +389,10 @@ def _fit_cv_path(
                     x[train_mask], response[train_mask],
                     sample_weight=fold_weights, offset=fold_offset,
                 )
+            _require_converged(
+                fold_estimator, spec,
+                fit=f"the cross-validation fit of fold {fold} at alpha={alpha:g}",
+            )
             held_offset = offset[test_mask] if offset is not None else None
             mu = fold_estimator.predict(x[test_mask], offset=held_offset)
             held_weights = weights[test_mask] if weights is not None else None
@@ -879,24 +883,7 @@ def _fit_glm(
         ) from exc
     elapsed = time.perf_counter() - started
 
-    # FR-115 as amended 2026-12-14: convergence is the solver's own test on its final state —
-    # the gradient of its last iteration below `gradient_tol` — and never the text of a warning.
-    # A closed-form solve is exact and has no iterations to test, so it is converged; any other
-    # solve that reports no final gradient has not shown convergence and is refused.
-    gradient = _final_gradient(estimator)
-    iterations = int(getattr(estimator, "n_iter_", 0) or 0)
-    converged = gradient is not None and gradient < spec.tolerance
-    if not (converged or _solved_in_closed_form(estimator)):
-        reached = "no final gradient" if gradient is None else f"a final gradient of {gradient:.3g}"
-        raise GlmFitError(
-            "GLM_DID_NOT_CONVERGE",
-            f"the fit did not converge: after {iterations} of at most {spec.max_iter} "
-            f"iterations the solver reported {reached} against a tolerance of "
-            f"{spec.tolerance:.3g}. Returned coefficients would be wherever the solver "
-            "stopped, which is not an estimate — raise `max_iter`, loosen `tolerance`, or "
-            "look for separation in the factors.",
-            terms=design.columns,
-        )
+    iterations = _require_converged(estimator, spec, fit="the fit", terms=design.columns)
 
     report.update(0.80, "standard errors and intervals")
     covariance = _covariance(
@@ -937,6 +924,36 @@ def _fit_glm(
         covariance_bytes=covariance_bytes,
         cv=cv_diagnostics,
     )
+
+
+def _require_converged(
+    estimator: Any, spec: GlmSpec, *, fit: str, terms: Sequence[str] = ()
+) -> int:
+    """Refuse `GLM_DID_NOT_CONVERGE` unless the solve converged; return its iteration count.
+
+    FR-115 as amended 2026-12-14: convergence is the solver's own test on its final state — the
+    gradient of its last iteration below `gradient_tol` — and never the text of a warning. It
+    judges the final fit and each cross-validation fold fit. The Tweedie profile refits are not
+    judged yet: whether a refit that stopped short refuses the fit is undecided (FR-114). A
+    closed-form solve is exact and has no iterations to test, so it is converged; any other solve
+    that reports no final gradient has not shown convergence. `fit` names the solve in the
+    refusal.
+    """
+    gradient = _final_gradient(estimator)
+    iterations = int(getattr(estimator, "n_iter_", 0) or 0)
+    converged = gradient is not None and gradient < spec.tolerance
+    if not (converged or _solved_in_closed_form(estimator)):
+        reached = "no final gradient" if gradient is None else f"a final gradient of {gradient:.3g}"
+        raise GlmFitError(
+            "GLM_DID_NOT_CONVERGE",
+            f"{fit} did not converge: after {iterations} of at most {estimator.max_iter} "
+            f"iterations the solver reported {reached} against a tolerance of "
+            f"{spec.tolerance:.3g}. Returned coefficients would be wherever the solver "
+            "stopped, which is not an estimate — raise `max_iter`, loosen `tolerance`, or "
+            "look for separation in the factors.",
+            terms=terms,
+        )
+    return iterations
 
 
 def _solved_in_closed_form(estimator: Any) -> bool:
