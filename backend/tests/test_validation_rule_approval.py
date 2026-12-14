@@ -519,6 +519,7 @@ async def test_an_approver_without_a_policy_role_is_refused(
                 principal_id=custom,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
 

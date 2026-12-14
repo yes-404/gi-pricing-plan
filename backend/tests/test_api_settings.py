@@ -252,6 +252,7 @@ async def test_settings_are_scoped_to_the_callers_workspace(
                 principal_id=principal.id,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
         session.add(
