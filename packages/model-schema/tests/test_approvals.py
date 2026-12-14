@@ -507,3 +507,19 @@ def test_a_checklist_answer_key_is_at_most_64_characters() -> None:
         ApprovalSubmission.model_validate(
             {**base, "checklist": [{"key": "k" * 65, "checked": True}]}
         )
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize(
+    "key",
+    ["Not a key", "UPPER", "-leading", "under_score", "line\nbreak"],
+    ids=["space", "upper", "leading-hyphen", "underscore", "newline"],
+)
+def test_a_checklist_answer_key_has_the_item_key_pattern(key: str) -> None:
+    """An answer's key is lower-case letters, digits and hyphens, starting with a letter or a
+    digit, as an item's is (FR-352, as ruled 2026-12-14): an answer recorded as sent is a key,
+    never free text."""
+    base = {"artifact_ref": "model:m@1", "change_summary": "x"}
+    ApprovalSubmission.model_validate({**base, "checklist": [{"key": "a1-b2", "checked": True}]})
+    with pytest.raises(ValidationError, match="key"):
+        ApprovalSubmission.model_validate({**base, "checklist": [{"key": key, "checked": True}]})

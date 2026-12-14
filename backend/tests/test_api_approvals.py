@@ -1422,6 +1422,8 @@ async def test_a_checklist_answer_is_checked_only_by_a_json_true(
     answers = [{"key": _CHECKLIST_ITEM["key"], "checked": checked}]
     response = _submit_with(client, submitter_headers, answers)
     assert response.status_code == 422, response.text
+    # A wrong type is a malformed answer list, never an incomplete checklist (FR-352).
+    assert response.json()["code"] == "VALIDATION_FAILED", response.text
 
 
 @pytest.mark.req("FR-352")
@@ -1446,6 +1448,7 @@ async def test_a_submission_of_101_checklist_answers_is_refused_by_its_shape(
     answers = [{"key": f"item-{i}", "checked": True} for i in range(101)]
     response = _submit_with(client, submitter_headers, answers)
     assert response.status_code == 422, response.text
+    assert response.json()["code"] == "VALIDATION_FAILED", response.text
     errors = response.json()["errors"]
     assert [(e["field"], e["code"]) for e in errors] == [("checklist", "TOO_LONG")], errors
 
@@ -1627,6 +1630,26 @@ async def test_the_submission_event_records_the_answers_and_the_entrys_items(
             "checklist_item_keys": [_CHECKLIST_ITEM["key"]],
         }
     ]
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize(
+    "key",
+    ["Not a key", "UPPER", "-leading", "line\nbreak"],
+    ids=["space", "upper", "hyphen", "newline"],
+)
+async def test_an_answer_key_outside_the_item_pattern_is_refused_and_records_nothing(
+    key: str, client: TestClient, database: Database, workspace_id, grant, submitter_headers
+) -> None:
+    """An answer's key has the item key's pattern, so an unlisted answer recorded as sent is
+    a key and never free text (FR-352, as ruled 2026-12-14). A key outside it is a malformed
+    answer list: 422 `VALIDATION_FAILED` by the shape, and nothing is written."""
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant)
+    answers = [{"key": _CHECKLIST_ITEM["key"], "checked": True}, {"key": key, "checked": True}]
+    response = _submit_with(client, submitter_headers, answers)
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "VALIDATION_FAILED", response.text
+    assert await _submitted_events(database, workspace_id, MODEL) == []
 
 
 @pytest.mark.req("FR-352")
