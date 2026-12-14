@@ -34,7 +34,7 @@ from alembic.config import Config
 # Aliased: pytest collects any module-level name beginning `test_` as a test.
 from backend.tests.conftest_db import empty_the_database
 from backend.tests.conftest_db import test_database_url as _test_database_url
-from sqlalchemy import func, text, update
+from sqlalchemy import MetaData, Table, func, inspect, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
@@ -362,15 +362,30 @@ async def _revision_of(url: str) -> str:
 
 
 async def _insert_approved_request(url: str) -> str | None:
-    """An approved `approval_requests` row with no flag: what the guard exists to refuse."""
+    """An approved `approval_requests` row with no flag: what the guard exists to refuse.
+
+    The INSERT names only the columns the database has at the revision under test. The
+    model's table is head's, and SQLAlchemy names every column with a Python default, so a
+    column added after this revision (`evidence_ids`, FR-356) would be refused as undefined
+    (42703) before the guard was ever asked.
+    """
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
+            live = await conn.run_sync(
+                lambda sync: {c["name"] for c in inspect(sync).get_columns("approval_requests")}
+            )
+            model = Base.metadata.tables["approval_requests"]
+            table = Table(
+                "approval_requests",
+                MetaData(),
+                *(column._copy() for column in model.columns if column.name in live),
+            )
             return await _sqlstate(
                 conn.execute(
-                    Base.metadata.tables["approval_requests"]
-                    .insert()
-                    .values(**_row("approval_requests", status="approved", ws=new_uuid7()))
+                    table.insert().values(
+                        **_row("approval_requests", status="approved", ws=new_uuid7())
+                    )
                 )
             )
     finally:
