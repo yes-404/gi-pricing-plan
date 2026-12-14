@@ -194,6 +194,14 @@ def _offset(data: pl.DataFrame, offset: OffsetSpec, *, what: str) -> np.ndarray 
             "predictions of the right shape and every one is wrong by the exposure.",
             terms=[column],
         )
+    if data.schema[column] == pl.Boolean:
+        raise GbmFitError(
+            "OFFSET_REQUIRED_FOR_FREQUENCY" if offset.kind == "log_column"
+            else "OFFSET_NOT_RECONSTRUCTABLE",
+            f"{what} reads the offset column {column!r}, which is a Boolean column, and an "
+            "offset column must hold numbers, so the column is refused rather than cast.",
+            terms=[column],
+        )
     values = data[column].cast(pl.Float64).to_numpy()
     if offset.kind == "column":
         return values
