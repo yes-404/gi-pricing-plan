@@ -59,7 +59,7 @@ async def _unresolvable(database, blob_store, workspace_id, *, banded: bool):
     return [p for p in result.problems if p.kind is SpecProblemKind.FACTOR_UNRESOLVABLE]
 
 
-@pytest.mark.req("FR-87", "FR-153")
+@pytest.mark.req("FR-87")
 async def test_a_banded_factor_over_a_boolean_column_is_reported_before_a_fit(
     database, blob_store, workspace_id
 ) -> None:
@@ -70,7 +70,7 @@ async def test_a_banded_factor_over_a_boolean_column_is_reported_before_a_fit(
     assert re.search(r"(?<![\w.-])(true|false)(?![\w.])", reported[0].message, re.I) is None
 
 
-@pytest.mark.req("FR-153")
+@pytest.mark.req("FR-87")
 async def test_an_identity_factor_over_the_same_boolean_column_is_not_reported(
     database, blob_store, workspace_id
 ) -> None:
