@@ -203,6 +203,14 @@ async def _refs(database: Database, workspace_id: UUID) -> list[str]:
         return list(rows)
 
 
+async def _admin_and_writer(workspace_id: UUID) -> Principal:
+    """A principal holding `admin` and `analyst` here: `admin` alone holds no `dataset:write`
+    (`BUILTIN_ROLES`), and these tests create a Dataset before they administer or purge it."""
+    user = Principal(kind=ActorKind.USER, id=new_uuid7(), display="a@insurer.example")
+    await grant_roles_as_owner(workspace_id, user.id, "admin", "analyst")
+    return user
+
+
 def _no_uuid_in(refs: list[str], *ids: UUID) -> None:
     for subject in ids:
         assert not any(str(subject) in ref for ref in refs), (str(subject), refs)
@@ -212,7 +220,7 @@ def _no_uuid_in(refs: list[str], *ids: UUID) -> None:
 async def test_updating_a_dictionary_names_the_dataset_by_its_slug(
     database: Database, workspace_id: UUID
 ) -> None:
-    admin = await _with_role(database, workspace_id, "admin")
+    admin = await _admin_and_writer(workspace_id)
     async with database.unit_of_work() as session:
         row = await datasets.create_dataset(
             session, workspace_id=workspace_id, actor=admin, slug="dictionary-subject"
@@ -234,7 +242,7 @@ async def test_updating_a_dictionary_names_the_dataset_by_its_slug(
 async def test_setting_an_owner_names_the_dataset_by_its_slug(
     database: Database, workspace_id: UUID
 ) -> None:
-    admin = await _with_role(database, workspace_id, "admin")
+    admin = await _admin_and_writer(workspace_id)
     async with database.unit_of_work() as session:
         row = await datasets.create_dataset(
             session, workspace_id=workspace_id, actor=admin, slug="owner-subject"
@@ -257,7 +265,7 @@ async def test_archiving_a_version_names_it_by_its_dataset_slug_and_number(
     database: Database, workspace_id: UUID
 ) -> None:
     """`_transition` read the dataset by id and fell back to `?`; the version carries its slug."""
-    admin = await _with_role(database, workspace_id, "admin")
+    admin = await _admin_and_writer(workspace_id)
     async with database.unit_of_work() as session:
         dataset = await datasets.create_dataset(
             session, workspace_id=workspace_id, actor=admin, slug="transition-subject"
@@ -283,7 +291,7 @@ async def test_archiving_a_version_names_it_by_its_dataset_slug_and_number(
 async def test_recording_a_split_names_the_parent_version_by_slug(
     database: Database, workspace_id: UUID
 ) -> None:
-    admin = await _with_role(database, workspace_id, "admin")
+    admin = await _admin_and_writer(workspace_id)
     dataset_id, parent_id = await _version(database, workspace_id, admin)
     async with database.unit_of_work() as session:
         train = await datasets.derive_version(
@@ -425,7 +433,7 @@ async def test_a_dataset_versions_history_holds_its_creation_ingestion_and_schem
 async def test_a_subject_purge_names_the_dataset_by_slug_and_refuses_an_unknown_one(
     database: Database, owner_database: Database, workspace_id: UUID
 ) -> None:
-    admin = await _with_role(database, workspace_id, "admin")
+    admin = await _admin_and_writer(workspace_id)
     async with database.unit_of_work() as session:
         dataset = await datasets.create_dataset(
             session, workspace_id=workspace_id, actor=admin, slug="purge-subject"
@@ -471,7 +479,7 @@ async def test_purging_another_workspaces_dataset_is_not_found_and_records_nothi
     same 404 as an unknown id, and neither workspace's log gains an event."""
     owner_ws = workspace_id
     caller_ws = new_uuid7()
-    owner_admin = await _with_role(database, owner_ws, "admin")
+    owner_admin = await _admin_and_writer(owner_ws)
     caller_admin = Principal(kind=ActorKind.USER, id=new_uuid7(), display="c@insurer.example")
     await grant_roles_as_owner(caller_ws, caller_admin.id, "admin", workspace=True)
     dataset_id, _ = await _version(database, owner_ws, owner_admin)
