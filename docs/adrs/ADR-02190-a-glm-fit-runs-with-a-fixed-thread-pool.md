@@ -62,9 +62,11 @@ Options considered:
    with `exclude_if=lambda value: value is None`, the form `model_schema.rating` already uses for
    `context` (`rating.py`, FR-2082) and `ordered` (`rating.py`, RL-1613). A result stored before
    the field existed is loaded and serialised to the same bytes, so every digest over those bytes
-   is unchanged. That includes the payload digest of a Rating Version bundle compiled from such a
-   Model, because compile serialises the Model with `model_dump(mode="json")` and the bundle's
-   bytes are that payload. `model_schema.transparency` keeps an explicit `null` for the
+   is unchanged. A Rating Version bundle compiled from such a Model carries the same bytes for it,
+   because compile serialises the Model with `model_dump(mode="json")` into the bundle's
+   payloads. The bundle's own payload digest is taken at each compile over bytes that also hold
+   `compiled_at`, so two compiles never share it; a stored bundle's digest is only compared with
+   its stored bytes (`load_stored_bundle`), never recomputed from the Model. `model_schema.transparency` keeps an explicit `null` for the
    `interaction` ratio for another reason: omission there would need `exclude_none` at each call
    site, and a field-level `exclude_if` holds at every site.
 5. **Convergence is judged from the solver's final state.** The fit is refused with

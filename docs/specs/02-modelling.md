@@ -1478,8 +1478,9 @@ derivatives rather than a SymPy-derived form (FR-151). Every other check, and th
 > result when it is not recorded**, not written as `null`: a result stored before the field
 > existed has no key, and reads as "not recorded". So a stored result that is loaded and
 > serialised again gives the same bytes, and every digest taken over those bytes is
-> unchanged — the payload digest of a Rating Version bundle compiled from that Model
-> included. A GBM or EBM fit result has no such field: their results did not change with the
+> unchanged. A Rating Version bundle compiled from that Model carries those same bytes for
+> it; the bundle's own payload digest is taken at each compile, over bytes that also hold
+> `compiled_at`, and a stored bundle's digest is only ever compared with its stored bytes. A GBM or EBM fit result has no such field: their results did not change with the
 > thread count (2026-12-06).
 
 > **`split_ref` and `diagnostics_id` are live from 2026-08-16 (WK-661, diagnostics).** Both
