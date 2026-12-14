@@ -107,7 +107,7 @@ async def create_table(
         actor=actor,
         source=JobSource.API,
         action="reference_table.created",
-        entity_ref=f"reference_table:{slug}",
+        entity_ref=f"reference_table:{slug}@1",
         after={"slug": slug, "key_columns": list(key_columns)},
     )
     return row

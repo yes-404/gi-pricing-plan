@@ -1066,6 +1066,20 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "(grant_role, grant_break_glass, ensure_member, ...) as the owner",
     ),
     (
+        "backend/tests/test_audit_entity_refs.py::"
+        "test_a_subject_purge_names_the_dataset_by_slug_and_refuses_an_unknown_one",
+        "DP-22",
+        "runs purge_subject, which has no application caller and inserts a subject_purges "
+        "row; the application role holds SELECT only on subject_purges (b7e4c2a91d36)",
+    ),
+    (
+        "backend/tests/test_audit_entity_refs.py::"
+        "test_purging_another_workspaces_dataset_is_not_found_and_records_nothing",
+        "DP-22",
+        "runs purge_subject, which has no application caller and inserts a subject_purges "
+        "row; the application role holds SELECT only on subject_purges (b7e4c2a91d36)",
+    ),
+    (
         "backend/tests/test_artifact_immutability.py::"
         "test_a_stored_report_cannot_be_rewritten",
         "owner-subject",

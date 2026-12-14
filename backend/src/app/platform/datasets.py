@@ -310,7 +310,7 @@ async def update_dictionary(
         actor=actor,
         source=JobSource.API,
         action="dataset.dictionary_updated",
-        entity_ref=f"dataset:{slug}",
+        entity_ref=f"dataset:{slug}@1",
         before={"data_dictionary": before},
         after={"data_dictionary": row.data_dictionary},
     )
@@ -370,7 +370,7 @@ async def set_owner(
         actor=actor,
         source=JobSource.API,
         action="dataset.owner_changed",
-        entity_ref=f"dataset:{row.slug}",
+        entity_ref=f"dataset:{row.slug}@1",
         before=before,
         after={"owner_id": str(owner_id)},
     )
@@ -595,14 +595,13 @@ async def _transition(
     row.status = to_status.value
     await session.flush()
 
-    dataset = await session.get(DatasetRow, row.dataset_id)
     await audit.record(
         session,
         workspace_id=workspace_id,
         actor=actor,
         source=JobSource.API,
         action=f"dataset_version.{to_status.value}",
-        entity_ref=f"dataset_version:{dataset.slug if dataset else '?'}@{row.version}",
+        entity_ref=f"dataset_version:{row.slug}@{row.version}",
         before={"status": current.value},
         after={"status": to_status.value, **(extra_after or {})},
         justification=justification,
@@ -1041,6 +1040,17 @@ async def purge_subject(
             "nobody can account for.",
         )
 
+    # The audit event names the Dataset by its `ArtifactRef` (FR-369): its slug, never its id.
+    dataset_slug = await session.scalar(
+        select(DatasetRow.slug).where(
+            DatasetRow.id == dataset_id, DatasetRow.workspace_id == workspace_id
+        )
+    )
+    if dataset_slug is None:
+        raise PlatformError(
+            "NOT_FOUND", "Dataset not found", 404, f"No dataset {dataset_id} in this workspace."
+        )
+
     versions = (
         await session.execute(
             select(DatasetVersionRow).where(
@@ -1068,7 +1078,7 @@ async def purge_subject(
         actor=actor,
         source=JobSource.API,
         action="dataset.subject_purged",
-        entity_ref=f"dataset:{dataset_id}@1",
+        entity_ref=f"dataset:{dataset_slug}@1",
         before={"versions": [{"id": str(v.id), "status": v.status} for v in versions]},
         after={"subject_token": subject_token, "versions_affected": len(versions)},
         justification=reason,
@@ -1131,7 +1141,7 @@ async def record_split(
         actor=actor,
         source=JobSource.API,
         action="dataset_version.split_recorded",
-        entity_ref=f"dataset_version:{parent.dataset_id}@{parent.version}",
+        entity_ref=f"dataset_version:{parent.slug}@{parent.version}",
         after={"name": name, "method": method, "seed": seed, "parts": list(parts)},
     )
     return row
