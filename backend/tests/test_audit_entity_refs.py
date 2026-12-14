@@ -185,10 +185,13 @@ def test_the_artifact_form_and_the_scoped_subjects_pass(source: str) -> None:
 
 # -- the nine writers, run: the exact `entity_ref` each one records ------------------------------
 #
-# The census above reads the source; these read what the writers wrote. Each test calls one writer
-# and asserts the exact ref in the audit log, and that no uuid of the subject is in any ref of the
-# workspace. At the base each is red: the refs carried the dataset id, a bare `dataset:{slug}`, no
-# version, or `?`.
+# The census above reads the source; these read what the writers wrote. Each test calls one writer,
+# selects that writer's own event by its action, and asserts its exact ref; most also assert that no
+# uuid of the subject is in any ref of the workspace. At the base each is red, because the writer's
+# event carried the dataset id, a bare `dataset:{slug}` or no version, with one exception: the
+# archive test is a guard. The base `_transition` fell back to `?` only when the version's Dataset
+# row was missing, which the foreign key prevents, so it wrote the same ref; that test holds the
+# refactor that reads the slug from the version row.
 
 
 async def _refs(database: Database, workspace_id: UUID) -> list[str]:
@@ -197,6 +200,21 @@ async def _refs(database: Database, workspace_id: UUID) -> list[str]:
             await session.execute(
                 select(AuditEventRow.entity_ref)
                 .where(AuditEventRow.workspace_id == workspace_id)
+                .order_by(AuditEventRow.sequence)
+            )
+        ).scalars()
+        return list(rows)
+
+
+async def _refs_of(database: Database, workspace_id: UUID, action: str) -> list[str]:
+    """The refs of this workspace's events with this action: one writer's own events, so an event
+    another writer recorded under the same ref cannot satisfy the assert."""
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(AuditEventRow.entity_ref)
+                .where(AuditEventRow.workspace_id == workspace_id)
+                .where(AuditEventRow.action == action)
                 .order_by(AuditEventRow.sequence)
             )
         ).scalars()
@@ -233,9 +251,10 @@ async def test_updating_a_dictionary_names_the_dataset_by_its_slug(
             slug=row.slug,
             entries={"region": DataDictionaryEntry(description="Area", pii_class=PiiClass.NONE)},
         )
-    refs = await _refs(database, workspace_id)
-    assert "dataset:dictionary-subject@1" in refs
-    _no_uuid_in(refs, dataset_id)
+    assert await _refs_of(database, workspace_id, "dataset.dictionary_updated") == [
+        "dataset:dictionary-subject@1"
+    ]
+    _no_uuid_in(await _refs(database, workspace_id), dataset_id)
 
 
 @pytest.mark.req("FR-369")
@@ -255,16 +274,19 @@ async def test_setting_an_owner_names_the_dataset_by_its_slug(
             dataset_id=dataset_id,
             owner_id=admin.id,
         )
-    refs = await _refs(database, workspace_id)
-    assert "dataset:owner-subject@1" in refs
-    _no_uuid_in(refs, dataset_id)
+    assert await _refs_of(database, workspace_id, "dataset.owner_changed") == [
+        "dataset:owner-subject@1"
+    ]
+    _no_uuid_in(await _refs(database, workspace_id), dataset_id)
 
 
 @pytest.mark.req("FR-369")
 async def test_archiving_a_version_names_it_by_its_dataset_slug_and_number(
     database: Database, workspace_id: UUID
 ) -> None:
-    """`_transition` read the dataset by id and fell back to `?`; the version carries its slug."""
+    """A guard: green at the base too. `_transition` read the Dataset by id and fell back to `?`
+    only when that row was missing, which the foreign key prevents; it now reads the slug from the
+    version row, and this test holds that the archive event keeps the same exact ref."""
     admin = await _admin_and_writer(workspace_id)
     async with database.unit_of_work() as session:
         dataset = await datasets.create_dataset(
@@ -281,8 +303,10 @@ async def test_archiving_a_version_names_it_by_its_dataset_slug_and_number(
             reason="superseded",
         )
         ids = (dataset.id, version.id)
+    assert await _refs_of(database, workspace_id, "dataset_version.archived") == [
+        "dataset_version:transition-subject@1"
+    ]
     refs = await _refs(database, workspace_id)
-    assert "dataset_version:transition-subject@1" in refs
     assert not any("?" in ref for ref in refs), refs
     _no_uuid_in(refs, *ids)
 
@@ -323,9 +347,9 @@ async def test_recording_a_split_names_the_parent_version_by_slug(
             seed=7,
             parts={"train": train.id, "test": test.id},
         )
-    refs = await _refs(database, workspace_id)
-    assert refs.count(expected) >= 1, (expected, refs)
-    _no_uuid_in(refs, dataset_id, parent_id)
+    split_refs = await _refs_of(database, workspace_id, "dataset_version.split_recorded")
+    assert split_refs == [expected], (expected, split_refs)
+    _no_uuid_in(await _refs(database, workspace_id), dataset_id, parent_id)
 
 
 @pytest.mark.req("FR-369")
@@ -342,7 +366,9 @@ async def test_creating_a_reference_table_names_it_with_its_version(
             key_columns=["postcode"],
             payload_columns=["band"],
         )
-    assert "reference_table:postcode-bands@1" in await _refs(database, workspace_id)
+    assert await _refs_of(database, workspace_id, "reference_table.created") == [
+        "reference_table:postcode-bands@1"
+    ]
 
 
 @pytest.mark.req("FR-369")
@@ -365,8 +391,8 @@ async def test_an_upload_and_a_schema_correction_name_the_version_by_slug(
         version = outcome.version
         expected = f"dataset_version:{version.slug}@{version.version}"
         version_id = version.id
-    after_upload = await _refs(database, workspace_id)
-    assert expected in after_upload, (expected, after_upload)
+    ingested = await _refs_of(database, workspace_id, "dataset_version.ingested")
+    assert ingested == [expected], (expected, ingested)
     async with database.unit_of_work() as session:
         await correct_schema(
             session,
@@ -377,9 +403,9 @@ async def test_an_upload_and_a_schema_correction_name_the_version_by_slug(
             table="policy_exposure",
             columns={"exposure_years": "float"},
         )
-    after_correction = await _refs(database, workspace_id)
-    assert after_correction.count(expected) > after_upload.count(expected), after_correction
-    _no_uuid_in(after_correction, dataset_id, version_id)
+    corrected = await _refs_of(database, workspace_id, "dataset_version.schema_corrected")
+    assert corrected == [expected], (expected, corrected)
+    _no_uuid_in(await _refs(database, workspace_id), dataset_id, version_id)
 
 
 @pytest.mark.req("FR-383")
@@ -452,9 +478,10 @@ async def test_a_subject_purge_names_the_dataset_by_slug_and_refuses_an_unknown_
             subject_token="b" * 32,
             reason="DSAR 2026-115",
         )
-    refs = await _refs(database, workspace_id)
-    assert "dataset:purge-subject@1" in refs
-    _no_uuid_in(refs, dataset_id)
+    assert await _refs_of(database, workspace_id, "dataset.subject_purged") == [
+        "dataset:purge-subject@1"
+    ]
+    _no_uuid_in(await _refs(database, workspace_id), dataset_id)
 
     before = await _refs(database, workspace_id)
     async with owner_database.unit_of_work() as session:
@@ -543,9 +570,10 @@ async def test_a_transparency_event_names_the_model_by_slug_and_version(
             model_id=model_id,
             artifact=_artifact(model_id),
         )
-    refs = await _refs(database, workspace_id)
-    assert f"model:{slug}@{version}" in refs
-    _no_uuid_in(refs, model_id)
+    assert await _refs_of(database, workspace_id, "model.transparency_built") == [
+        f"model:{slug}@{version}"
+    ]
+    _no_uuid_in(await _refs(database, workspace_id), model_id)
 
 
 @pytest.mark.req("FR-369")
