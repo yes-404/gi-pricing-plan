@@ -190,8 +190,8 @@ def test_the_artifact_form_and_the_scoped_subjects_pass(source: str) -> None:
 # uuid of the subject is in any ref of the workspace. At the base each is red, because the writer's
 # event carried the dataset id, a bare `dataset:{slug}` or no version, with one exception: the
 # archive test is a guard. The base `_transition` fell back to `?` only when the version's Dataset
-# row was missing, which the foreign key prevents, so it wrote the same ref; that test holds the
-# refactor that reads the slug from the version row.
+# row was missing, which no code path reaches because no code deletes a Dataset, so it wrote the
+# same ref; that test holds the refactor that reads the slug from the version row.
 
 
 async def _refs(database: Database, workspace_id: UUID) -> list[str]:
@@ -285,7 +285,8 @@ async def test_archiving_a_version_names_it_by_its_dataset_slug_and_number(
     database: Database, workspace_id: UUID
 ) -> None:
     """A guard: green at the base too. `_transition` read the Dataset by id and fell back to `?`
-    only when that row was missing, which the foreign key prevents; it now reads the slug from the
+    only when that row was missing, which no code path reaches because no code deletes a Dataset;
+    it now reads the slug from the
     version row, and this test holds that the archive event keeps the same exact ref."""
     admin = await _admin_and_writer(workspace_id)
     async with database.unit_of_work() as session:
