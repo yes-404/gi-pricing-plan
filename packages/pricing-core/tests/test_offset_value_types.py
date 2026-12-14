@@ -19,6 +19,7 @@ from model_schema.refs import ArtifactRef
 from model_schema.scoring import QuoteContext, QuoteContextOptions
 from pricing_core.modelling.gbm import GbmFitError, fit_gbm, predict_gbm
 from pricing_core.modelling.predict import PredictionError, predict_glm
+from pricing_core.rating import compile as compile_module
 from pricing_core.rating.runtime import load_bundle
 from pricing_core.rating.score import score_batch, score_one
 
@@ -40,7 +41,13 @@ def _quote(inputs: dict[str, object]) -> QuoteContext:
 
 
 @pytest.mark.req("FR-111")
-async def test_a_declared_bool_exposure_is_refused_at_a_glm_log_offset() -> None:
+async def test_a_declared_bool_exposure_is_refused_at_a_glm_log_offset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # stored-bundle case (FR-239): compiled before the compile check; R12 proves the compile refusal
+    monkeypatch.setattr(
+        compile_module, "check_model_call_input_types", lambda *_a, **_k: None, raising=False
+    )
     algorithm = algorithm_payload()
     algorithm["input_contract"][2] = {"name": "exposure_years", "type": "bool", "nullable": False}
     compiled = load_bundle(await compiled_bundle(glm_world(), algorithm))
@@ -117,9 +124,15 @@ async def test_a_boolean_for_a_declared_number_is_refused_by_the_input_contract(
 
 
 @pytest.mark.req("FR-111", "FR-253")
-async def test_a_typed_boolean_exposure_column_is_refused_on_every_batch_row() -> None:
+async def test_a_typed_boolean_exposure_column_is_refused_on_every_batch_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A batch reads a typed dataset column, not request rows: each row reaches the model as
     a one-row frame whose column is Boolean, refused by the offset's own type check."""
+    # stored-bundle case (FR-239): compiled before the compile check; R12 proves the compile refusal
+    monkeypatch.setattr(
+        compile_module, "check_model_call_input_types", lambda *_a, **_k: None, raising=False
+    )
     algorithm = algorithm_payload()
     algorithm["input_contract"][2] = {"name": "exposure_years", "type": "bool", "nullable": False}
     compiled = load_bundle(await compiled_bundle(glm_world(), algorithm))
