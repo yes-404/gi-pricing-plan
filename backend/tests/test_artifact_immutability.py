@@ -62,6 +62,7 @@ async def _grant(database: Database, workspace_id) -> None:
             RoleAssignmentRow(
                 workspace_id=workspace_id, principal_kind="user", principal_id=ACTOR.id,
                 role_id=role.id, scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
     await seed_as_owner(_seed)

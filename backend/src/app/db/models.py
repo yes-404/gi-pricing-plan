@@ -34,6 +34,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     func,
     text,
 )
@@ -739,7 +740,10 @@ class RoleRow(Base):
     description: Mapped[str | None] = mapped_column(Text)
 
     permissions: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
-    builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    #: The database fills it (`false`); the application holds no INSERT on it and never names
+    #: it, so it cannot write a built-in role (#1494 comment 7634429136, point 2). The seed,
+    #: as the owner, names `true`.
+    builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -747,6 +751,9 @@ class RoleRow(Base):
 
     __table_args__ = (
         UniqueConstraint("workspace_id", "slug", name="uq_roles_workspace_slug"),
+        # A role's slug, matched whole (point 2 of the same decisions); `rbac.SLUG_PATTERN`
+        # is the application's copy of the rule.
+        CheckConstraint("slug ~ '^[a-z][a-z0-9_]{1,62}$'", name="slug_pattern"),
         # The target of `role_assignments`' composite foreign key (FR-345, added 2026-12-07).
         UniqueConstraint("workspace_id", "id", name="uq_roles_workspace_id_id"),
         {
@@ -798,6 +805,10 @@ class RoleAssignmentRow(Base):
 
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
+    # ADR-2196: a row written by the seed, as the owner. The application's role cannot set it,
+    # and a row the application writes has a granter instead.
+    seeded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+
     __table_args__ = (
         Index("ix_role_assignments_principal", "workspace_id", "principal_id"),
         # A scoped assignment names its resource; a workspace-wide one must not, or the
@@ -822,6 +833,20 @@ class RoleAssignmentRow(Base):
         CheckConstraint(
             "break_glass OR granted_by IS NULL OR granted_by <> principal_id",
             name="not_granted_by_principal",
+        ),
+        # FR-348 (added 2026-12-11 and 2026-12-12, ADR-2196): a row is a seeded row, with no granter
+        # and not an emergency grant, or it is not seeded and has a granter; never both.
+        CheckConstraint(
+            "(seeded AND granted_by IS NULL AND NOT break_glass) "
+            "OR (NOT seeded AND granted_by IS NOT NULL)",
+            name="seeded_or_granted",
+        ),
+        # FR-349 (added 2026-12-11, ADR-2196): an emergency grant expires after it is created
+        # and at most `rbac.MAX_BREAK_GLASS_HOURS` after.
+        CheckConstraint(
+            "NOT break_glass OR (expires_at > created_at "
+            "AND expires_at <= created_at + interval '8 hours')",
+            name="break_glass_within_eight_hours",
         ),
         {
             "info": {

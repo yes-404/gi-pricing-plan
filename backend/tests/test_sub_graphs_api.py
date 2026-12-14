@@ -304,6 +304,7 @@ async def test_a_caller_scoped_to_one_rating_algorithm_is_forbidden(
         session.add(RoleAssignmentRow(
             workspace_id=workspace_id, principal_kind="user", principal_id=caller,
             role_id=role.id, scope_type=ScopeType.RATING_ALGORITHM.value, scope_id=new_uuid7(),
+            seeded=True,
         ))
 
     await seed_as_owner(seed)

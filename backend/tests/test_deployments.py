@@ -572,6 +572,7 @@ async def _scoped_deployer(database: Database, workspace_id: UUID, env_slug: str
                 role_id=role.id,
                 scope_type=ScopeType.ENVIRONMENT.value,
                 scope_id=env.id,
+                seeded=True,
             )
         )
 

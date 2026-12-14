@@ -762,7 +762,7 @@ async def _principal_holding(
     async def seed(session) -> None:
         role = RoleRow(
             workspace_id=workspace_id,
-            slug=f"custom-{who.id}",
+            slug=f"custom_{who.id.hex}",
             permissions=sorted(permissions),
             builtin=False,
         )
@@ -775,6 +775,7 @@ async def _principal_holding(
                 principal_id=who.id,
                 role_id=role.id,
                 scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
 
