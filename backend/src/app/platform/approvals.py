@@ -267,7 +267,8 @@ async def submit(
     (`_checklist_refusal`). The module submit routes carry no checklist yet, so for an
     artifact type whose entry lists items they fail closed, and such a type is submitted
     through `POST /api/v1/approval-requests` until they do (decided 2026-12-12 on the Work's
-    issue). An entry with no items asks nothing, so every path behaves as before.
+    issue). An entry with no items checks only that no key is answered twice; any other
+    answers pass it, as before.
 
     `evidence_ids` is what the submitting path already resolved, as `{kind}:{id}` (FR-356):
     the request stores them, so the decision is pinned to that evidence as well as to the
@@ -394,10 +395,12 @@ def _checklist_refusal(entry: ApprovalPolicyEntry, answers: Sequence[ChecklistAn
     or that answers one key more than once.
 
     FR-352's checklist limb (decided 2026-12-07): a refusal names the key of each such item,
-    in the entry's order, and never its label. An entry with no items asks nothing. An answer
-    for a key the entry does not list is not a refusal: the checklist states what must be
-    checked, not what may be said. A key answered twice is refused whether or not the two
-    answers agree (2026-12-14): which answer counts would otherwise be the reader's guess.
+    never its label. A missing or unchecked key is named in the entry's order; a key answered
+    more than once is named in sorted order, whether or not the entry lists it. An entry with
+    no items asks nothing more. An answer for a key the entry does not list is not otherwise a
+    refusal: the checklist states what must be checked, not what may be said. A key answered
+    twice is refused whether or not the two answers agree (2026-12-14): which answer counts
+    would otherwise be the reader's guess.
     """
     keys = [answer.key for answer in answers]
     repeated = sorted({key for key in keys if keys.count(key) > 1})
