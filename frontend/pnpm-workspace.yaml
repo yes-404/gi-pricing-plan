@@ -2,5 +2,10 @@ allowBuilds:
   vue-demi: false
 
 overrides:
-  "minimatch@>=7.0.0 <11.0.1": "11.0.4"
-  "js-beautify>glob": "14.0.3"
+  # GHSA-cf2h-pxjq-68xw and GHSA-c859-jr93-m5j4 (fixed in minimatch 11.0.8): editorconfig 1.0.7
+  # asks for ^9.0.1 and @typescript-eslint/typescript-estree 8.67.0 for ^10.2.2, which reach no
+  # fixed version. Remove when no package in the lock asks for a range below 11.0.8.
+  "minimatch@>=7.0.0 <11.0.1": "11.0.10"
+  # GHSA-qxr8-q827-836c and GHSA-c6wh-w8c3-cv3g (fixed in glob 14.0.6): js-beautify 1.15.4 asks for
+  # ^10.4.2. Remove when js-beautify asks for glob 14.0.6 or later.
+  "js-beautify>glob": "14.0.6"
