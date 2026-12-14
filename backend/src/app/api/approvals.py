@@ -130,6 +130,7 @@ async def submit_for_approval(
             change_summary=body.change_summary,
             environment=body.environment,
             resolve=_resolve_the_artifact,
+            checklist=body.checklist,
         )
         return service.to_approval_request(row, [])
 

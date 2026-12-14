@@ -18,6 +18,7 @@ from model_schema import (
     EVIDENCE_FLOOR,
     ApprovalPolicy,
     ApprovalPolicyEntry,
+    ApprovalSubmission,
     PromotionSkip,
     promotion_order_refusal,
 )
@@ -421,3 +422,104 @@ def test_the_default_policy_carries_the_ruled_default_threshold() -> None:
     assert entry.approximation_deviation == DEFAULT_APPROXIMATION_DEVIATION
     assert DEFAULT_APPROXIMATION_DEVIATION.quantile == Decimal("0.99")
     assert DEFAULT_APPROXIMATION_DEVIATION.max_abs_change_pct == Decimal(10)
+
+
+def _answers(n: int) -> list[dict[str, object]]:
+    return [{"key": f"item-{i}", "checked": True} for i in range(n)]
+
+
+def _model_entry_with_items(n: int) -> ApprovalPolicyEntry:
+    entry = DEFAULT_POLICY.entry_for("model")
+    assert entry is not None
+    items = [{"key": f"item-{i}", "label": f"Item {i}"} for i in range(n)]
+    return ApprovalPolicyEntry.model_validate({**entry.model_dump(), "checklist": items})
+
+
+@pytest.mark.req("FR-352")
+def test_a_submission_carries_at_most_100_checklist_answers() -> None:
+    """The answer list is bounded by its shape, so its cost is bounded before any check runs.
+
+    Predicted red before the bound: 101 answers validate, and no error is raised.
+    """
+    ApprovalSubmission.model_validate(
+        {"artifact_ref": "model:m@1", "change_summary": "x", "checklist": _answers(100)}
+    )
+    with pytest.raises(ValidationError, match="checklist"):
+        ApprovalSubmission.model_validate(
+            {"artifact_ref": "model:m@1", "change_summary": "x", "checklist": _answers(101)}
+        )
+
+
+@pytest.mark.req("FR-352")
+def test_a_policy_entry_lists_at_most_100_checklist_items() -> None:
+    """The same bound on the policy side: an entry asks at most what a submission may answer.
+
+    Predicted red before the bound: an entry of 101 items validates.
+    """
+    assert len(_model_entry_with_items(100).checklist) == 100
+    with pytest.raises(ValidationError, match="checklist"):
+        _model_entry_with_items(101)
+
+
+def _model_entry_with(items: list[dict[str, str]]) -> ApprovalPolicyEntry:
+    entry = DEFAULT_POLICY.entry_for("model")
+    assert entry is not None
+    return ApprovalPolicyEntry.model_validate({**entry.model_dump(), "checklist": items})
+
+
+@pytest.mark.req("FR-352")
+def test_a_policy_entry_refuses_a_checklist_key_listed_twice() -> None:
+    """Keys are unique within an entry: a submission answers by key, so two items with one
+    key could not be told apart. The labels differ, and the entry is still refused."""
+    _model_entry_with([{"key": "a", "label": "One"}, {"key": "b", "label": "Two"}])
+    with pytest.raises(ValidationError, match="unique within an entry"):
+        _model_entry_with([{"key": "a", "label": "One"}, {"key": "a", "label": "Two"}])
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize("key", ["a", "dislocation-reviewed", "a1-b2", "0", "k" * 64])
+def test_a_checklist_item_key_of_lower_case_letters_digits_and_hyphens_is_accepted(
+    key: str,
+) -> None:
+    assert _model_entry_with([{"key": key, "label": "L"}]).checklist[0].key == key
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize(
+    "key",
+    ["", "Upper", "-leading", "has space", "under_score", "dot.key", "k" * 65],
+    ids=["empty", "upper", "leading-hyphen", "space", "underscore", "dot", "65-chars"],
+)
+def test_a_checklist_item_key_outside_its_pattern_or_bound_is_refused(key: str) -> None:
+    """An item key is lower-case letters, digits and hyphens, starting with a letter or a
+    digit, and at most 64 characters (`06` §4.2)."""
+    with pytest.raises(ValidationError, match="key"):
+        _model_entry_with([{"key": key, "label": "L"}])
+
+
+@pytest.mark.req("FR-352")
+def test_a_checklist_answer_key_is_at_most_64_characters() -> None:
+    """The answer's key has the item's length bound, so an answer the event records is
+    bounded too (FR-352, as ruled 2026-12-14)."""
+    base = {"artifact_ref": "model:m@1", "change_summary": "x"}
+    ApprovalSubmission.model_validate({**base, "checklist": [{"key": "k" * 64, "checked": True}]})
+    with pytest.raises(ValidationError, match="key"):
+        ApprovalSubmission.model_validate(
+            {**base, "checklist": [{"key": "k" * 65, "checked": True}]}
+        )
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize(
+    "key",
+    ["Not a key", "UPPER", "-leading", "under_score", "line\nbreak"],
+    ids=["space", "upper", "leading-hyphen", "underscore", "newline"],
+)
+def test_a_checklist_answer_key_has_the_item_key_pattern(key: str) -> None:
+    """An answer's key is lower-case letters, digits and hyphens, starting with a letter or a
+    digit, as an item's is (FR-352, as ruled 2026-12-14): an answer recorded as sent is a key,
+    never free text."""
+    base = {"artifact_ref": "model:m@1", "change_summary": "x"}
+    ApprovalSubmission.model_validate({**base, "checklist": [{"key": "a1-b2", "checked": True}]})
+    with pytest.raises(ValidationError, match="key"):
+        ApprovalSubmission.model_validate({**base, "checklist": [{"key": key, "checked": True}]})

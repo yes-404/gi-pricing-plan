@@ -892,6 +892,11 @@ class ApprovalRequestRow(Base):
 
     withdrawn_reason: Mapped[str | None] = mapped_column(Text)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # FR-356: the evidence ids the request was submitted with, as `{kind}:{id}` strings. A
+    # request written before the column existed holds an empty list.
+    evidence_ids: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
 
     __table_args__ = (
         # One open request per artifact version. A second would let two reviews of the same
