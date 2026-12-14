@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from glum import GeneralizedLinearRegressor
 from sklearn.exceptions import ConvergenceWarning
-from test_glm import _NB_THETA_R, _factor, _family_book, _spec
+from test_glm import _FAMILIES, _NB_THETA_R, _factor, _family_book, _spec
 from threadpoolctl import threadpool_info, threadpool_limits
 
 from model_schema import GlmSpec, OffsetSpec
@@ -170,6 +170,126 @@ def test_an_iterative_solve_with_no_final_gradient_is_refused(
         _fit_nb()
     assert refused.value.code == "GLM_DID_NOT_CONVERGE"
     assert "reported no final gradient" in str(refused.value)
+
+
+#: (alpha, l1_ratio) settings that steer glum 3.5.0's `solver="auto"` (glum/_glm.py 390-425): no
+#: penalty, a ridge penalty, and an elastic-net penalty, plus a zero alpha with an L1 share set.
+_PENALTIES: dict[str, tuple[float, float]] = {
+    "none": (0.0, 0.0),
+    "ridge": (0.01, 0.0),
+    "elastic": (0.01, 0.5),
+    "l1-share-at-zero-alpha": (0.0, 0.5),
+}
+
+
+def _expected_solver(family: str, link: str, alpha: float, l1_ratio: float) -> str:
+    """The path glum 3.5.0's `solver="auto"` takes with no bounds or constraints."""
+    if family == "gaussian" and link == "identity" and (l1_ratio == 0 or alpha == 0):
+        return "closed-form"
+    return "irls-ls" if l1_ratio == 0 or alpha == 0 else "irls-cd"
+
+
+#: A pair the spec refuses, by its named code. Empty: every family fits on every path.
+_REFUSED_BY_THE_SPEC: dict[tuple[str, str], str] = {}
+
+
+@pytest.mark.req("FR-110")
+@pytest.mark.parametrize("penalty", list(_PENALTIES))
+@pytest.mark.parametrize(
+    ("family", "link", "params"), [f[:3] for f in _FAMILIES], ids=[f[0] for f in _FAMILIES]
+)
+def test_every_family_fits_on_every_solver_path(
+    monkeypatch: pytest.MonkeyPatch,
+    family: str,
+    link: str,
+    params: dict[str, float],
+    penalty: str,
+) -> None:
+    """FR-110's families crossed with the solver paths glum can take (closed form, IRLS by
+    least squares, IRLS by coordinate descent; with and without a penalty): each pair fits,
+    or is refused for a reason the spec names. A path that reports its convergence in a new
+    way is found here, not by a reader."""
+    alpha, l1_ratio = _PENALTIES[penalty]
+    taken: list[str] = []
+    original = GeneralizedLinearRegressor.fit
+
+    def recording(self: GeneralizedLinearRegressor, *args: Any, **kwargs: Any) -> Any:
+        fitted = original(self, *args, **kwargs)
+        taken.append(str(getattr(self, "_solver", "")))
+        return fitted
+
+    monkeypatch.setattr(GeneralizedLinearRegressor, "fit", recording)
+    counted = family in {"poisson", "negative_binomial"}
+    spec = _spec(
+        family=family, link=link, family_params=params, response_column="y",
+        alpha=alpha, l1_ratio=l1_ratio,
+        offset=(
+            OffsetSpec(kind="log_column", column="exposure_years")
+            if counted else OffsetSpec(kind="none")
+        ),
+    )
+    refusal = _REFUSED_BY_THE_SPEC.get((family, penalty))
+    if refusal is not None:
+        with pytest.raises(GlmFitError) as refused:
+            fit_glm(_family_book(family), spec, [_factor("area", "area")])
+        assert refused.value.code == refusal
+    else:
+        result = fit_glm(_family_book(family), spec, [_factor("area", "area")]).result
+        assert result.converged
+    assert taken[-1:] == [_expected_solver(family, link, alpha, l1_ratio)]
+
+
+def test_the_solver_matrix_reaches_every_path() -> None:
+    paths = {
+        _expected_solver(family, link, alpha, l1_ratio)
+        for family, link, _params, _effect in _FAMILIES
+        for alpha, l1_ratio in _PENALTIES.values()
+    }
+    assert paths == {"closed-form", "irls-ls", "irls-cd"}
+
+
+def test_a_failed_restore_does_not_hide_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fit's own refusal is what the caller sees; the failed restore is noted on it."""
+    import threadpoolctl
+
+    real = threadpoolctl.threadpool_limits
+
+    def restore_fails(*args: Any, **kwargs: Any) -> Any:
+        limiter = real(*args, **kwargs)
+        restore = limiter.restore_original_limits
+
+        def restore_then_raise() -> None:
+            restore()
+            raise RuntimeError("restore failed")
+
+        limiter.restore_original_limits = restore_then_raise
+        return limiter
+
+    monkeypatch.setattr(threadpoolctl, "threadpool_limits", restore_fails)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb(max_iter=1)
+    assert refused.value.code == "GLM_DID_NOT_CONVERGE"
+    assert any("restore failed" in note for note in getattr(refused.value, "__notes__", []))
+
+
+def test_a_pool_set_in_part_is_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A set that changes the pool and then raises leaves no limiter to restore from; the
+    pool read before the set is put back."""
+    import threadpoolctl
+
+    real = threadpoolctl.threadpool_limits
+
+    def sets_then_raises(*args: Any, **kwargs: Any) -> Any:
+        real(*args, **kwargs)
+        raise RuntimeError("set in part")
+
+    with threadpool_limits(limits=3, user_api="openmp"):
+        monkeypatch.setattr(threadpoolctl, "threadpool_limits", sets_then_raises)
+        with pytest.raises(GlmFitError) as refused:
+            _fit_nb()
+        monkeypatch.undo()
+        assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
+        assert set(_openmp_pools()) == {3}
 
 
 _CHILD = textwrap.dedent(
