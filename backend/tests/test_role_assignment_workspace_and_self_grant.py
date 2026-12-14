@@ -17,9 +17,9 @@ Three shapes, as `test_application_role_grants_on_roles.py` uses:
 - the two refusals, their control and the two emergency grants (one written directly, one
   through `rbac.grant_break_glass`) run on the test database as the application's own role,
   which holds INSERT on both tables, each inside a transaction that is rolled back;
-- the four reads run on a scratch database at the previous revision, where a row whose role's
-  workspace differs from its own can still be written (as the owner), so each read's own
-  filter is what the test sees;
+- the four reads run on a scratch database at head with only the foreign key that keeps an
+  assignment's role in its own workspace dropped, so a row whose role's workspace differs from
+  its own can be written (as the owner) and each read's own filter is what the test sees;
 - the upgrade's refusal of such a database, its acceptance of a database holding a self
   emergency grant, and the round trip run Alembic against a scratch database.
 """
@@ -61,6 +61,8 @@ _REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: The revision that adds the two rules, and the one it follows.
 REVISION = "8c908b2e1376"
 PREVIOUS_REVISION = "f6c2d8a41b73"
+#: The foreign key that keeps an assignment's role in the assignment's workspace (FR-345).
+_WORKSPACE_FOREIGN_KEY = "fk_role_assignments_role_in_workspace"
 
 #: The three constraints the revision adds.
 CONSTRAINTS = {
@@ -82,18 +84,24 @@ def _sqlstate(refused: DBAPIError) -> str | None:
     )
 
 
-async def _insert_role(connection: AsyncConnection, workspace_id: UUID) -> UUID:
+async def _insert_role(
+    connection: AsyncConnection, workspace_id: UUID, *, builtin: bool | None = None
+) -> UUID:
+    """`builtin` is named only when given: at head the application holds no INSERT on it and
+    the database fills it; at a revision before 7ab12bb34b7d it has no default, so it is named."""
     role_id = new_uuid7()
+    columns = "id, workspace_id, slug, permissions"
+    values = ":id, :ws, :slug, CAST(:perms AS jsonb)"
+    if builtin is not None:
+        columns, values = f"{columns}, builtin", f"{values}, :builtin"
     await connection.execute(
-        text(
-            "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-            "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
-        ),
+        text(f"INSERT INTO roles ({columns}) VALUES ({values})"),
         {
             "id": role_id,
             "ws": workspace_id,
             "slug": f"workspace_check_{secrets.token_hex(4)}",
             "perms": json.dumps([_PERMISSION.value]),
+            **({} if builtin is None else {"builtin": builtin}),
         },
     )
     return role_id
@@ -224,8 +232,8 @@ async def test_a_self_emergency_grant_through_grant_break_glass_is_accepted_and_
             role_id = new_uuid7()
             await connection.execute(
                 text(
-                    "INSERT INTO roles (id, workspace_id, slug, permissions, builtin) "
-                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb), false)"
+                    "INSERT INTO roles (id, workspace_id, slug, permissions) "
+                    "VALUES (:id, :ws, :slug, CAST(:perms AS jsonb))"
                 ),
                 {
                     "id": role_id,
@@ -352,19 +360,39 @@ async def _constraints(scratch: str) -> set[tuple[str, str]]:
     return found
 
 
-async def _at_the_previous_revision_with_a_role_of_a_different_workspace(
+async def _at_head_with_a_role_of_a_different_workspace(
     scratch: str, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[UUID, UUID, str, str]:
-    """Migrate the scratch database to the previous revision, then write as the owner: two
-    workspaces, a membership of the principal in the second, a role in the first, and an
-    assignment in the second naming that role. The control: a second role, in the second
-    workspace, also assigned to the principal there. Returns the second workspace, the principal,
-    the first role's slug and the control role's slug."""
+    """Migrate the scratch database to head, drop the one foreign key that keeps an assignment's
+    role in its own workspace, then write as the owner: two workspaces, a membership of the
+    principal in the second, a role in the first, and an assignment in the second naming that
+    role. The control: a second role, in the second workspace, also assigned to the principal
+    there. Returns the second workspace, the principal, the first role's slug and the control
+    role's slug."""
     monkeypatch.setenv("GIP_MIGRATION_DATABASE_URL", scratch)
-    await _alembic(command.upgrade, _alembic_config(), PREVIOUS_REVISION)
+    await _alembic(command.upgrade, _alembic_config(), "head")
     role_workspace, assignment_workspace, principal = new_uuid7(), new_uuid7(), new_uuid7()
     slug = f"workspace_check_{secrets.token_hex(4)}"
     control_slug = f"workspace_control_{secrets.token_hex(4)}"
+
+    async def drop_the_key(connection: AsyncConnection) -> int:
+        # Why this one key is dropped: it refuses an assignment whose role is in another
+        # workspace, so with it in place no such row can exist and a read's own workspace
+        # filter is never exercised. Dropping it, and only it, in this scratch database lets
+        # the row be written, so each read below is tested on its own filter, against today's
+        # schema and code.
+        await connection.execute(
+            text(f"ALTER TABLE role_assignments DROP CONSTRAINT {_WORKSPACE_FOREIGN_KEY}")
+        )
+        left: int = (
+            await connection.execute(
+                text("SELECT count(*) FROM pg_constraint WHERE conname = :name"),
+                {"name": _WORKSPACE_FOREIGN_KEY},
+            )
+        ).scalar_one()
+        return left
+
+    assert await _as_the_owner(scratch, drop_the_key) == 0
 
     async def write(connection: AsyncConnection) -> None:
         for workspace in (role_workspace, assignment_workspace):
@@ -395,12 +423,14 @@ async def _at_the_previous_revision_with_a_role_of_a_different_workspace(
                     "perms": json.dumps([permission.value]),
                 },
             )
+            # At head every assignment has a granter, or is a seeded row: a granter that is not
+            # the principal satisfies both of the database's rules on the column.
             await _insert_assignment(
                 connection,
                 workspace_id=assignment_workspace,
                 principal_id=principal,
                 role_id=role_id,
-                granted_by=None,
+                granted_by=new_uuid7(),
             )
 
     await _as_the_owner(scratch, write)
@@ -425,9 +455,9 @@ async def test_effective_permissions_leaves_out_a_role_of_a_different_workspace(
     scratch_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control role's permission is granted; the different workspace's role's is not."""
-    setup = await _at_the_previous_revision_with_a_role_of_a_different_workspace(
-        scratch_database, monkeypatch
-    )
+    # The setup drops the one foreign key that keeps an assignment's role in its own workspace:
+    # with it in place the cross-workspace row cannot exist, and this read's filter is not tested.
+    setup = await _at_head_with_a_role_of_a_different_workspace(scratch_database, monkeypatch)
     workspace, principal, _, _ = setup
     granted = await _with_the_application(
         scratch_database,
@@ -443,9 +473,9 @@ async def test_holds_anywhere_leaves_out_a_role_of_a_different_workspace(
     scratch_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control role's permission is held; the different workspace's role's is not."""
-    setup = await _at_the_previous_revision_with_a_role_of_a_different_workspace(
-        scratch_database, monkeypatch
-    )
+    # The setup drops the one foreign key that keeps an assignment's role in its own workspace:
+    # with it in place the cross-workspace row cannot exist, and this read's filter is not tested.
+    setup = await _at_head_with_a_role_of_a_different_workspace(scratch_database, monkeypatch)
     workspace, principal, _, _ = setup
 
     async def holds(session: Any) -> tuple[bool, bool]:
@@ -477,9 +507,9 @@ async def test_the_approval_roles_leave_out_a_role_of_a_different_workspace(
     """The control role is listed; the different workspace's role is not. Both assignments
     are workspace-wide, so they cover no particular resource and an Environment alike (the
     resource a `deployment` request's role check passes): only the role's workspace decides."""
-    setup = await _at_the_previous_revision_with_a_role_of_a_different_workspace(
-        scratch_database, monkeypatch
-    )
+    # The setup drops the one foreign key that keeps an assignment's role in its own workspace:
+    # with it in place the cross-workspace row cannot exist, and this read's filter is not tested.
+    setup = await _at_head_with_a_role_of_a_different_workspace(scratch_database, monkeypatch)
     workspace, principal, slug, control_slug = setup
     checked = (
         rbac.ResourceRef(scope_type=ScopeType.ENVIRONMENT, scope_id=new_uuid7())
@@ -499,9 +529,9 @@ async def test_me_lists_no_role_of_a_different_workspace(
     scratch_database: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The control role is listed; the different workspace's role is not."""
-    setup = await _at_the_previous_revision_with_a_role_of_a_different_workspace(
-        scratch_database, monkeypatch
-    )
+    # The setup drops the one foreign key that keeps an assignment's role in its own workspace:
+    # with it in place the cross-workspace row cannot exist, and this read's filter is not tested.
+    setup = await _at_head_with_a_role_of_a_different_workspace(scratch_database, monkeypatch)
     workspace, principal, slug, control_slug = setup
     settings = Settings(
         environment=Environment.LOCAL,
@@ -537,7 +567,7 @@ async def test_the_upgrade_refuses_a_database_holding_a_row_either_rule_refuses(
     principals = (new_uuid7(), new_uuid7())
 
     async def write(connection: AsyncConnection) -> list[UUID]:
-        role_id = await _insert_role(connection, role_workspace)
+        role_id = await _insert_role(connection, role_workspace, builtin=False)
         first = await _insert_assignment(
             connection,
             workspace_id=other_workspace,
@@ -596,7 +626,7 @@ async def test_the_upgrade_accepts_a_database_holding_a_self_emergency_grant(
     workspace, principal = new_uuid7(), new_uuid7()
 
     async def write(connection: AsyncConnection) -> None:
-        role_id = await _insert_role(connection, workspace)
+        role_id = await _insert_role(connection, workspace, builtin=False)
         await _insert_assignment(
             connection,
             workspace_id=workspace,

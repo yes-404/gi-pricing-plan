@@ -369,6 +369,12 @@ def _c(*columns: str) -> tuple[set[str], dict[str, set[str]]]:
     return ({"SELECT", "INSERT"}, {column: {"UPDATE"} for column in columns})
 
 
+def _i(*columns: str) -> tuple[set[str], dict[str, set[str]]]:
+    """`SELECT`, and `INSERT` on the named columns only (ADR-2196: the database sets
+    `created_at`, and the application cannot set `seeded`)."""
+    return ({"SELECT"}, {column: {"INSERT"} for column in columns})
+
+
 EXPECTED_GRANTS: dict[str, tuple[set[str], dict[str, set[str]]]] = {
     "alembic_version": _R,
     "api_keys": _c("expires_at", "revoked_at", "last_used_at"),
@@ -416,8 +422,21 @@ EXPECTED_GRANTS: dict[str, tuple[set[str], dict[str, set[str]]]] = {
     "regression_runs": _A,
     "regression_suite_versions": _A,
     "regression_suites": _A,
-    "role_assignments": _A,
-    "roles": _A,
+    "role_assignments": _i(
+        "id",
+        "workspace_id",
+        "principal_kind",
+        "principal_id",
+        "role_id",
+        "scope_type",
+        "scope_id",
+        "granted_by",
+        "expires_at",
+        "reason",
+        "break_glass",
+        "revoked_at",
+    ),
+    "roles": _i("id", "workspace_id", "slug", "description", "permissions"),
     "routing_rules": _A,
     "scoring_traces": ({"SELECT", "INSERT", "DELETE"}, {}),
     "service_accounts": _A,

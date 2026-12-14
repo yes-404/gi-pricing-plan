@@ -37,6 +37,7 @@ async def _analyst(database: Database, workspace_id) -> Principal:
             RoleAssignmentRow(
                 workspace_id=workspace_id, principal_kind="user", principal_id=user.id,
                 role_id=role.id, scope_type=ScopeType.WORKSPACE.value,
+                seeded=True,
             )
         )
     await seed_as_owner(_seed)

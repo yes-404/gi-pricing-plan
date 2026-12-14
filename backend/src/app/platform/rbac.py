@@ -431,7 +431,7 @@ async def create_role(
         raise _invalid(
             "permissions",
             "Not a permission a custom role may list",
-            f"a custom role may not list {', '.join(held_back)} (decided 2026-12-11)",
+            f"a custom role may not list {', '.join(held_back)}",
         )
     writes = sorted(p.value for p in ENVIRONMENT_SCOPED_WRITES if p.value in listed)
     if writes and Permission.SETTINGS_READ.value not in listed:
@@ -455,7 +455,6 @@ async def create_role(
         slug=slug,
         description=description,
         permissions=listed,
-        builtin=False,
     )
     session.add(role)
     try:
@@ -466,6 +465,10 @@ async def create_role(
         if _ROLE_SLUG_CONSTRAINT not in str(exc.orig):
             raise
         raise _role_already_exists(slug) from None
+    # `builtin` and `created_at` are the server's: the INSERT names neither, and the application
+    # holds INSERT on neither (FR-348). The flushed row is read back so `builtin` is the stored
+    # value, never an unloaded attribute, when the caller reads it.
+    await session.refresh(role, ["builtin"])
 
     await audit.record(
         session,
@@ -593,6 +596,7 @@ async def grant_role(
         action="role_assignment.granted",
         entity_ref=f"role:{role_slug}@1",
         after={
+            "assignment_id": str(assignment.id),
             "principal_id": str(principal_id),
             "role": role_slug,
             "scope_type": scope_type.value,
@@ -655,7 +659,9 @@ async def grant_break_glass(
             "NOT_FOUND", "Role not found", 404, f"No role {role_slug!r} in this workspace."
         )
 
-    expires_at = datetime.now(UTC) + timedelta(hours=hours)
+    # The database computes the expiry from the same `now()` as `created_at`, in the same
+    # insert (ADR-2196): an expiry read from this process's clock is later than the transaction's
+    # start, and a grant of the longest window would then exceed the database's bound.
     assignment = RoleAssignmentRow(
         workspace_id=workspace_id,
         principal_kind="user",
@@ -663,12 +669,15 @@ async def grant_break_glass(
         role_id=role.id,
         scope_type=ScopeType.WORKSPACE.value,
         granted_by=granter.id,
-        expires_at=expires_at,
+        expires_at=func.now() + timedelta(hours=hours),
         reason=reason,
         break_glass=True,
     )
     session.add(assignment)
     await session.flush()
+    await session.refresh(assignment, ["expires_at"])
+    expires_at = assignment.expires_at
+    assert expires_at is not None  # the insert above set it
 
     await audit.record(
         session,
@@ -679,6 +688,7 @@ async def grant_break_glass(
         entity_ref=f"role:{role_slug}@1",
         justification=reason,
         after={
+            "assignment_id": str(assignment.id),
             "principal_id": str(principal_id),
             "role": role_slug,
             "expires_at": expires_at.isoformat(),

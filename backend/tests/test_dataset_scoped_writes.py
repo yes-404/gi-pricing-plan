@@ -136,6 +136,7 @@ async def world(database, grant, membership, workspace_id, principal) -> World:
                     role_id=role.id,
                     scope_type=ScopeType.DATASET.value,
                     scope_id=dataset_id,
+                    seeded=True,
                 )
             )
 
