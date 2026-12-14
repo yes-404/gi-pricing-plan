@@ -139,6 +139,7 @@ async def predict_rows(
         ids=[f.grouping_id for f in factors if f.grouping_id],
     )
 
+    _refuse_boolean_offset_values(rows, spec)
     try:
         frame = pl.DataFrame(rows)
     except (TypeError, ValueError) as exc:
@@ -532,6 +533,38 @@ async def _score_bound(
     except (ModellingError, PredictionError) as exc:
         raise _unscoreable(exc) from exc
     return spec.interval_for.alpha, scored
+
+
+def _refuse_boolean_offset_values(rows: Sequence[Mapping[str, Any]], spec: Any) -> None:
+    """A Boolean in the offset column is refused before the rows become a frame (FR-121).
+
+    Built from these rows, a column holding one Boolean among numbers is numeric, so its type
+    no longer shows the Boolean. The offset readers refuse a Boolean column by its type, but a
+    mixed column has no such type left to refuse, so each
+    row is read here. The code is the one the model's offset reader uses; the detail names the
+    column and the row index, never the value (NFR-499). Only the offset column is read: a
+    prediction reads no weight column, so a Boolean there changes no prediction.
+    """
+    if spec.offset.kind not in {"log_column", "column"}:
+        return
+    column = str(spec.offset.column)
+    for index, row in enumerate(rows):
+        if not isinstance(row.get(column), bool):
+            continue
+        if isinstance(spec, GbmSpec):
+            code = (
+                "OFFSET_REQUIRED_FOR_FREQUENCY" if spec.offset.kind == "log_column"
+                else "OFFSET_NOT_RECONSTRUCTABLE"
+            )
+        else:
+            code = "MODEL_OFFSET_MISSING"
+        raise PlatformError(
+            code,
+            "These rows cannot be scored with this model",
+            409,
+            f"{column!r} holds a Boolean at row {index}: a model with an offset requires its "
+            "offset column as a number.",
+        )
 
 
 def _unscoreable(exc: Any) -> PlatformError:
