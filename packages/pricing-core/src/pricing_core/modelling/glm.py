@@ -604,21 +604,31 @@ def fixed_openmp_pool() -> Iterator[int]:
     """
     from threadpoolctl import ThreadpoolController, threadpool_info, threadpool_limits
 
-    before = [
-        (lib, lib.num_threads)
-        for lib in ThreadpoolController().select(user_api="openmp").lib_controllers
-    ]
+    before: list[tuple[Any, int]] = []
     try:
+        before = [
+            (lib, lib.num_threads)
+            for lib in ThreadpoolController().select(user_api="openmp").lib_controllers
+        ]
         limiter = threadpool_limits(limits=GLM_OPENMP_THREADS, user_api="openmp")
     except (OSError, RuntimeError, ValueError, AttributeError) as exc:
-        # No limiter exists to restore from, but the set may have changed some pools first.
-        for lib, threads in before:
-            lib.set_num_threads(threads)
-        raise GlmFitError(
+        refusal = GlmFitError(
             "GLM_THREAD_POOL_UNSETTABLE",
             f"the OpenMP thread pool could not be set to {GLM_OPENMP_THREADS}: {exc!r}. "
             "A GLM fit runs only at its fixed pool (ADR-2190); nothing was fitted.",
-        ) from exc
+        )
+        # No limiter exists to restore from, but the set may have changed some pools first.
+        # Each pool is put back on its own, and a pool that cannot be is noted on the refusal:
+        # the library whose set just failed may fail again, and must not replace the refusal.
+        for lib, threads in before:
+            try:
+                lib.set_num_threads(threads)
+            except Exception as restore_error:
+                refusal.add_note(
+                    f"restoring the outer OpenMP pool of {getattr(lib, 'filepath', lib)!s} "
+                    f"also failed: {restore_error!r}"
+                )
+        raise refusal from exc
     try:
         openmp = [p for p in threadpool_info() if p["user_api"] == "openmp"]
         pools = [int(p["num_threads"]) for p in openmp]
@@ -934,7 +944,7 @@ def _require_converged(
     FR-115 as amended 2026-12-14: convergence is the solver's own test on its final state — the
     gradient of its last iteration below `gradient_tol` — and never the text of a warning. It
     judges the final fit and each cross-validation fold fit. The Tweedie profile refits are not
-    judged yet: whether a refit that stopped short refuses the fit is undecided (FR-114). A
+    judged yet: whether a refit that stopped short refuses the fit is undecided (FR-114, #2123). A
     closed-form solve is exact and has no iterations to test, so it is converged; any other solve
     that reports no final gradient has not shown convergence. `fit` names the solve in the
     refusal.

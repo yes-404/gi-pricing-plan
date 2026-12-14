@@ -440,7 +440,7 @@ def test_a_cross_validation_fold_fit_that_did_not_converge_is_refused(
     # such as the profile's own grid-edge refusal or an import error, fails the test.
     raises=pytest.fail.Exception,
     reason=(
-        "decision pending: FR-114 does not say whether a profile refit that did not converge "
+        "decision issue #2123: FR-114 does not say whether a profile refit that did not converge "
         "refuses the fit. Measured 2026-12-14: on two pence-scale burning-cost books the refit "
         "at Tweedie power 1.1 stops after 200 of at most 200 iterations at a final gradient of "
         "3.67e-08 against a tolerance of 1e-08, while the final fit converges; refusing it "

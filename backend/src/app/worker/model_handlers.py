@@ -1215,6 +1215,7 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
     from pricing_core.modelling import (
         DiagnosticsResult,
         GlmApproximationFit,
+        GlmFitError,
         approximation_spec,
         build_glm_approximation,
         build_shap_summary,
@@ -1318,6 +1319,14 @@ def _transparency(parameters: dict[str, Any], callback: ProgressCallback) -> Job
             # approximation, so a value at an ancestor's level arrives here first. It keeps its
             # code, with the fixed sentence (never the exception's text).
             raise _diagnostics_refusal(exc) from exc
+        except GlmFitError as exc:
+            # The approximation is a GLM fit (FR-137), so every refusal `fit_glm` names reaches
+            # here, `GLM_THREAD_POOL_UNSETTABLE` among them: an `OMP_THREAD_LIMIT` below 4 refuses
+            # it as it refuses a GLM fit Job. The same mapping as the fit handler's, so the Job
+            # stores the code rather than `JOB_HANDLER_FAILED`.
+            raise PlatformError(
+                exc.code, "The GLM approximation could not be fitted", 409, str(exc)
+            ) from exc
         progress.update(0.50, "diagnostics of the approximation")
         # FR-137(iii): the surrogate reaches `fitted` on diagnostics of itself against
         # the source model's predictions — FR-136's quantity, on both partitions. The

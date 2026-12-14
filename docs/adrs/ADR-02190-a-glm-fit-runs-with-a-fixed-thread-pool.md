@@ -35,11 +35,11 @@ host. Measured at the locked versions (glum 3.5.0, numpy 2.5.2, scipy 1.18.1, ta
   CPU model give identical coefficients. A second CPU model was not measured.
 - XGBoost, LightGBM and EBM results do not change between 1, 2, 4 and 8 threads.
 
-*Added 2026-12-14, on an independent read of the change:* The measurements above were taken under the earlier rule, which judged convergence from the text of a warning. Under the gradient rule as first written, a Gaussian fit on the identity link with no L1 penalty was refused, because glum solves it in closed form and reports no gradient; the rule now counts that solve as converged, and a test crosses every family with every solver path glum takes.
-
 The code also judged convergence from the text of a warning (`"converge"` in the message). A
 line-search warning from the solver contains that word, so a fit could be refused for a warning
 that is not a failure to converge. The final gradient was not reported.
+
+*Added 2026-12-14, on an independent read of the change:* The measurements above were taken under that earlier rule. Under the gradient rule as first written, a Gaussian fit on the identity link with no L1 penalty was refused, because glum solves it in closed form and reports no gradient; the rule now counts that solve as converged, and a test crosses every family with every solver path glum takes.
 
 Options considered:
 

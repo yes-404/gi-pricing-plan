@@ -328,9 +328,10 @@ not read `OMP_NUM_THREADS` for its own pool, and the fit result records the pool
 `GLM_THREAD_POOL_UNSETTABLE`. So is every GLM fit under an `OMP_THREAD_LIMIT` below 4 in the
 worker's environment, or on an OpenMP runtime whose thread limit cannot be read: the limit caps
 the threads OpenMP runs without changing the pool it reports, so such a fit would run at fewer
-threads than it records. What an operator sees: every GLM fit job fails with
-`GLM_THREAD_POOL_UNSETTABLE`, and its message states the limit read and names `OMP_THREAD_LIMIT`;
-nothing is fitted or stored, and GBM and EBM fits are not affected. Leave `OMP_THREAD_LIMIT`
+threads than it records. What an operator sees: every GLM fit job, and every GBM transparency
+job (its GLM approximation is a GLM fit), fails with `GLM_THREAD_POOL_UNSETTABLE`, and its message
+states the limit read and names `OMP_THREAD_LIMIT`; nothing is fitted or stored. GBM and EBM fits
+are not affected. Leave `OMP_THREAD_LIMIT`
 unset, or set it to 4 or more, restart the worker (the OpenMP runtime reads the variable when
 it loads), and submit the fit again. A host with
 fewer than four CPUs still runs four threads; this was
