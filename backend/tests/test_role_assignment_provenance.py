@@ -898,7 +898,14 @@ async def test_the_upgrade_refuses_a_database_holding_an_emergency_grant_outside
     message = await _upgrade_refused(scratch_database)
     rule = "rule 'an emergency grant expires after it is created and at most 8 hours after'"
     assert f"{rule}: 1 existing row(s) do not hold" in message, message
-    assert "a role assignment has a granter" not in message, message
+    # Only the bound refuses the row: the provenance rule, as the migration names it, is absent.
+    migration = _migration()
+    (provenance_rule,) = [
+        name
+        for statement, name in migration._PRECOUNTS
+        if migration.SEEDED_BY_BACKFILL in statement
+    ]
+    assert f"rule '{provenance_rule}'" not in message, message
     for identifier in (granter, assignment_id):
         assert str(identifier) not in message, message
     assert (
