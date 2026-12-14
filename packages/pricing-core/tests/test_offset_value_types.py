@@ -20,7 +20,7 @@ from model_schema.scoring import QuoteContext, QuoteContextOptions
 from pricing_core.modelling.gbm import GbmFitError, fit_gbm, predict_gbm
 from pricing_core.modelling.predict import PredictionError, predict_glm
 from pricing_core.rating.runtime import load_bundle
-from pricing_core.rating.score import score_one
+from pricing_core.rating.score import score_batch, score_one
 
 
 def _names_the_value(text: str) -> bool:
@@ -114,3 +114,28 @@ async def test_a_boolean_for_a_declared_number_is_refused_by_the_input_contract(
     with pytest.raises(ValueError, match="INPUT_CONTRACT_VIOLATION") as refused:
         await score_one(compiled, _quote(inputs))
     assert wording in str(refused.value)
+
+
+@pytest.mark.req("FR-121", "FR-253")
+async def test_a_typed_boolean_exposure_column_is_refused_on_every_batch_row() -> None:
+    """A batch reads a typed dataset column, not request rows: each row reaches the model as
+    a one-row frame whose column is Boolean, refused by the offset's own type check."""
+    algorithm = algorithm_payload()
+    algorithm["input_contract"][2] = {"name": "exposure_years", "type": "bool", "nullable": False}
+    compiled = load_bundle(await compiled_bundle(glm_world(), algorithm))
+    frame = pl.DataFrame({
+        "quote_id": ["Q0", "Q1"],
+        "purpose": ["new_business", "new_business"],
+        "effective_date": ["2026-11-16", "2026-11-16"],
+        "rating_version_ref": ["rating_version:glm-golden@1"] * 2,
+        "driver_age": [25, 45],
+        "region": ["N1", "S2"],
+        "exposure_years": [True, False],
+    })
+    assert frame.schema["exposure_years"] == pl.Boolean
+    rows = score_batch(compiled, frame.lazy()).collect().to_dicts()
+    assert [r["outcome"] for r in rows] == ["error", "error"]
+    for row in rows:
+        assert row["error_code"] == "MODEL_CALL_FAILED"
+        assert "MODEL_OFFSET_MISSING" in row["error_message"]
+        assert not _names_the_value(row["error_message"])
