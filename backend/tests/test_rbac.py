@@ -999,7 +999,6 @@ def _fields(error: PlatformError) -> list[str]:
     return [field_error.field for field_error in error.errors]
 
 
-@pytest.mark.req("FR-343")
 @pytest.mark.req("FR-344")
 @pytest.mark.parametrize(
     "write", [Permission.DEPLOYMENT_PROMOTE, Permission.ADMIN_MANAGE_SETTINGS], ids=str
@@ -1007,10 +1006,9 @@ def _fields(error: PlatformError) -> list[str]:
 async def test_a_role_with_an_environment_write_and_no_settings_read_is_refused(
     database: Database, workspace_id, write: Permission
 ) -> None:
-    """**Negative.** An Environment route answers "not found" before it checks the permission,
-    which is sound only while every role that can write to an Environment can also list them
-    (FR-343). A role that would break that is refused with 422 naming `permissions`, and nothing
-    is stored; the same role with `settings:read` is the control."""
+    """**Negative.** A role that can write to an Environment can also list them (FR-344): a
+    custom role holding an Environment write without `settings:read` is refused with 422 naming
+    `permissions`, and nothing is stored; the same role with `settings:read` is the control."""
     admin = _user()
     await _assign(database, workspace_id, admin, "admin")
     slug = f"env_writer_{new_uuid7().hex[-6:]}"
