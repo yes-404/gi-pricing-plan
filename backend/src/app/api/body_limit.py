@@ -12,7 +12,11 @@ whole body has been read. The cap therefore sits below routing, and the order ru
 
 * it is added to the application **before** `TraceMiddleware`, which stays outermost, so a
   413 carries `trace_id` (FR-445);
-* a limit passed while the body streams is raised from the wrapped `receive` as
+* on the default limit the middleware reads the body itself before the application runs,
+  keeping at most the limit in memory, and replays it: a route that never reads its body
+  is held to the limit too;
+* on the upload limit nothing is held: a limit passed while the body streams is raised from
+  the wrapped `receive` as
   `fastapi.HTTPException`: FastAPI's body parsing turns any other exception into a 400,
   and `HTTPException` it re-raises to the handler `errors.py` installs.
 """
@@ -93,16 +97,70 @@ class BodyLimitMiddleware:
             return
         limit, upload = capped
         declared = Headers(scope=scope).get("content-length")
-        if declared is not None and declared.isdigit() and int(declared) > limit:
-            problem = PlatformError(
-                _CODE,
-                _TITLE,
-                status.HTTP_413_CONTENT_TOO_LARGE,
-                too_large_detail(limit, upload=upload),
-            ).to_problem(scope["path"])
-            response = problem_response(problem)
-            await response(scope, receive, send)
+        # ASCII digits only: `str.isdigit` also accepts digits `int` cannot parse.
+        if (
+            declared is not None
+            and declared.isascii()
+            and declared.isdigit()
+            and int(declared) > limit
+        ):
+            await self._refuse(scope, receive, send, limit, upload=upload)
             return
+        if not self._upload_class(scope):
+            await self._drained(scope, receive, send, limit)
+            return
+        await self._counted(scope, receive, send, limit, upload=upload)
+
+    def _upload_class(self, scope: Scope) -> bool:
+        path = scope["path"]
+        return any(r.match(path) for r in (*UPLOAD_ROUTES, *UPLOAD_LIMIT_ROUTES))
+
+    async def _refuse(
+        self, scope: Scope, receive: Receive, send: Send, limit: int, *, upload: bool
+    ) -> None:
+        problem = PlatformError(
+            _CODE,
+            _TITLE,
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            too_large_detail(limit, upload=upload),
+        ).to_problem(scope["path"])
+        await problem_response(problem)(scope, receive, send)
+
+    async def _drained(self, scope: Scope, receive: Receive, send: Send, limit: int) -> None:
+        """The default class: read the body here, at most `limit` bytes kept, and refuse on
+        passing it before the application runs, so a route that never reads its body (or
+        reads it only in its handler) is held to the limit too. What was read is replayed."""
+        chunks: list[bytes] = []
+        seen = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body = message.get("body", b"")
+            seen += len(body)
+            if seen > limit:
+                await self._refuse(scope, receive, send, limit, upload=False)
+                return
+            chunks.append(body)
+            if not message.get("more_body", False):
+                break
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
+
+        await self.app(scope, replay, send)
+
+    async def _counted(
+        self, scope: Scope, receive: Receive, send: Send, limit: int, *, upload: bool
+    ) -> None:
+        """The upload class: count the body as the application reads it, never holding it.
+        Each of these routes declares a body, which FastAPI reads whole before the
+        operation's dependencies, its authorisation or its handler run."""
         seen = 0
 
         async def counted() -> Message:

@@ -188,8 +188,9 @@ class Settings(BaseSettings):
     # default + 1 MiB; raising it here means raising them (a test holds the default to both).
     max_upload_body_mib: Annotated[int, Field(ge=1, le=1024)] = 64
 
-    # FR-450 (G1): the request-body limit on every other `POST`, `PUT` and `PATCH`, in MiB. At
-    # most 64, so the proxies' `client_max_body_size` (64 MiB + 1 MiB) never answers first.
+    # FR-450 (amended 2026-12-14): the request-body limit on every other `POST`, `PUT` and
+    # `PATCH`, in MiB. At most 64, so the proxies' `client_max_body_size` (64 MiB + 1 MiB)
+    # never answers first.
     max_request_body_mib: Annotated[int, Field(ge=1, le=64)] = 1
 
     # FR-2188 (#2035): what an uploaded workbook may expand to, in total, in MiB. The expanded size
