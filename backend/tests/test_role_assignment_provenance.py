@@ -521,6 +521,7 @@ _EMERGENCY = {
 
 
 @pytest.mark.req("FR-348")
+@pytest.mark.usefixtures("database")
 async def test_a_seeded_row_needs_no_granter_and_any_other_row_does() -> None:
     """T-P2. As the owner: a seeded row with no granter is accepted; a row that is not seeded
     and has no granter is refused (`23514`); a row with a granter is accepted; a seeded row with
@@ -535,6 +536,7 @@ async def test_a_seeded_row_needs_no_granter_and_any_other_row_does() -> None:
 
 @pytest.mark.req("FR-348")
 @pytest.mark.req("FR-349")
+@pytest.mark.usefixtures("database")
 async def test_a_seeded_row_is_never_an_emergency_grant() -> None:
     """T-P3. As the owner: a seeded emergency grant is refused (`23514`), with no granter and with
     one."""
@@ -610,6 +612,7 @@ async def test_an_emergency_grant_of_the_longest_window_is_accepted_and_lasts_ex
 
 
 @pytest.mark.req("FR-349")
+@pytest.mark.usefixtures("database")
 async def test_the_bound_is_the_applications_own_longest_window() -> None:
     """T-B3. As the owner, who may set `created_at`: an emergency grant of exactly
     `MAX_BREAK_GLASS_HOURS` is accepted, and one a microsecond longer is refused. The database's
@@ -632,6 +635,7 @@ async def test_the_bound_is_the_applications_own_longest_window() -> None:
 
 @pytest.mark.req("FR-348")
 @pytest.mark.req("FR-349")
+@pytest.mark.usefixtures("database")
 async def test_each_check_and_its_upgrade_count_are_one_expression() -> None:
     """Each check the database holds is its revision's constant, and the upgrade's count of the
     rows it refuses is built from that same constant (the lead's condition 3, 2026-12-11).
@@ -1297,6 +1301,7 @@ def test_the_emergency_bound_is_one_number_in_the_migration_the_model_and_the_wr
 
 
 @pytest.mark.req("FR-344")
+@pytest.mark.usefixtures("database")
 async def test_the_database_refuses_a_role_whose_slug_breaks_the_pattern() -> None:
     """T-C1. As the owner, who holds every column: a slug with a trailing newline, an upper-case
     letter, or a single letter is refused by the slug check (`23514`); the built-in slugs are the
