@@ -1379,6 +1379,13 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "backend/tests/test_role_assignment_provenance.py::"
+        "test_the_upgrade_names_each_row_it_marks_seeded_a_seed_row_and_a_direct_row_alike",
+        "migration",
+        "creates a scratch database at the previous revision and writes, as the owner, a seed row "
+        "and direct rows with no granter, which the upgrade marks seeded and lists",
+    ),
+    (
+        "backend/tests/test_role_assignment_provenance.py::"
         "test_the_upgrade_and_downgrade_round_trip",
         "migration",
         "creates a scratch database and runs the revision up, down and up, reading its checks and "
