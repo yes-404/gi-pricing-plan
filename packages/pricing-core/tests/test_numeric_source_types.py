@@ -250,8 +250,11 @@ def test_a_boolean_identity_factor_still_fits_as_categorical_in_a_glm() -> None:
     )
     book = _book().with_columns((pl.col("driver_age") > 40).alias("older"))
     fit = fit_glm(book, spec, [flag]).result
-    assert {c.term for c in fit.coefficients} - {"intercept"} == {"older[true]"}
-    assert predict_glm(fit, book.head(5), [flag], spec).len() == 5
+    # One dummy for the non-base level; which level is the base is `largest_exposure`'s
+    # choice (`02` §4.1), not this test's subject.
+    (term,) = {c.term for c in fit.coefficients} - {"intercept"}
+    assert term in {"older[true]", "older[false]"}
+    assert len(predict_glm(fit, book.head(5), [flag], spec)) == 5
 
 
 @pytest.mark.req("FR-87", "FR-131")
