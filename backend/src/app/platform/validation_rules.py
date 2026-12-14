@@ -416,10 +416,21 @@ async def attach_dry_run(
 
     Refused for an `approved` rule: its dry-run report is its approval evidence, and
     `01` §4.5 step 4 makes an approved rule immutable (FD-1415, RL-1407 (#1070 @24ea2130)).
-    The worker stores the report and attaches it in one unit of work, so this refusal rolls
-    the report back with it.
+    Refused for a rule in `review` too (`06` FR-356, as ruled 2026-12-14): its approval
+    request pins the report it was submitted with, and a new one would put the decision on
+    evidence other than the pinned id. The worker stores the report and attaches it in one
+    unit of work, so this refusal rolls the report back with it.
     """
     row = await load_rule(session, workspace_id=workspace_id, rule_id=rule_id)
+    if row.status == REVIEW:
+        raise PlatformError(
+            "RULE_VERSION_IMMUTABLE",
+            "A rule in review keeps the dry run it was submitted with",
+            409,
+            f"validation_rule:{row.slug}@{row.version} is in review, and its approval request "
+            "pins its dry-run report (`06` FR-356). Withdraw the request, or have changes "
+            "requested, to dry-run it again.",
+        )
     if row.status == APPROVED:
         raise PlatformError(
             "RULE_VERSION_IMMUTABLE",
