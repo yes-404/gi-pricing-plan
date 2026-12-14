@@ -140,6 +140,37 @@ def test_a_solver_warning_alone_does_not_refuse_a_converged_fit(
     assert _fit_nb().result.converged
 
 
+def test_a_closed_form_gaussian_fit_is_converged() -> None:
+    """A Gaussian fit on the identity link with no L1 penalty is solved by glum in closed form
+    (glum 3.5.0 `_tikhonov_solver`): one step, and no per-iteration gradient to report."""
+    spec = _spec(
+        family="gaussian", link="identity", response_column="y",
+        offset=OffsetSpec(kind="none"),
+    )
+    result = fit_glm(_family_book("gaussian"), spec, [_factor("area", "area")]).result
+    assert result.converged
+    assert result.iterations == 1
+
+
+def test_an_iterative_solve_with_no_final_gradient_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the closed-form solve may report no gradient: an iterative solve that reports
+    none has not shown it converged."""
+    original = GeneralizedLinearRegressor.fit
+
+    def no_diagnostics(self: GeneralizedLinearRegressor, *args: Any, **kwargs: Any) -> Any:
+        fitted = original(self, *args, **kwargs)
+        self.diagnostics_ = None
+        return fitted
+
+    monkeypatch.setattr(GeneralizedLinearRegressor, "fit", no_diagnostics)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb()
+    assert refused.value.code == "GLM_DID_NOT_CONVERGE"
+    assert "reported no final gradient" in str(refused.value)
+
+
 _CHILD = textwrap.dedent(
     """
     import json, os, sys
