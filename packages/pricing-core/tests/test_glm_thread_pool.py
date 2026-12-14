@@ -292,6 +292,44 @@ def test_a_pool_set_in_part_is_restored(monkeypatch: pytest.MonkeyPatch) -> None
         assert set(_openmp_pools()) == {3}
 
 
+def test_a_pool_whose_set_always_fails_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """threadpoolctl sets each library in turn with no guard, so a library whose set fails fails
+    again when its pool is put back. The refusal is still `GLM_THREAD_POOL_UNSETTABLE`, with the
+    failed restore noted on it, never the library's own error in its place."""
+    from threadpoolctl import ThreadpoolController
+
+    controllers = ThreadpoolController().select(user_api="openmp").lib_controllers
+    assert controllers
+
+    def fails(self: Any, num_threads: int) -> None:
+        raise OSError("this runtime refuses every set")
+
+    for kind in {type(c) for c in controllers}:
+        monkeypatch.setattr(kind, "set_num_threads", fails)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb()
+    assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
+    assert any("also failed" in note for note in getattr(refused.value, "__notes__", []))
+
+
+def test_a_runtime_that_cannot_be_inspected_is_refused_by_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reading the pools before the set loads every runtime's controller, as the set itself
+    does; a runtime that fails to load there is refused as an unsettable pool."""
+    import threadpoolctl
+
+    def cannot_load(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("this runtime cannot be loaded")
+
+    monkeypatch.setattr(threadpoolctl, "ThreadpoolController", cannot_load)
+    with pytest.raises(GlmFitError) as refused:
+        _fit_nb()
+    assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
+
+
 def test_an_iteration_count_is_the_number_of_solver_steps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -398,6 +436,9 @@ def test_a_cross_validation_fold_fit_that_did_not_converge_is_refused(
 
 @pytest.mark.xfail(
     strict=True,
+    # Only the missing refusal is expected (`pytest.raises`' "DID NOT RAISE"); any other failure,
+    # such as the profile's own grid-edge refusal or an import error, fails the test.
+    raises=pytest.fail.Exception,
     reason=(
         "decision pending: FR-114 does not say whether a profile refit that did not converge "
         "refuses the fit. Measured 2026-12-14: on two pence-scale burning-cost books the refit "
