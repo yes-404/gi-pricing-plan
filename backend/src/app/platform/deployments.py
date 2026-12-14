@@ -380,6 +380,13 @@ async def submit_request(
         artifact_ref=request_ref,
         change_summary=body.change_summary,
         environment=env.slug,
+        # A skipped predecessor is a recorded permission, not a deployment row, so it pins no id.
+        evidence_ids=(f"rating_version_approval:{evidence.rating_version_approval}",)
+        + (
+            (f"uat_deployment:{evidence.uat_deployment}",)
+            if isinstance(evidence.uat_deployment, UUID)
+            else ()
+        ),
     )
     row.approval_request_id = submitted.id
     await session.flush()

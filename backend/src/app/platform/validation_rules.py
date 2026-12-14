@@ -473,6 +473,7 @@ async def submit_for_review(
         submitter=actor,
         artifact_ref=ArtifactRef(type="validation_rule", slug=row.slug, version=row.version),
         change_summary=change_summary,
+        evidence_ids=(f"dry_run_result:{row.dry_run_report_id}",),
     )
     row.status = REVIEW
     await session.flush()
