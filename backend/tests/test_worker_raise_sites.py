@@ -167,6 +167,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         frozenset({"row.status.value", "to_status.value"}),
         "two Job status names",
     ),
+    ("backend/src/app/platform/prediction.py", "_refuse_boolean_offset_values", _DYNAMIC): (
+        frozenset({"column", "index"}),
+        "the offset column the model spec names (configuration, not a quote input) and the row's"
+        " position in the request; never the row's value",
+    ),
     ("backend/src/app/platform/prediction.py", "_unscoreable", _DYNAMIC): (
         frozenset({"str(exc)"}),
         "`ModellingError`/`PredictionError` on the synchronous model-prediction path"
@@ -242,6 +247,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         # pricing_core/safe_error.py:180-186; the maintainer's 2026-10-17 ~18:57 ruling (SL-1734).
         frozenset({"safe_error_detail(exc)", "spec.model_type", "str(exc)"}),
         "a named fit refusal on the model path (test_error_sinks.py `_SINKS`); no Quote Context",
+    ),
+    ("backend/src/app/worker/model_handlers.py", "_transparency", _DYNAMIC): (
+        frozenset({"str(exc)"}),
+        "a `GlmFitError` of the GLM approximation's fit or of its type-III refits, on the model"
+        " path (test_error_sinks.py `_SINKS`); no Quote Context",
     ),
     ("backend/src/app/worker/model_handlers.py", "_grouping_refusal", _DYNAMIC): (
         frozenset({"model_type", "safe_error_detail(exc)"}),

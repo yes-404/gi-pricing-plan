@@ -21,15 +21,17 @@ What this module owes its caller, in the spec's own terms:
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import itertools
 import json
 import math
 import time
 import warnings
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Literal
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from typing import Any, Final, Literal
 from uuid import UUID
 
 import numpy as np
@@ -101,9 +103,10 @@ class GlmFitError(RuntimeError):
 
     `code` is the platform error code the API surfaces: `GLM_DID_NOT_CONVERGE`,
     `GLM_RANK_DEFICIENT`, `GLM_SEPARATION_DETECTED` — the three conditions FR-115
-    names — or `GLM_FIT_FAILED`, the residual code for a library refusal that is none of
-    them. Every one of these is a fit that *cannot be returned*; a code carried as data
-    because `pricing-core` cannot import the backend's registry (ADR-703).
+    names — `GLM_THREAD_POOL_UNSETTABLE` (FR-115 as amended 2026-12-14), or
+    `GLM_FIT_FAILED`, the residual code for a library refusal that is none of them. Every
+    one of these is a fit that *cannot be returned*; a code carried as data because
+    `pricing-core` cannot import the backend's registry (ADR-703).
     """
 
     def __init__(self, code: str, message: str, *, terms: Sequence[str] = ()) -> None:
@@ -323,6 +326,7 @@ def _fit_cv_path(
     offset: np.ndarray | None,
     weights: np.ndarray | None,
     report: ProgressCallback,
+    terms: Sequence[str] = (),
 ) -> tuple[float, CrossValidationDiagnostics]:
     """Score every alpha in `spec.cv.alphas` over `spec.cv.folds` held-out folds, and
     return the alpha with the lowest mean held-out deviance alongside the full scanned
@@ -332,7 +336,8 @@ def _fit_cv_path(
     built for the final fit — CV selects the penalty a single fit at that alpha would use,
     so the folds are drawn from `x`/`response`/`offset`/`weights` directly. `data` is
     passed only so `assign_folds` can read `key_column`/`time_column` by name; the fold
-    index it returns is what actually slices the arrays.
+    index it returns is what actually slices the arrays. `terms` are the design's column names,
+    which a fold fit's refusal names as the final fit's does (FR-115).
     """
     from glum import GeneralizedLinearRegressor
 
@@ -386,6 +391,11 @@ def _fit_cv_path(
                     x[train_mask], response[train_mask],
                     sample_weight=fold_weights, offset=fold_offset,
                 )
+            _require_converged(
+                fold_estimator, spec,
+                fit=f"the cross-validation fit of fold {fold} at alpha={alpha:g}",
+                terms=terms,
+            )
             held_offset = offset[test_mask] if offset is not None else None
             mu = fold_estimator.predict(x[test_mask], offset=held_offset)
             held_weights = weights[test_mask] if weights is not None else None
@@ -576,6 +586,128 @@ def _model_offset(
     return np.asarray(model_offset, dtype=np.float64)
 
 
+#: The OpenMP thread pool every GLM fit runs at (FR-115 as amended 2026-12-14, ADR-2190). At
+#: one thread a negative binomial fit stalled at a gradient of 1.91e-08 against 1e-08 and was
+#: refused; at two or more it converged, and the coefficients of every family agreed to
+#: 5.6e-16. A fixed pool makes the result a function of the spec and the library versions,
+#: not of the host's CPU count or of an operator's `OMP_NUM_THREADS`.
+GLM_OPENMP_THREADS: Final = 4
+
+
+@contextmanager
+def fixed_openmp_pool() -> Iterator[int]:
+    """Run the body at `GLM_OPENMP_THREADS` OpenMP threads, and restore the previous pool.
+
+    The limit is read back after it is set: a pool that is not exactly the fixed size, or no
+    OpenMP pool at all, is refused as `GLM_THREAD_POOL_UNSETTABLE`, so no fit is made at a pool
+    that is not known. glum's compiled modules bring the OpenMP runtime with them, so the
+    caller imports glum before entering. The previous limits are restored however the body
+    ends, a refused fit included, and also when the set itself fails part-way. A restore that
+    fails is noted on the body's own exception rather than replacing it.
+    """
+    from threadpoolctl import ThreadpoolController, threadpool_info, threadpool_limits
+
+    before: list[tuple[Any, int]] = []
+    try:
+        before = [
+            (lib, lib.num_threads)
+            for lib in ThreadpoolController().select(user_api="openmp").lib_controllers
+        ]
+        limiter = threadpool_limits(limits=GLM_OPENMP_THREADS, user_api="openmp")
+    except (OSError, RuntimeError, ValueError, AttributeError) as exc:
+        refusal = GlmFitError(
+            "GLM_THREAD_POOL_UNSETTABLE",
+            f"the OpenMP thread pool could not be set to {GLM_OPENMP_THREADS}: {exc!r}. "
+            "A GLM fit runs only at its fixed pool (ADR-2190); nothing was fitted.",
+        )
+        # No limiter exists to restore from, but the set may have changed some pools first.
+        # Each pool is put back on its own, and a pool that cannot be is noted on the refusal:
+        # the library whose set just failed may fail again, and must not replace the refusal.
+        for lib, threads in before:
+            try:
+                lib.set_num_threads(threads)
+            except Exception as restore_error:
+                refusal.add_note(
+                    f"restoring the outer OpenMP pool of {getattr(lib, 'filepath', lib)!s} "
+                    f"also failed: {restore_error!r}"
+                )
+        raise refusal from exc
+    try:
+        openmp = [p for p in threadpool_info() if p["user_api"] == "openmp"]
+        pools = [int(p["num_threads"]) for p in openmp]
+        if not pools or any(n != GLM_OPENMP_THREADS for n in pools):
+            raise GlmFitError(
+                "GLM_THREAD_POOL_UNSETTABLE",
+                f"the OpenMP thread pool reads {pools or 'absent'} after it was set to "
+                f"{GLM_OPENMP_THREADS}. A GLM fit runs only at its fixed pool (ADR-2190); "
+                "nothing was fitted.",
+            )
+        # `OMP_THREAD_LIMIT` caps the threads a parallel region gets without changing the pool
+        # size read above, so the limit is read from each runtime too; one that cannot be read
+        # is an unknown pool.
+        limits = [_omp_thread_limit(p.get("filepath")) for p in openmp]
+        if any(limit is None or limit < GLM_OPENMP_THREADS for limit in limits):
+            shown = ["unreadable" if limit is None else limit for limit in limits]
+            raise GlmFitError(
+                "GLM_THREAD_POOL_UNSETTABLE",
+                f"the OpenMP thread limit reads {shown}, so a pool of {GLM_OPENMP_THREADS} "
+                "cannot be known to run (set `OMP_THREAD_LIMIT` to 4 or more, or leave it "
+                "unset). A GLM fit runs only at its fixed pool (ADR-2190); nothing was fitted.",
+            )
+        # `OMP_DYNAMIC` true lets the runtime give a parallel region fewer threads than the
+        # pool, by load, while the pool still reads 4; read from each runtime as the limit is,
+        # and one that cannot be read is an unknown pool too.
+        dynamic = [_omp_dynamic(p.get("filepath")) for p in openmp]
+        if any(flag is None or flag != 0 for flag in dynamic):
+            shown_dynamic = ["unreadable" if flag is None else bool(flag) for flag in dynamic]
+            raise GlmFitError(
+                "GLM_THREAD_POOL_UNSETTABLE",
+                f"dynamic thread adjustment reads {shown_dynamic}, so a pool of "
+                f"{GLM_OPENMP_THREADS} cannot be known to run (set `OMP_DYNAMIC` to false, or "
+                "leave it unset). A GLM fit runs only at its fixed pool (ADR-2190); nothing was "
+                "fitted.",
+            )
+        yield GLM_OPENMP_THREADS
+    except BaseException as body_error:
+        try:
+            limiter.restore_original_limits()
+        except Exception as restore_error:
+            body_error.add_note(f"restoring the outer OpenMP pool also failed: {restore_error!r}")
+        raise
+    else:
+        limiter.restore_original_limits()
+
+
+def _omp_thread_limit(path: str | None) -> int | None:
+    """`omp_get_thread_limit()` of the OpenMP runtime loaded from `path`, or `None` if it
+    cannot be read."""
+    return _omp_query(path, "omp_get_thread_limit")
+
+
+def _omp_dynamic(path: str | None) -> int | None:
+    """`omp_get_dynamic()` of the OpenMP runtime loaded from `path` (non-zero when the runtime may
+    run a region on fewer threads than the pool), or `None` if unreadable."""
+    return _omp_query(path, "omp_get_dynamic")
+
+
+def _omp_query(path: str | None, name: str) -> int | None:
+    """An argument-free `int` query of the OpenMP API, or `None` if it cannot be read.
+
+    Read through `ctypes` from the library threadpoolctl reports; the runtime is already
+    loaded, so this opens no new copy of it. Both queries read the calling thread's setting,
+    which is the thread the fit runs on.
+    """
+    if not path:
+        return None
+    try:
+        query = getattr(ctypes.CDLL(path), name)
+    except (OSError, AttributeError):
+        return None
+    query.restype = ctypes.c_int
+    query.argtypes = []
+    return int(query())
+
+
 def fit_glm(
     data: pl.DataFrame,
     spec: GlmSpec,
@@ -604,7 +736,32 @@ def fit_glm(
     the spine and a long fit then sat at one fraction for its whole duration, which is the
     failure FR-400 exists to prevent. The stages are the four that actually take time,
     reported before each rather than after, so the label names what is happening now.
+
+    The whole fit, the cross-validation path and the Tweedie power estimate included, runs at
+    the fixed OpenMP pool of `fixed_openmp_pool`, and the result records it as
+    `openmp_threads` (FR-115 as amended 2026-12-14, ADR-2190).
     """
+    import glum  # noqa: F401  # its compiled modules load the OpenMP runtime the pool is set on
+
+    with fixed_openmp_pool() as threads:
+        fit = _fit_glm(
+            data, spec, factors, model_offset=model_offset, bandings=bandings,
+            groupings=groupings, progress=progress,
+        )
+    return replace(fit, result=fit.result.model_copy(update={"openmp_threads": threads}))
+
+
+def _fit_glm(
+    data: pl.DataFrame,
+    spec: GlmSpec,
+    factors: Sequence[Factor],
+    *,
+    model_offset: np.ndarray | None = None,
+    bandings: Mapping[UUID, Banding] | None = None,
+    groupings: Mapping[UUID, Grouping] | None = None,
+    progress: ProgressCallback | None = None,
+) -> GlmFit:
+    """`fit_glm`'s body, run inside the fixed OpenMP pool."""
     from glum import GeneralizedLinearRegressor, TweedieLink
 
     report = progress or NullProgress()
@@ -639,6 +796,16 @@ def fit_glm(
     x = design.to_numpy()
 
     offset = None
+    if (
+        spec.offset.kind in {"log_column", "column"}
+        and data.schema.get(str(spec.offset.column)) == pl.Boolean
+    ):
+        raise GlmFitError(
+            "OFFSET_REQUIRED_FOR_FREQUENCY" if spec.offset.kind == "log_column"
+            else "MODEL_OFFSET_MISSING",
+            f"{spec.offset.column!r} is a Boolean column and an offset column must hold "
+            "numbers, so the column is refused rather than cast. Nothing was estimated.",
+        )
     if spec.offset.kind == "log_column":
         exposure = data[str(spec.offset.column)].cast(pl.Float64).to_numpy()
         if np.any(exposure <= 0):
@@ -695,7 +862,7 @@ def fit_glm(
         report.update(0.16, f"cross-validating over {len(spec.cv.alphas)} alpha(s)")  # type: ignore[union-attr]
         fit_alpha, cv_diagnostics = _fit_cv_path(
             data, x, response, spec=spec, family=family, link=link,
-            offset=offset, weights=weights, report=report,
+            offset=offset, weights=weights, report=report, terms=design.columns,
         )
 
     estimator = GeneralizedLinearRegressor(
@@ -712,8 +879,10 @@ def fit_glm(
     report.update(0.30, f"fitting {spec.family} over {data.height:,} rows", terms=design.width)
     started = time.perf_counter()
     try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
+        # The solver's warnings are not the convergence rule (below): a line-search warning
+        # says "convergence" without the fit having failed to converge.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
             estimator.fit(x, response, sample_weight=weights, offset=offset)
     except np.linalg.LinAlgError as exc:
         # `glum` raises this from its own solve when the design is singular. Translated
@@ -763,14 +932,7 @@ def fit_glm(
         ) from exc
     elapsed = time.perf_counter() - started
 
-    if any("converge" in str(w.message).lower() for w in caught):
-        raise GlmFitError(
-            "GLM_DID_NOT_CONVERGE",
-            f"the fit did not converge in {spec.max_iter} iterations. Returned coefficients "
-            "would be wherever the solver stopped, which is not an estimate — raise "
-            "`max_iter`, loosen `tolerance`, or look for separation in the factors.",
-            terms=design.columns,
-        )
+    iterations = _require_converged(estimator, spec, fit="the fit", terms=design.columns)
 
     report.update(0.80, "standard errors and intervals")
     covariance = _covariance(
@@ -789,7 +951,7 @@ def fit_glm(
     return GlmFit(
         result=GlmFitResult(
             converged=True,
-            iterations=int(getattr(estimator, "n_iter_", 0) or 0),
+            iterations=iterations,
             fit_seconds=round(elapsed, 3),
             coefficients=coefficients,
             banding_warnings=banding_warnings,
@@ -811,6 +973,64 @@ def fit_glm(
         covariance_bytes=covariance_bytes,
         cv=cv_diagnostics,
     )
+
+
+def _require_converged(
+    estimator: Any, spec: GlmSpec, *, fit: str, terms: Sequence[str] = ()
+) -> int:
+    """Refuse `GLM_DID_NOT_CONVERGE` unless the solve converged; return its iteration count.
+
+    FR-115 as amended 2026-12-14: convergence is the solver's own test on its final state — the
+    gradient of its last iteration below `gradient_tol` — and never the text of a warning. It
+    judges the final fit and each cross-validation fold fit. The Tweedie profile refits are not
+    judged yet: whether a refit that stopped short refuses the fit is undecided (FR-114, #2123). A
+    closed-form solve is exact and has no iterations to test, so it is converged; any other solve
+    that reports no final gradient has not shown convergence. `fit` names the solve in the
+    refusal.
+    """
+    gradient = _final_gradient(estimator)
+    iterations = int(getattr(estimator, "n_iter_", 0) or 0)
+    converged = gradient is not None and gradient < spec.tolerance
+    if not (converged or _solved_in_closed_form(estimator)):
+        reached = "no final gradient" if gradient is None else f"a final gradient of {gradient:.3g}"
+        raise GlmFitError(
+            "GLM_DID_NOT_CONVERGE",
+            f"{fit} did not converge: after {iterations} of at most {estimator.max_iter} "
+            f"iterations the solver reported {reached} against a tolerance of "
+            f"{spec.tolerance:.3g}. Returned coefficients would be wherever the solver "
+            "stopped, which is not an estimate — raise `max_iter`, loosen `tolerance`, or "
+            "look for separation in the factors.",
+            terms=terms,
+        )
+    return iterations
+
+
+def _solved_in_closed_form(estimator: Any) -> bool:
+    """Whether glum solved the fit in closed form rather than by iteration.
+
+    glum 3.5.0 takes its closed-form path (`_tikhonov_solver`) for a Gaussian fit on the
+    identity link with no L1 penalty: one direct least-squares solve, `n_iter_` 1 and
+    `diagnostics_` `None`. glum records the path it took in `_solver`; that attribute is read
+    here because it is the only record of it, and a Gaussian fit's convergence test fails
+    loudly (`GLM_DID_NOT_CONVERGE`) if a later glum renames it.
+    """
+    return (
+        getattr(estimator, "_solver", None) == "closed-form"
+        and getattr(estimator, "diagnostics_", None) is None
+    )
+
+
+def _final_gradient(estimator: Any) -> float | None:
+    """The gradient norm glum's IRLS solver reports for its last iteration, or `None`.
+
+    It is the figure the solver's own convergence test compares with `gradient_tol`
+    (`glum._solvers.check_convergence`, glum 3.5.0); `diagnostics_` holds one row per iteration.
+    """
+    rows = getattr(estimator, "diagnostics_", None)
+    if not rows:
+        return None
+    value = rows[-1].get("convergence") if isinstance(rows[-1], dict) else None
+    return float(value) if value is not None and math.isfinite(float(value)) else None
 
 
 #: The most unfitted cells named per interaction term, and the most producible cells enumerated

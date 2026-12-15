@@ -62,4 +62,5 @@ has already been made and needs recording. Otherwise use
 | [ADR-2184](ADR-02184-the-spliced-and-excess-loss-treatments-carry-an-attachment-an-optional-limit-and-the-references-of-their-models.md) | The spliced and excess loss treatments carry an attachment, an optional limit and the references of their models | active |
 | [ADR-2185](ADR-02185-the-answers-on-the-spliced-and-excess-loss-treatments-of-issue-1507.md) | The answers on the spliced and excess loss treatments of Work #1507, 22 and 24 November and 4 December 2026, and 6 and 7 December | active |
 | [ADR-2186](ADR-02186-a-held-bundle-is-found-by-workspace-reference-and-payload-pair.md) | A held bundle is found by workspace, reference and payload pair (extends the key of ADR-2178) | active |
+| [ADR-2190](ADR-02190-a-glm-fit-runs-with-a-fixed-thread-pool.md) | A GLM fit runs with a fixed thread pool | active |
 | [ADR-2196](ADR-02196-the-database-holds-who-granted-a-role-assignment-and-when-and-bounds-an-emergency-grant.md) | The database holds who granted a role assignment and when, and bounds an emergency grant (extends ADR-2162; narrows decision 1 of ADR-2169) | draft |

@@ -13,8 +13,9 @@ population, which is `weights.py`'s, and `treated_response`, which reads the col
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 import numpy as np
 import polars as pl
@@ -286,7 +287,8 @@ def loss_treatment_of(model_payload: Mapping[str, Any]) -> LossTreatment:
 RouteRole = Literal["frequency", "severity", "burning_cost", "excess"]
 
 
-class RouteModel(NamedTuple):
+@dataclass(frozen=True)
+class RouteModel:
     """One model a route reaches, as `check_loss_treatment_route` reads it.
 
     `ref` and `treatment` are what every route carries. Where the route is one peril's, the
@@ -296,6 +298,11 @@ class RouteModel(NamedTuple):
     has no role; a `(ref, treatment)` pair is read as a `RouteModel` with no role.
     `offset_kind` is the kind of the offset the model's spec declares (`None` where it states
     none): the arm refuses an excess model with any offset but `none` (FR-189, dated 2026-12-12).
+    `offset_column` is the column the offset names (`None` where it names none). It is keyword-only
+    with no default, so every construction states it: the arm reads it from the frequency model,
+    whose `log_column` offset names the column the exposure is read from (FR-189 dated line (f)).
+    A dataclass and not a `NamedTuple`: a required field after defaulted ones cannot be placed in a
+    `NamedTuple` without shifting every positional construction.
     """
 
     ref: str
@@ -304,27 +311,30 @@ class RouteModel(NamedTuple):
     response: str | None = None
     weight_column: str | None = None
     offset_kind: str | None = None
+    offset_column: str | None = field(kw_only=True)
 
 
 def route_model_of(
     ref: str, model_payload: Mapping[str, Any], *, role: RouteRole | None
 ) -> RouteModel:
     """A stored model payload as a route reads it: its treatment (`loss_treatment_of`), and its
-    declared `response`, weight column and offset kind from the same `spec`. The one reader
-    every caller of `check_loss_treatment_route` shares. `role` has no default: a caller states
-    `None` itself for a route with no peril, so no peril's route reaches the guard without its
-    roles."""
+    declared `response`, weight column, offset kind and offset column from the same `spec`. The
+    one reader every caller of `check_loss_treatment_route` shares. `role` has no default: a
+    caller states `None` itself for a route with no peril, so no peril's route reaches the guard
+    without its roles."""
     spec = model_payload.get("spec", {})
     weight = spec.get("weight") or {}
     response = spec.get("response")
-    offset = (spec.get("offset") or {}).get("kind")
+    offset = spec.get("offset") or {}
+    kind, column = offset.get("kind"), offset.get("column")
     return RouteModel(
         ref,
         loss_treatment_of(model_payload),
         role,
         None if response is None else str(response),
         str(weight["column"]) if weight.get("kind") == "column" and weight.get("column") else None,
-        None if offset is None else str(offset),
+        None if kind is None else str(kind),
+        offset_column=None if column is None else str(column),
     )
 
 
@@ -372,11 +382,16 @@ def check_loss_treatment_route(
     adds an arm to the `match`, not a second guard (ADR-2179). `method` is the peril's, where
     the route is one peril's: a `separate_model` peril on the `burning_cost` method is refused
     naming `method` (FR-189, decided 2026-12-11 on #1507). `exposure_column` is the column a
-    reconciliation divides by, where the route is checked for one. It has no default: a caller
-    states `None` itself where no such column is known (compile, a route with no structure), and
-    the weight rule is then not applied, so no caller skips that rule by leaving the argument out.
+    reconciliation divides by, or at compile the column a peril's quote exposure is read from
+    (`compile.exposure_column_of`, dated line (f)): the frequency model's offset column where that
+    offset is `log_column`, else `None`. It has no default: a caller states `None` itself where no
+    such column is known (a route with no structure, or a frequency offset that is not
+    `log_column`, refused below naming `offset`), and the weight rule is then not applied, so no
+    caller skips that rule by leaving the argument out.
     """
-    routed = [m if isinstance(m, RouteModel) else RouteModel(*m) for m in models]
+    routed = [
+        m if isinstance(m, RouteModel) else RouteModel(*m, offset_column=None) for m in models
+    ]
     treated = [(m.ref, m.treatment) for m in routed if m.treatment.kind != "none"]
     if large_loss is None:
         if treated:
@@ -439,6 +454,13 @@ def _check_separate_model(
     by (`weight`): the excess part is the model's rate times each row's exposure there.
     The excess model declares no offset (`offset`, dated 2026-12-12): an offset already carries
     the exposure, or another model's predictor, so the Job's per-row exposure would count twice.
+
+    Dated line (f) of FR-189 (#1507, comment 7643902135), read after the kind and cap checks: the
+    role-`frequency` model's offset is `log_column` (`offset`, naming the frequency model), and
+    the excess model's weight is the column that offset names (`weight`). At a reconciliation the
+    excess weight is also the request's column, so the three are one column. At compile
+    `exposure_column` is the frequency's `log_column` column, so the excess weight is compared
+    with it at the `weight` check above, before the kind and cap checks.
     """
     excess_ref = str(large_loss.excess_model)
     excess = [m for m in models if m.ref == excess_ref]
@@ -469,3 +491,13 @@ def _check_separate_model(
         raise _mismatch(where, ref, "kind")
     if stop.cap_minor != large_loss.attachment_minor:
         raise _mismatch(where, ref, "cap_minor")
+    # Dated line (f), after the kind and cap checks. The excess term is a rate per unit of the
+    # quote's exposure, read from the column the frequency model's `log_column` offset names; the
+    # excess model is weighted by that same column. At compile `exposure_column` is already that
+    # column, so the excess weight was compared with it above (`weight`), before these checks.
+    frequency = [m for m in base if m.role == "frequency"]
+    if frequency:
+        if frequency[0].offset_kind != "log_column":
+            raise _mismatch(where, frequency[0].ref, "offset")
+        if excess[0].role is not None and excess[0].weight_column != frequency[0].offset_column:
+            raise _mismatch(where, excess_ref, "weight")

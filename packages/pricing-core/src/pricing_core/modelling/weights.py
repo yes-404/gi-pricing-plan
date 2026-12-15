@@ -186,13 +186,40 @@ def _multi_claim_rows(
         return int(np.count_nonzero(keep & (counts > 1.0)))
 
 
-def drop_zero_weight_rows(data: pl.DataFrame, spec: ModelSpecCommon) -> WeightExclusion:
-    """Remove the rows whose declared weight is exactly 0.0; refuse nothing.
+def refuse_a_boolean_weight(
+    data: pl.DataFrame,
+    spec: ModelSpecCommon,
+    error: Callable[[str, str], Exception],
+    *,
+    what: str,
+) -> None:
+    """Refuse a declared weight column that is Boolean (FR-111): a cast would read True as
+    weight 1 and False as weight 0, so the False rows would be dropped as weight-0 rows.
 
-    For the diagnostic entry points, which describe a fit that has already been accepted. A
-    frame without the weight column is passed through, as `diagnostics._weights` always
-    treated one. The mask is `== 0.0` — never `<= 0`, never a tolerance, never a null test.
+    `error` is the caller's own coded class, so each entry point keeps its handler's mapping. The
+    message names the column, never a value (NFR-499).
     """
+    if spec.weight.kind == "column" and data.schema.get(str(spec.weight.column)) == pl.Boolean:
+        raise error(
+            WEIGHT_INVALID_CODE,
+            f"the declared weight column {str(spec.weight.column)!r} is a Boolean column in "
+            f"{what}, and a model with a weight column requires it as a number.",
+        )
+
+
+def drop_zero_weight_rows(data: pl.DataFrame, spec: ModelSpecCommon) -> WeightExclusion:
+    """Remove the rows whose declared weight is exactly 0.0, after refusing a Boolean weight
+    column; refuse nothing else.
+
+    For the diagnostic entry points (a backtest and each arm's diagnostics), which describe a fit
+    that has already been accepted. A frame without the weight column is passed through, as
+    `diagnostics._weights` always treated one. The mask is `== 0.0` — never `<= 0`, never a
+    tolerance, never a null test. A Boolean column is a `PredictionError`, the class each of
+    their callers maps by code.
+    """
+    from pricing_core.modelling.predict import PredictionError
+
+    refuse_a_boolean_weight(data, spec, PredictionError, what="this data")
     if spec.weight.kind == "column" and str(spec.weight.column) in data.columns:
         weights = _weights(data, spec)
         assert weights is not None
@@ -212,6 +239,10 @@ def require_usable_weights(
     `error` is the calling arm's own fit-error class (`GlmFitError`, `GbmFitError`,
     `EbmFitError`), so the platform's handler maps the one code whichever arm raised it.
     """
+    refuse_a_boolean_weight(
+        data, spec, lambda code, message: error(code, f"{message} Nothing was estimated."),
+        what=what,
+    )
     weights = _weights(data, spec)
     if weights is None:
         return _exclude(data, np.ones(data.height, dtype=np.bool_), spec)

@@ -38,6 +38,7 @@ from model_schema.rating import RatingVersion
 from model_schema.refs import ArtifactRef
 from pricing_core.modelling import perils as modelling_perils
 from pricing_core.modelling.perils import PerilPrediction, assemble_risk_premium
+from pricing_core.rating import runtime
 from pricing_core.rating.compile import Bundle, ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import MODEL_CALL_ERROR_KEY, load_bundle
 
@@ -256,23 +257,112 @@ async def test_an_invalid_structure_payload_is_refused_at_compile_coded_and_inpu
     assert sentinel not in message
 
 
-@pytest.mark.req("FR-189")
-async def test_a_separate_model_large_loss_is_refused_at_compile() -> None:
-    """Item 9 (DP-A3-2 (a)): `LOSS_TREATMENT_UNIMPLEMENTED` naming structure and peril."""
+AD_EXCESS = "model:ad-excess@1"
+ATTACH = 100000
+EXPOSURE = "exposure_years"
+_SEPARATE_EVIDENCE = {"sha256": "b" * 64, "bytes": 10, "media_type": "application/json"}
+LOG_EXPOSURE = {"kind": "log_column", "column": EXPOSURE}
+
+
+def _separate_structure() -> dict[str, Any]:
+    """The structure with its `AD` peril priced `separate_model`: the severity stopped at the
+    attachment, the layer above it priced by `AD_EXCESS` (FR-189)."""
     structure = _structure_payload()
-    ad = structure["perils"][0]
-    ad["large_loss"] = {
+    structure["perils"][0]["large_loss"] = {
         "kind": "separate_model",
-        "excess_model": "model:ad-excess@1",
-        "attachment_minor": 100000,
-        "evidence_blob": {"sha256": "b" * 64, "bytes": 10, "media_type": "application/json"},
+        "excess_model": AD_EXCESS,
+        "attachment_minor": ATTACH,
+        "evidence_blob": _SEPARATE_EVIDENCE,
     }
-    resolver = _resolver(structure=structure)
-    with pytest.raises(ValueError, match="LOSS_TREATMENT_UNIMPLEMENTED") as caught:
-        await compile_bundle(_peril_version(), resolver)
-    message = str(caught.value)
-    assert STRUCTURE in message
-    assert "AD" in message
+    return structure
+
+
+def _separate_payloads(
+    *, frequency_offset: dict[str, str] | None = None, excess_weight: str = EXPOSURE
+) -> dict[str, Any]:
+    """Every component of `_separate_structure`, each declaring what its role requires: the
+    frequency model a `log_column` offset on the exposure, the severity a `capped` treatment at
+    the attachment, and the excess model `burning_cost` weighted by the exposure, no offset."""
+    offset = frequency_offset or LOG_EXPOSURE
+    payloads = {ref: _gbm_model_payload(BOOSTERS[ref]) for ref in COMPONENTS}
+    payloads[AD_EXCESS] = _gbm_model_payload(BOOSTERS[WS_BC])
+    payloads[AD_FREQ]["spec"] = {"response": "claim_count", "offset": offset}
+    payloads[AD_FREQ]["fit_result"]["base_margin"] = offset
+    payloads[AD_SEV]["spec"] = {
+        "response": "claim_severity",
+        "loss_treatment": {
+            "kind": "capped", "cap_minor": ATTACH, "restoration_loading": 1.1,
+            "evidence_blob": _SEPARATE_EVIDENCE,
+        },
+    }
+    payloads[AD_EXCESS]["spec"] = {
+        "response": "burning_cost",
+        "weight": {"kind": "column", "column": excess_weight},
+        "offset": {"kind": "none"},
+        "loss_treatment": {
+            "kind": "excess", "attachment_minor": ATTACH, "evidence_blob": _SEPARATE_EVIDENCE,
+        },
+    }
+    return payloads
+
+
+def _separate_algorithm(exposure_input: str | None = EXPOSURE) -> dict[str, Any]:
+    """`_scoring_algorithm` with the quote's exposure as an input, mapped under the graph name
+    `exposure_input` to the frequency model's offset column; `None` leaves it out."""
+    algorithm = _scoring_algorithm()
+    if exposure_input is None:
+        return algorithm
+    algorithm["input_contract"].append(
+        {"name": exposure_input, "type": "decimal", "nullable": False}
+    )
+    algorithm["steps"].insert(1, {
+        "step_id": "s_exposure", "type": "input", "label": "Exposure",
+        "input_name": exposure_input, "on_missing": "error", "produces": exposure_input,
+    })
+    call = algorithm["steps"][2]
+    call["feature_map"][exposure_input] = EXPOSURE
+    call["consumes"].append(exposure_input)
+    return algorithm
+
+
+def _separate_resolver(
+    payloads: dict[str, Any] | None = None, *, algorithm: dict[str, Any] | None = None
+) -> _ScoringResolver:
+    resolver = _ScoringResolver(
+        structure=_separate_structure(), algorithm=algorithm or _separate_algorithm()
+    )
+    resolver._payloads.update(payloads or _separate_payloads())
+    return resolver
+
+
+#: The frozen quote of the `separate_model` composition (#1507): stubbed component predictions,
+#: so the figure is a hand sum. `WS` predicts 0, so the total is `AD`'s cost alone.
+_STUBBED = {AD_FREQ: 0.125, AD_SEV: 400.0, AD_EXCESS: 7.25, WS_BC: 0.0}
+
+
+@pytest.mark.req("FR-189", "FR-188")
+async def test_a_separate_model_peril_scores_its_base_plus_the_excess_rate_times_exposure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Was `test_a_separate_model_large_loss_is_refused_at_compile` (DP-A3-2 (a)); the rating
+    path now prices the treatment (FR-189). Frequency 0.125 times the capped severity 400, plus
+    the excess model's rate 7.25 per unit of exposure times the quote's exposure:
+    0.125 * 400 + 7.25 * 1 = 57.25, and at exposure 0.5, 50 + 3.625 = 53.625, unrounded. The
+    severity's restoration loading is not applied (the excess model replaces the restoration):
+    applied, the figure would be 62.25."""
+    monkeypatch.setattr(runtime, "_predict_model", lambda _s, ref, *_a: _STUBBED[ref])
+    bundle = await _bundle(_separate_resolver())
+    compiled = load_bundle(bundle)
+    for exposure, expected in ((1.0, Decimal("57.25")), (0.5, Decimal("53.625"))):
+        out = await compiled.decision.async_evaluate({"driver_age": 34, EXPOSURE: exposure})
+        result = out["result"]
+        assert MODEL_CALL_ERROR_KEY not in result, result
+        value = Decimal(repr(result["risk"]))
+        assert value == expected
+        restored = Decimal("0.125") * 400 * Decimal("1.1") + Decimal("7.25") * Decimal(
+            repr(exposure)
+        )
+        assert value != restored  # 62.25 at exposure 1: the loading must not be applied
 
 
 OBJECTIVE = "custom_objective:asym-loss@1"
@@ -520,6 +610,27 @@ async def test_the_decimal_composition_matches_assemble_risk_premium_within_the_
         modelling = Decimal(repr(float(frame["risk_premium"][0])))
         scored = Decimal(repr(await _risk(bundle, age)))
         assert abs(scored - modelling) <= TOLERANCE_QUANTUM
+
+
+#: Recorded at c77c4ca7, before the rating path priced `separate_model` (#1507): a structure with
+#: no `separate_model` peril scores to the digit as it did (`repr` of the `risk` float).
+_RECORDED = {
+    "none": (235.4903241329921, 235.4903241329921, 372.1302996950872),
+    "treated": (268.8253573702659, 268.8253573702659, 422.0573288406213),
+    "treated_glm": (401.8809091202303, 401.8809091202303, 451.568183736266),
+}
+
+
+@pytest.mark.req("FR-188", "FR-189")
+@pytest.mark.parametrize("name", list(_RECORDED))
+async def test_a_structure_without_a_separate_model_peril_scores_as_recorded(name: str) -> None:
+    resolver = {
+        "none": lambda: _ScoringResolver(structure=_structure_payload()),
+        "treated": lambda: _ScoringResolver(structure=_treated()),
+        "treated_glm": lambda: _ScoringResolver(structure=_treated(), glm=age_glm()),
+    }[name]()
+    bundle = await _bundle(resolver)
+    assert tuple([await _risk(bundle, age) for age in AGES]) == _RECORDED[name]
 
 
 _RATING_SRC = Path(__file__).resolve().parents[1] / "src" / "pricing_core" / "rating"
