@@ -145,14 +145,18 @@ async def predict_rows(
     offset_source = None
     if isinstance(spec, GlmSpec) and spec.offset.kind == "model":
         # The offset is the source model's linear predictor over these rows, which reads the
-        # source's own offset column (FR-116): its values are read here too, before the frame.
+        # source's own offset column and the Factor sources it takes as a number (FR-116):
+        # they are read here too, before the frame.
         offset_source = await model_service.resolve_offset_model(
             session,
             workspace_id=workspace_id,
             ref=str(spec.offset.offset_model_ref),
             caller_link=spec.link,
         )
-        _refuse_boolean_offset_values(rows, offset_source.spec)
+        _refuse_boolean_values(
+            rows, offset_source.spec, offset_source.fit, offset_source.factors,
+            offset_source.bandings,
+        )
     try:
         frame = pl.DataFrame(rows)
     except (TypeError, ValueError) as exc:
@@ -561,18 +565,10 @@ def _refuse_boolean_values(
     code of the readers. The detail names the column and the row index (and the Factor),
     never the value (NFR-499). A prediction reads no weight column, so a Boolean there changes
     no prediction. The work is bounded: at most `MAX_PREDICT_ROWS` rows, times the offset
-    column and the Factors the spec pins.
+    column and the Factors the spec pins. For a model offset it runs again on the source
+    model, whose linear predictor reads the same rows (FR-116).
     """
     _refuse_booleans(rows, _boolean_checks(spec, fit, factors, bandings))
-
-
-def _refuse_boolean_offset_values(rows: Sequence[Mapping[str, Any]], spec: Any) -> None:
-    """A Boolean in the offset column alone is refused before the rows become a frame.
-
-    For a model offset this reads the source model's offset column, which the source's linear
-    predictor reads (FR-116); the source model's Factor sources are not read here.
-    """
-    _refuse_booleans(rows, _offset_checks(spec))
 
 
 def _refuse_booleans(
