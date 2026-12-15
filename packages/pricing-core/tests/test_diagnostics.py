@@ -180,6 +180,60 @@ def test_actual_versus_expected_is_reported_for_every_level() -> None:
         assert cell.ci_95[0] < cell.ae < cell.ci_95[1]
 
 
+def _reduced_fits_refused(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """Every `fit_glm` from here on is refused with `code`. The full fit is made before, so
+    only the type-III block's fits without each factor reach the refusal."""
+    from pricing_core.modelling import glm as glm_module
+    from pricing_core.modelling.glm import GlmFitError
+
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise GlmFitError(code, f"planted {code}")
+
+    monkeypatch.setattr(glm_module, "fit_glm", refuse)
+
+
+@pytest.mark.req("FR-172")
+def test_a_reduced_fit_that_did_not_converge_is_recorded_as_an_omission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-172 as amended 2026-12-14: a fit without the factor that FR-115 refuses as not
+    converged gives no deviance to compare, so the factor has no test and the omission says
+    why, rather than the factor leaving the block unseen."""
+    from model_schema import TypeIIIOmissionReason
+
+    frame = _book()
+    factors = [_factor("area"), _factor("noise")]
+    fit, spec = _fitted(frame[:4500], factors)
+    _reduced_fits_refused(monkeypatch, "GLM_DID_NOT_CONVERGE")
+    result = compute_diagnostics(
+        fit, spec, factors, train=frame[:4500], holdout=frame[4500:]
+    )
+    assert result.glm is not None
+    assert result.glm.type_iii_tests == ()
+    assert {(o.factor, o.reason) for o in result.glm.type_iii_omitted} == {
+        ("area", TypeIIIOmissionReason.REDUCED_FIT_DID_NOT_CONVERGE),
+        ("noise", TypeIIIOmissionReason.REDUCED_FIT_DID_NOT_CONVERGE),
+    }
+
+
+@pytest.mark.req("FR-172")
+def test_a_reduced_fit_refused_for_its_thread_pool_refuses_the_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-172 as amended 2026-12-14: a pool that cannot be known is a fault of the host, not of
+    the reduced design, so the diagnostics are refused with its code rather than the factor's
+    test quietly left out."""
+    from pricing_core.modelling.glm import GlmFitError
+
+    frame = _book()
+    factors = [_factor("area"), _factor("noise")]
+    fit, spec = _fitted(frame[:4500], factors)
+    _reduced_fits_refused(monkeypatch, "GLM_THREAD_POOL_UNSETTABLE")
+    with pytest.raises(GlmFitError) as refused:
+        compute_diagnostics(fit, spec, factors, train=frame[:4500], holdout=frame[4500:])
+    assert refused.value.code == "GLM_THREAD_POOL_UNSETTABLE"
+
+
 @pytest.mark.req("FR-172")
 def test_the_type_iii_test_separates_a_real_factor_from_noise() -> None:
     """The test that stops the p-value being decoration.
