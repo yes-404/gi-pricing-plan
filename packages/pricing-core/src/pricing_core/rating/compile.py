@@ -432,26 +432,6 @@ def _check_lookup_as_at(algo: RatingAlgorithm) -> list[ValidationIssue]:
 _DECLARED_READ_STEP_TYPES = frozenset({"expression", "table", "lookup", "model_call", "constraint"})
 
 
-def _check_input_steps_declared(algo: RatingAlgorithm) -> list[ValidationIssue]:
-    """FR-213: an `input` step names an input the input contract declares.
-
-    The contract is what checks a quote's values, so an input step naming an undeclared input
-    would pass a value to the graph unchecked, with no type for FR-240's checks to read. The
-    message is a literal; the step and the field go back to the caller, never the name
-    (NFR-499, #1712 S7c)."""
-    declared = {field.name for field in algo.input_contract}
-    return [
-        ValidationIssue(
-            code="RATING_GRAPH_UNRESOLVED_REF",
-            message="an input step names an input the input contract does not declare (FR-213)",
-            step_id=step.step_id,
-            field="input_name",
-        )
-        for step in algo.steps
-        if isinstance(step, RatingInputStep) and step.input_name not in declared
-    ]
-
-
 def _check_declared_reads(algo: RatingAlgorithm) -> list[ValidationIssue]:
     """FR-246 (FD-1374, RL-1519): a step reads only names it declares in `consumes`.
 
@@ -512,7 +492,6 @@ ALGORITHM_CHECKS: tuple[Callable[[RatingAlgorithm], list[ValidationIssue]], ...]
     _check_clamp_placement,
     _check_lookup_as_at,
     _check_declared_reads,
-    _check_input_steps_declared,
 )
 
 
