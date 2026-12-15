@@ -936,8 +936,8 @@ async def _roles_of(
     resource: rbac.ResourceRef | None,
 ) -> set[str]:
     """The roles the principal holds for `resource`: an assignment counts where its scope
-    covers it (`rbac._covers`), and not when it is revoked or expired."""
-    now = datetime.now(UTC)
+    covers it (`rbac._covers`), and only while it is live: `rbac._live`, the transaction's time,
+    the rule the permission read and the duplicate rule use (FR-345)."""
     rows = (
         await session.execute(
             select(RoleAssignmentRow, RoleRow)
@@ -950,16 +950,11 @@ async def _roles_of(
             .where(
                 RoleAssignmentRow.workspace_id == workspace_id,
                 RoleAssignmentRow.principal_id == principal.id,
-                RoleAssignmentRow.revoked_at.is_(None),
+                rbac._live(),
             )
         )
     ).all()
-    return {
-        role.slug
-        for assignment, role in rows
-        if (assignment.expires_at is None or assignment.expires_at > now)
-        and rbac._covers(assignment, resource)
-    }
+    return {role.slug for assignment, role in rows if rbac._covers(assignment, resource)}
 
 
 def to_approval_request(

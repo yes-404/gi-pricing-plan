@@ -405,9 +405,8 @@ def _findings(bundle: Bundle) -> tuple[int, set[str], set[str], set[str]]:
         ]
         fitted = {slug: {e.level for e in levels} for slug, levels in fit.relativities.items()}
         # scored = a model_call names it, or a scorer the runtime builds reads it as its offset
-        # The excess model (large_loss.excess_model, separate_model) is not examined here: compile
-        # refuses it (LOSS_TREATMENT_UNIMPLEMENTED), so no stored bundle holds one. When #1507
-        # implements it, the sweep must count it as a scored model.
+        # The excess model of a separate_model peril is one of the structure's components
+        # (peril_model_refs, FR-189), so step_model_refs lists it and it is counted as scored.
         scoring = [
             (graph, scored_by, call)
             for graph, scored_by, call in calls
