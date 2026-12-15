@@ -21,13 +21,15 @@ Three rules shape the design:
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,8 +62,11 @@ __all__ = [
     "has_permission",
     "holds_anywhere",
     "list_roles",
+    "refuse_self_grant",
+    "refuse_service_account",
     "require_permission",
     "seed_builtin_roles",
+    "store_role_assignment",
 ]
 
 _log = get_logger("app.rbac")
@@ -71,11 +76,12 @@ _log = get_logger("app.rbac")
 MAX_BREAK_GLASS_HOURS = 8
 
 #: The permissions the platform checks with an Environment as the resource: promoting a
-#: deployment (`deployments.py`) and configuring shadow scoring (`shadow.py`). Those routes load
-#: the Environment before they check the permission, so an unknown slug is "not found" for every
-#: caller; that is sound only while every role holding one of these also holds `settings:read`,
-#: under which the Environments can be listed (FR-343). `create_role` holds custom roles to it,
-#: and a test holds this set equal to what the routes check (decided 2026-12-11).
+#: deployment (`deployments.py`) and configuring shadow scoring (`shadow.py`). Every role holding
+#: one of these also holds `settings:read`, under which the Environments can be listed: a role
+#: that can write to an Environment can see the Environments it writes to. `create_role` holds
+#: custom roles to it, and a test holds this set equal to what the routes check (FR-344, decided
+#: 2026-12-11). It is a role-design guard, no longer FR-343's condition for answering "not
+#: found" before the permission check, which rests on membership since 2026-12-14.
 ENVIRONMENT_SCOPED_WRITES: frozenset[Permission] = frozenset(
     {Permission.DEPLOYMENT_PROMOTE, Permission.ADMIN_MANAGE_SETTINGS}
 )
@@ -184,6 +190,17 @@ async def seed_builtin_roles(session: AsyncSession, workspace_id: UUID) -> list[
     return created
 
 
+def _live() -> ColumnElement[bool]:
+    """A role assignment is live when it is not revoked and its expiry, if any, is after the
+    transaction's time (FR-345, FR-349). `now()` is the time the transaction's rows and events
+    are stamped with, so the permission read, the duplicate rule and the writers read one clock:
+    an assignment expiring exactly at that time is not live."""
+    return and_(
+        RoleAssignmentRow.revoked_at.is_(None),
+        or_(RoleAssignmentRow.expires_at.is_(None), RoleAssignmentRow.expires_at > func.now()),
+    )
+
+
 async def effective_permissions(
     session: AsyncSession,
     *,
@@ -222,7 +239,6 @@ async def effective_permissions(
         # credential's own grants count.
         return frozenset(Permission(p) for p in credential_permissions)
 
-    now = datetime.now(UTC)
     rows = (
         await session.execute(
             select(RoleAssignmentRow, RoleRow)
@@ -235,15 +251,13 @@ async def effective_permissions(
             .where(
                 RoleAssignmentRow.workspace_id == workspace_id,
                 RoleAssignmentRow.principal_id == principal.id,
-                RoleAssignmentRow.revoked_at.is_(None),
+                _live(),
             )
         )
     ).all()
 
     granted: set[Permission] = set()
     for assignment, role in rows:
-        if assignment.expires_at is not None and assignment.expires_at <= now:
-            continue  # an expired grant is not a grant (FR-349)
         if not _covers(assignment, resource):
             continue
         granted |= {Permission(p) for p in role.permissions}
@@ -289,7 +303,6 @@ async def holds_anywhere(
     if principal.id is None or principal.kind is ActorKind.SERVICE_ACCOUNT:
         return False  # a Service Account holds no role (FR-347, FR-389)
 
-    now = datetime.now(UTC)
     rows = (
         await session.execute(
             select(RoleAssignmentRow, RoleRow)
@@ -302,15 +315,11 @@ async def holds_anywhere(
             .where(
                 RoleAssignmentRow.workspace_id == workspace_id,
                 RoleAssignmentRow.principal_id == principal.id,
-                RoleAssignmentRow.revoked_at.is_(None),
+                _live(),
             )
         )
     ).all()
-    return any(
-        permission.value in role.permissions
-        and (assignment.expires_at is None or assignment.expires_at > now)
-        for assignment, role in rows
-    )
+    return any(permission.value in role.permissions for _assignment, role in rows)
 
 
 async def has_permission(
@@ -438,7 +447,7 @@ async def create_role(
         raise _invalid(
             "permissions",
             "An Environment write needs settings:read",
-            f"a role listing {', '.join(writes)} also lists settings:read (FR-343)",
+            f"a role listing {', '.join(writes)} also lists settings:read (FR-344)",
         )
     if slug in BUILTIN_ROLES:
         raise _role_already_exists(slug)
@@ -511,6 +520,179 @@ def _role_already_exists(slug: str) -> PlatformError:
     )
 
 
+def refuse_self_grant(granter: Principal, principal_id: UUID) -> None:
+    """Refuse a grant whose grantee is the granter itself (FR-348).
+
+    Compares ids only, never `principal_kind`: `effective_permissions` selects assignments by
+    `principal_id` alone, so a kind-aware check could be bypassed by passing a different kind
+    with the granter's own id (or a Service Account's id).
+    """
+    if principal_id == granter.id:
+        raise PlatformError(
+            "PERMISSION_DENIED",
+            "Cannot grant a role to yourself",
+            403,
+            "A principal cannot grant a role to itself (FR-348).",
+        )
+
+
+async def refuse_service_account(session: AsyncSession, principal_id: UUID) -> None:
+    """Refuse a grant whose grantee is a Service Account (FR-347, FR-389).
+
+    The grantee is looked up by id, whatever `principal_kind` says (assignments resolve by id
+    alone), and in any workspace, so the answer is the same for an account of this workspace and
+    one of another. Reads only; a refusal writes nothing.
+    """
+    is_service_account = (
+        await session.execute(
+            select(ServiceAccountRow.id).where(ServiceAccountRow.id == principal_id)
+        )
+    ).first() is not None
+    if is_service_account:
+        raise PlatformError(
+            "PERMISSION_DENIED",
+            "Cannot grant a role to a service account",
+            403,
+            "A service account is never granted a role (FR-347, FR-389).",
+        )
+
+
+#: Namespace of the role-assignment advisory lock, distinct from the audit chain's
+#: (`0x47495041`), the blob digests' (`0x47495042`) and the dataset versions' (`0x47495044`).
+_ASSIGNMENT_LOCK_NAMESPACE = 0x4749_5052  # "GIPR"
+
+
+def _assignment_lock_key(
+    workspace_id: UUID,
+    principal_id: UUID,
+    role_id: UUID,
+    scope_type: ScopeType,
+    scope_id: UUID | None,
+) -> int:
+    """Map an assignment's identity to a signed 32-bit advisory-lock key.
+
+    The first four bytes of a BLAKE2b digest over the identity's string forms. A collision costs
+    contention between two unrelated assignments, never correctness: the lock only serialises
+    the live-duplicate read and the insert that follows it.
+    """
+    identity = "|".join(
+        (
+            str(workspace_id),
+            str(principal_id),
+            str(role_id),
+            scope_type.value,
+            "" if scope_id is None else str(scope_id),
+        )
+    )
+    digest = hashlib.blake2b(identity.encode("utf-8"), digest_size=4).digest()
+    return int.from_bytes(digest, "big", signed=True)
+
+
+async def _lock_assignment(
+    session: AsyncSession,
+    workspace_id: UUID,
+    principal_id: UUID,
+    role_id: UUID,
+    scope_type: ScopeType,
+    scope_id: UUID | None,
+) -> None:
+    """Serialise writers of one assignment identity.
+
+    Transaction-scoped, so it releases on commit or rollback without an explicit unlock: an
+    unlock that a failure path could skip would block every later grant of the same identity.
+    """
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(:ns, :key)").bindparams(
+            ns=_ASSIGNMENT_LOCK_NAMESPACE,
+            key=_assignment_lock_key(workspace_id, principal_id, role_id, scope_type, scope_id),
+        )
+    )
+
+
+def _already_assigned() -> PlatformError:
+    return PlatformError(
+        "ROLE_ALREADY_ASSIGNED",
+        "This role is already assigned",
+        409,
+        "The principal already holds this role at this scope.",
+    )
+
+
+async def store_role_assignment(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    principal_kind: str,
+    principal_id: UUID,
+    role_id: UUID,
+    scope_type: ScopeType,
+    scope_id: UUID | None,
+    granted_by: UUID | None,
+    expires_at: datetime | ColumnElement[Any] | None = None,
+    reason: str | None = None,
+    break_glass: bool = False,
+) -> RoleAssignmentRow:
+    """The one writer of a role assignment (FR-345, #1980).
+
+    No two identical live assignments: the same workspace, principal, role, scope kind and
+    scope id are never both live. The rule is held here, in one place, and a census test fails
+    if any other code inserts the row:
+
+    1. a transaction-scoped advisory lock on the assignment's identity, so two concurrent
+       writers of the same identity are serialised and the second reads the first's row;
+    2. for an ordinary grant, the live-duplicate read: an identical row with `break_glass`
+       false that is live at the transaction's time (`_live`, the one fragment the permission
+       read uses too) refuses the write with 409 `ROLE_ALREADY_ASSIGNED`, naming nothing the
+       caller did not send;
+    3. the insert, flushed.
+
+    The rule is between ordinary assignments (FR-345): an emergency grant (`break_glass` true)
+    takes the lock and makes no duplicate check, and a live emergency grant does not block an
+    ordinary one. The emergency grant's own rule (`BREAK_GLASS_ALREADY_ACTIVE`, #1980) is a
+    separate change.
+
+    `expires_at` is a timestamp or a SQL expression (an emergency grant's expiry is computed by
+    the database in the insert). Every refusal the caller owes (permission, self-grant,
+    Service Account, membership, role lookup) is made before this is called.
+    """
+    await _lock_assignment(session, workspace_id, principal_id, role_id, scope_type, scope_id)
+
+    if not break_glass:
+        duplicate = (
+            await session.execute(
+                select(RoleAssignmentRow.id)
+                .where(
+                    RoleAssignmentRow.workspace_id == workspace_id,
+                    RoleAssignmentRow.principal_id == principal_id,
+                    RoleAssignmentRow.role_id == role_id,
+                    RoleAssignmentRow.scope_type == scope_type.value,
+                    RoleAssignmentRow.scope_id.is_not_distinct_from(scope_id),
+                    RoleAssignmentRow.break_glass.is_(False),
+                    _live(),
+                )
+                .limit(1)
+            )
+        ).first()
+        if duplicate is not None:
+            raise _already_assigned()
+
+    assignment = RoleAssignmentRow(
+        workspace_id=workspace_id,
+        principal_kind=principal_kind,
+        principal_id=principal_id,
+        role_id=role_id,
+        scope_type=scope_type.value,
+        scope_id=scope_id,
+        granted_by=granted_by,
+        expires_at=expires_at,
+        reason=reason,
+        break_glass=break_glass,
+    )
+    session.add(assignment)
+    await session.flush()
+    return assignment
+
+
 async def grant_role(
     session: AsyncSession,
     *,
@@ -536,17 +718,8 @@ async def grant_role(
         permission=Permission.ADMIN_MANAGE_ROLES,
     )
 
-    # Compare ids only, never `principal_kind`: `effective_permissions` selects assignments
-    # by `principal_id` alone, so a kind-aware check could be bypassed by passing a
-    # different kind with the granter's own id (or a Service Account's id). Before the role
-    # lookup, so a self-grant of an unknown role answers 403, not 404.
-    if principal_id == granter.id:
-        raise PlatformError(
-            "PERMISSION_DENIED",
-            "Cannot grant a role to yourself",
-            403,
-            "A principal cannot grant a role to itself (FR-348).",
-        )
+    # Before the role lookup, so a self-grant of an unknown role answers 403, not 404.
+    refuse_self_grant(granter, principal_id)
 
     role = (
         await session.execute(
@@ -560,33 +733,19 @@ async def grant_role(
             "NOT_FOUND", "Role not found", 404, f"No role {role_slug!r} in this workspace."
         )
 
-    # FR-347 and FR-389: a Service Account is never granted a role. The grantee is looked up
-    # by id, whatever `principal_kind` says (assignments resolve by id alone), and in any
-    # workspace; refused before any insert and before the audit record.
-    is_service_account = (
-        await session.execute(
-            select(ServiceAccountRow.id).where(ServiceAccountRow.id == principal_id)
-        )
-    ).first() is not None
-    if is_service_account:
-        raise PlatformError(
-            "PERMISSION_DENIED",
-            "Cannot grant a role to a service account",
-            403,
-            "A service account is never granted a role (FR-347, FR-389).",
-        )
+    # Refused before any insert and before the audit record.
+    await refuse_service_account(session, principal_id)
 
-    assignment = RoleAssignmentRow(
+    assignment = await store_role_assignment(
+        session,
         workspace_id=workspace_id,
         principal_kind=principal_kind,
         principal_id=principal_id,
         role_id=role.id,
-        scope_type=scope_type.value,
+        scope_type=scope_type,
         scope_id=scope_id,
         granted_by=granter.id,
     )
-    session.add(assignment)
-    await session.flush()
 
     await audit.record(
         session,
@@ -662,19 +821,19 @@ async def grant_break_glass(
     # The database computes the expiry from the same `now()` as `created_at`, in the same
     # insert (ADR-2196): an expiry read from this process's clock is later than the transaction's
     # start, and a grant of the longest window would then exceed the database's bound.
-    assignment = RoleAssignmentRow(
+    assignment = await store_role_assignment(
+        session,
         workspace_id=workspace_id,
         principal_kind="user",
         principal_id=principal_id,
         role_id=role.id,
-        scope_type=ScopeType.WORKSPACE.value,
+        scope_type=ScopeType.WORKSPACE,
+        scope_id=None,
         granted_by=granter.id,
         expires_at=func.now() + timedelta(hours=hours),
         reason=reason,
         break_glass=True,
     )
-    session.add(assignment)
-    await session.flush()
     await session.refresh(assignment, ["expires_at"])
     expires_at = assignment.expires_at
     assert expires_at is not None  # the insert above set it
