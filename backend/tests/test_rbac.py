@@ -999,7 +999,6 @@ def _fields(error: PlatformError) -> list[str]:
     return [field_error.field for field_error in error.errors]
 
 
-@pytest.mark.req("FR-343")
 @pytest.mark.req("FR-344")
 @pytest.mark.parametrize(
     "write", [Permission.DEPLOYMENT_PROMOTE, Permission.ADMIN_MANAGE_SETTINGS], ids=str
@@ -1007,10 +1006,9 @@ def _fields(error: PlatformError) -> list[str]:
 async def test_a_role_with_an_environment_write_and_no_settings_read_is_refused(
     database: Database, workspace_id, write: Permission
 ) -> None:
-    """**Negative.** An Environment route answers "not found" before it checks the permission,
-    which is sound only while every role that can write to an Environment can also list them
-    (FR-343). A role that would break that is refused with 422 naming `permissions`, and nothing
-    is stored; the same role with `settings:read` is the control."""
+    """**Negative.** A role that can write to an Environment can also list them (FR-344): a
+    custom role holding an Environment write without `settings:read` is refused with 422 naming
+    `permissions`, and nothing is stored; the same role with `settings:read` is the control."""
     admin = _user()
     await _assign(database, workspace_id, admin, "admin")
     slug = f"env_writer_{new_uuid7().hex[-6:]}"
@@ -1026,6 +1024,20 @@ async def test_a_role_with_an_environment_write_and_no_settings_read_is_refused(
     assert (len(roles), len(events)) == (1, 1)
 
 
+#: Functions that name a scope kind as data, not as the resource of a permission check: a mention
+#: of `ScopeType.ENVIRONMENT` inside one is not a stray to `_environment_checks`. Keyed (module,
+#: function), each with its reason. Separate from `NOT_A_PERMISSION_CHECK`, which lists functions
+#: that build a resource; a function here builds none.
+#: `test_every_scope_kind_as_data_entry_names_a_function_that_checks_no_permission` holds each
+#: entry to a function that exists and makes no permission check, and fails on a stale entry.
+SCOPE_KIND_AS_DATA: dict[tuple[str, str], str] = {
+    ("app.api.role_assignments", "_scope_exists"): (
+        "the scope-existence lookup of `POST /api/v1/role-assignments` (FR-345): the target of "
+        "an assignment, read to refuse one that names nothing, not a resource any check reads"
+    ),
+}
+
+
 def _environment_checks() -> tuple[set[str], list[str]]:
     """Every permission checked with an Environment as its resource in the application's source,
     and every mention of `ScopeType.ENVIRONMENT` that is not inside such a check.
@@ -1035,7 +1047,9 @@ def _environment_checks() -> tuple[set[str], list[str]]:
     check reads. Today that is `approvals.approval_resource`, whose Environment scopes the
     approver-role lookup of FR-345, while `approval:decide` is checked workspace-wide with no
     resource. `test_the_approval_resource_reaches_only_the_role_lookup` (test_approval_scope.py)
-    holds that true. The exemption is by function, never by line."""
+    holds that true. A mention inside a function of `SCOPE_KIND_AS_DATA` is not a stray either:
+    such a function names the scope kind as data and checks no permission. The exemption is by
+    function, never by line."""
     root = Path(rbac.__file__).resolve().parents[1]
     checked: set[str] = set()
     stray: list[str] = []
@@ -1046,7 +1060,10 @@ def _environment_checks() -> tuple[set[str], list[str]]:
         for node in ast.walk(tree):
             if (
                 isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-                and (module, node.name) in NOT_A_PERMISSION_CHECK
+                and (
+                    (module, node.name) in NOT_A_PERMISSION_CHECK
+                    or (module, node.name) in SCOPE_KIND_AS_DATA
+                )
             ):
                 inside.update(id(inner) for inner in ast.walk(node))
         for node in ast.walk(tree):
@@ -1078,7 +1095,7 @@ def _environment_checks() -> tuple[set[str], list[str]]:
     return checked, stray
 
 
-@pytest.mark.req("FR-343")
+@pytest.mark.req("FR-344")
 def test_every_environment_check_uses_a_permission_in_the_environment_set() -> None:
     """The set the writer refuses by is the set the routes check: every permission check that
     passes an Environment resource names a permission in `ENVIRONMENT_SCOPED_WRITES`, and the set
@@ -1090,7 +1107,51 @@ def test_every_environment_check_uses_a_permission_in_the_environment_set() -> N
     assert {Permission[name] for name in checked} == set(rbac.ENVIRONMENT_SCOPED_WRITES)
 
 
+def _functions_by_key() -> dict[tuple[str, str], list[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Every function in the application's source, keyed (module, name), as `_environment_checks`
+    keys them."""
+    root = Path(rbac.__file__).resolve().parents[1]
+    found: dict[tuple[str, str], list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text(), filename=str(path))
+        module = "app." + ".".join(path.relative_to(root).with_suffix("").parts)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                found.setdefault((module, node.name), []).append(node)
+    return found
+
+
 @pytest.mark.req("FR-343")
+def test_every_scope_kind_as_data_entry_names_a_function_that_checks_no_permission() -> None:
+    """`SCOPE_KIND_AS_DATA` is held, entry by entry: each names a function that exists in the
+    application's source (an entry matching nothing is stale, and would exempt whatever next
+    takes its name), that names `ScopeType.ENVIRONMENT` (otherwise it needs no exemption), and
+    that makes no call with a `permission` keyword or naming a permission check. Each carries a
+    reason."""
+    functions = _functions_by_key()
+    stale = sorted(key for key in SCOPE_KIND_AS_DATA if key not in functions)
+    assert stale == [], f"stale entries in SCOPE_KIND_AS_DATA: {stale}"
+    checks = {"require_permission", "has_permission", "requires", "effective_permissions"}
+    for key, reason in SCOPE_KIND_AS_DATA.items():
+        assert reason.strip(), key
+        nodes = [inner for function in functions[key] for inner in ast.walk(function)]
+        assert any(
+            isinstance(inner, ast.Attribute)
+            and inner.attr == "ENVIRONMENT"
+            and isinstance(inner.value, ast.Name)
+            and inner.value.id == "ScopeType"
+            for inner in nodes
+        ), f"{key} names no ScopeType.ENVIRONMENT: the entry exempts nothing"
+        calls = [inner for inner in nodes if isinstance(inner, ast.Call)]
+        assert not [c for c in calls if any(k.arg == "permission" for k in c.keywords)], key
+        called = {
+            c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", None)
+            for c in calls
+        }
+        assert not called & checks, f"{key} calls a permission check: {sorted(called & checks)}"
+
+
+@pytest.mark.req("FR-344")
 @pytest.mark.parametrize("slug", sorted(BUILTIN_ROLES))
 def test_every_built_in_role_holding_an_environment_write_holds_settings_read(slug: str) -> None:
     permissions = BUILTIN_ROLES[slug]

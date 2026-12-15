@@ -93,6 +93,56 @@ async def test_a_principal_with_no_role_reports_no_permissions(
     assert body["roles"] == []
 
 
+@pytest.mark.req("FR-345")
+async def test_me_lists_only_live_assignments(
+    client: TestClient, database, workspace_id, principal, grant
+) -> None:
+    """`roles` lists the principal's live assignments: not revoked and not expired, by
+    `rbac._live`, the rule the permission read uses (06 §5, dated 2026-12-14). An assignment
+    that expired an hour ago is in the table and is not listed; the permissions agree."""
+    from datetime import timedelta
+
+    from sqlalchemy import func, select
+
+    from app.db.models import RoleRow
+    from app.platform import rbac
+    from model_schema import ScopeType, new_uuid7
+
+    await grant("pricing_actuary")
+
+    async def approver(session):
+        return await session.scalar(
+            select(RoleRow.id).where(
+                RoleRow.workspace_id == workspace_id, RoleRow.slug == "approver"
+            )
+        )
+
+    role_id = await seed_as_owner(approver)
+    assert role_id is not None
+    async with database.unit_of_work() as session:
+        await rbac.store_role_assignment(
+            session,
+            workspace_id=workspace_id,
+            principal_kind="user",
+            principal_id=principal.id,
+            role_id=role_id,
+            scope_type=ScopeType.WORKSPACE,
+            scope_id=None,
+            granted_by=new_uuid7(),
+            expires_at=func.now() - timedelta(hours=1),
+        )
+
+    body = client.get(
+        "/api/v1/me",
+        headers={
+            DEV_PRINCIPAL_HEADER: str(principal.id),
+            "Workspace-Id": str(workspace_id),
+        },
+    ).json()
+    assert [r["role"] for r in body["roles"]] == ["pricing_actuary"]
+    assert "approval:decide" not in body["permissions"]
+
+
 @pytest.mark.req("FR-349")
 async def test_break_glass_is_visible_on_me(
     client: TestClient, owner_database, workspace_id, principal, grant, membership
