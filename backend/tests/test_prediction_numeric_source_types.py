@@ -14,9 +14,15 @@ import pytest
 from backend.tests.test_model_jobs import (
     _actuary,
     _dataset,
+    _factor,
     _spec,
     _split,
     _validated_version,
+)
+from backend.tests.test_model_offset_jobs import (
+    _residual_row,
+    _residual_spec,
+    _residual_version,
 )
 
 from app.errors import PlatformError
@@ -24,6 +30,7 @@ from app.platform import jobs as job_service
 from app.platform import modelling as model_service
 from app.platform import prediction as service
 from app.platform import transformations as transform_service
+from app.db.models import ModelRow
 from app.worker.tasks import execute_job
 from model_schema import (
     Banding,
@@ -114,3 +121,75 @@ async def test_a_boolean_among_numeric_source_values_is_refused_naming_its_row(
         [{"exposure_years": 1.0, SOURCE: 100_000}, {"exposure_years": 1.0, SOURCE: True}],
     )
     assert "row 1" in detail
+
+
+async def _residual_on(database, blob_store, workspace_id, actor, base_id: UUID) -> UUID:
+    """A residual GLM offset from `base_id` (FR-116), fitted on the residual book, which
+    carries `SOURCE` (every row 100000, the first band) as well as its own `resid_flag`."""
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _residual_version(database, blob_store, workspace_id, actor, dataset_id)
+    resid_flag = await _factor(
+        database, workspace_id, actor, dataset_id, "resid_flag", "resid_flag"
+    )
+    split = await _split(database, blob_store, workspace_id, actor, version_id)
+    async with database.session() as session:
+        base = await session.get(ModelRow, base_id)
+    assert base is not None
+    residual_id, job = await _residual_row(
+        database, blob_store, workspace_id, actor,
+        _residual_spec(
+            version_id, resid_flag, split, ref=f"model:{base.model_family_slug}@{base.version}"
+        ),
+    )
+    assert await execute_job(database, job.id, blob_store) is JobStatus.SUCCEEDED
+    return residual_id  # type: ignore[return-value]
+
+
+@pytest.mark.req("FR-87", "FR-116")
+async def test_a_boolean_among_numbers_in_the_offset_models_banded_source_is_refused(
+    database, blob_store, workspace_id
+) -> None:
+    """A model offset (FR-116): the offset is the source model's linear predictor over these
+    rows, and the source reads `SOURCE` through a column Banding. One Boolean among numbers
+    there is refused before the frame is built, naming the column and the row."""
+    actor, base_id = await _fitted_banded_glm(database, blob_store, workspace_id)
+    residual_id = await _residual_on(database, blob_store, workspace_id, actor, base_id)
+    async with database.session() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.predict_rows(
+                session, workspace_id=workspace_id, actor=actor, model_id=residual_id,
+                rows=[
+                    {"exposure_years": 1.0, "resid_flag": 0.0, SOURCE: 100_000},
+                    {"exposure_years": 1.0, "resid_flag": 1.0, SOURCE: True},
+                ],
+                blob_store=blob_store,
+            )
+    detail = refused.value.detail or ""
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
+    assert refused.value.status_code == 409
+    assert SOURCE in detail
+    assert "row 1" in detail
+    assert re.search(r"(?<![\w.-])true(?![\w.])", detail, re.IGNORECASE) is None
+
+
+@pytest.mark.req("FR-87", "FR-116")
+async def test_an_offset_model_reading_no_number_scores_beside_a_boolean_it_does_not_read(
+    database, blob_store, workspace_id
+) -> None:
+    """The source model reads `SOURCE` as a number; the residual model reads `resid_flag`. A
+    Boolean column neither reads, beside numbers in both, scores: only a column a model takes
+    as a number is read for a Boolean, so the widened pre-read refuses nothing else."""
+    actor, base_id = await _fitted_banded_glm(database, blob_store, workspace_id)
+    residual_id = await _residual_on(database, blob_store, workspace_id, actor, base_id)
+    async with database.session() as session:
+        prediction = await service.predict_rows(
+            session, workspace_id=workspace_id, actor=actor, model_id=residual_id,
+            rows=[
+                {"exposure_years": 1.0, "resid_flag": 0.0, SOURCE: 100_000, "note": True},
+                {"exposure_years": 1.0, "resid_flag": 1.0, SOURCE: 200_000, "note": False},
+            ],
+            blob_store=blob_store,
+        )
+    low, high = prediction.rows
+    assert low.expected > 0
+    assert high.expected > 0

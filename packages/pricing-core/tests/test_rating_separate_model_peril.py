@@ -26,6 +26,7 @@ from test_rating_peril_scoring import (
     AD_FREQ,
     AD_SEV,
     BOOSTERS,
+    COMPONENTS,
     EXPOSURE,
     STRUCTURE,
     WS_BC,
@@ -399,6 +400,25 @@ async def test_an_excess_model_input_the_feature_map_misses_is_refused_at_compil
     message = await _refused(_separate_resolver(payloads), "MODEL_CALL_FEATURE_MAP_INVALID")
     assert "excess_model" in message
     assert "vehicle_age" in message
+
+
+@pytest.mark.req("FR-87", "FR-240")
+async def test_a_bool_input_fed_to_a_number_only_the_excess_model_reads_is_refused_at_compile(
+) -> None:
+    """The type check runs on each component model, the excess model included (FR-240): the
+    other components read `age_years` as a category, so only the excess model takes it as a
+    number, and a `bool` graph input fed to it is refused naming that model."""
+    payloads = _separate_payloads()
+    for ref in COMPONENTS:
+        payloads[ref]["fit_result"]["categorical_maps"] = {"age_years": {"20": 0}}
+    algorithm = _separate_algorithm()
+    algorithm["input_contract"][0] = {"name": "driver_age", "type": "bool", "nullable": False}
+    message = await _refused(
+        _separate_resolver(payloads, algorithm=algorithm), "RATING_TYPE_MISMATCH"
+    )
+    assert "driver_age" in message
+    assert "age_years" in message
+    assert all(ref not in message for ref in COMPONENTS)
 
 
 @pytest.mark.req("FR-240", "NFR-491")
