@@ -658,6 +658,8 @@ APPROVAL_REQUEST_KEYS = frozenset(
         "withdrawn_reason",
         # FR-356 (#1495 slice 1): the evidence ids the request was submitted with.
         "evidence_ids",
+        # FR-385 (#1495 slice 2): the expedited marker; the reason is not a request field.
+        "expedited",
     }
 )
 

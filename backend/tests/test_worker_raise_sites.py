@@ -167,10 +167,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         frozenset({"row.status.value", "to_status.value"}),
         "two Job status names",
     ),
-    ("backend/src/app/platform/prediction.py", "_refuse_boolean_offset_values", _DYNAMIC): (
-        frozenset({"column", "index"}),
-        "the offset column the model spec names (configuration, not a quote input) and the row's"
-        " position in the request; never the row's value",
+    ("backend/src/app/platform/prediction.py", "_refuse_booleans", _DYNAMIC): (
+        frozenset({"column", "index", "reader"}),
+        "the offset column or a Factor's source column the model spec names (configuration, not"
+        " a quote input), the row's position in the request, and a fixed reason naming the"
+        " Factor's slug; never the row's value",
     ),
     ("backend/src/app/platform/prediction.py", "_unscoreable", _DYNAMIC): (
         frozenset({"str(exc)"}),

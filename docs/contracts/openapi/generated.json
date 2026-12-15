@@ -490,10 +490,41 @@
         "title": "ApprovalDecision",
         "type": "object"
       },
+      "ApprovalException": {
+        "additionalProperties": false,
+        "description": "One entry of the exception log, `GET /api/v1/approval-exceptions` (`06` FR-385): an\nexpedited request, whatever its status, with the reason it was submitted under.",
+        "properties": {
+          "expedited_reason": {
+            "maxLength": 2000,
+            "title": "Expedited Reason",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/ApprovalRequest"
+          }
+        },
+        "required": [
+          "request",
+          "expedited_reason"
+        ],
+        "title": "ApprovalException",
+        "type": "object"
+      },
       "ApprovalPolicy": {
         "additionalProperties": false,
         "description": "A workspace's approval policy (FR-354).",
         "properties": {
+          "expedited": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpeditedPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "FR-385: the approver count an expedited request needs, at most the entry's. Absent, no expedited request is accepted; the default policy carries none."
+          },
           "policies": {
             "default": [],
             "items": {
@@ -657,6 +688,11 @@
             "title": "Evidence Ids",
             "type": "array"
           },
+          "expedited": {
+            "default": false,
+            "title": "Expedited",
+            "type": "boolean"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -754,6 +790,25 @@
               }
             ],
             "title": "Environment"
+          },
+          "expedited": {
+            "default": false,
+            "description": "FR-385: an emergency change, under the policy's reduced approver count.",
+            "title": "Expedited",
+            "type": "boolean"
+          },
+          "expedited_reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the change cannot wait, at most 2000 characters: required exactly when `expedited` is set, and shown only to a holder of `audit:read`.",
+            "title": "Expedited Reason"
           }
         },
         "required": [
@@ -1985,6 +2040,55 @@
         "title": "Body_preview_source_api_v1_sources__source_id__preview_post",
         "type": "object"
       },
+      "BreakGlassGranted": {
+        "additionalProperties": false,
+        "properties": {
+          "break_glass": {
+            "title": "Break Glass",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "granted_by": {
+            "format": "uuid",
+            "title": "Granted By",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "principal_id": {
+            "format": "uuid",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "principal_id",
+          "role",
+          "expires_at",
+          "break_glass",
+          "granted_by",
+          "created_at"
+        ],
+        "title": "BreakGlassGranted",
+        "type": "object"
+      },
       "BuildTransparency": {
         "additionalProperties": false,
         "properties": {
@@ -2298,10 +2402,66 @@
         "title": "CertifyRequest",
         "type": "object"
       },
+      "ChainBreak": {
+        "additionalProperties": false,
+        "description": "One row that did not verify, and its class (FR-372, dated 2026-12-14).",
+        "properties": {
+          "event_id": {
+            "format": "uuid",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`number_form`: the row's hash matches when its stored numbers are read in the form they were written before 2026-12-14 (an int of 1e16 or more as a float, `0.0` as `-0.0`). `content`: every other break. Both are failures.",
+            "enum": [
+              "number_form",
+              "content"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sequence",
+          "event_id",
+          "reason",
+          "kind"
+        ],
+        "title": "ChainBreak",
+        "type": "object"
+      },
       "ChainVerification": {
         "additionalProperties": false,
         "description": "The result of recomputing the chain (FR-372).",
         "properties": {
+          "break_count": {
+            "default": 0,
+            "description": "How many rows did not verify.",
+            "title": "Break Count",
+            "type": "integer"
+          },
+          "breaks": {
+            "description": "Every row that did not verify, in sequence order, each judged on its own: after a break the check carries on from that row's stored hash. At most 1000 are listed.",
+            "items": {
+              "$ref": "#/components/schemas/ChainBreak"
+            },
+            "title": "Breaks",
+            "type": "array"
+          },
+          "breaks_truncated": {
+            "default": false,
+            "description": "True when `breaks` lists fewer rows than `break_count`.",
+            "title": "Breaks Truncated",
+            "type": "boolean"
+          },
           "broken_at_sequence": {
             "anyOf": [
               {
@@ -2315,6 +2475,7 @@
             "title": "Broken At Sequence"
           },
           "events_checked": {
+            "description": "How many events verified before the first break (the whole span when intact).",
             "title": "Events Checked",
             "type": "integer"
           },
@@ -2356,7 +2517,7 @@
                 "type": "null"
               }
             ],
-            "description": "The last event verified, or `None` if none was.",
+            "description": "The last event verified before the first break (the whole span when intact), or `None` if none was.",
             "title": "Last Sequence"
           },
           "reason": {
@@ -5074,12 +5235,31 @@
       },
       "DeploymentRequestCreate": {
         "additionalProperties": false,
-        "description": "The body of `POST /api/v1/environments/{env}/deployment-requests`.",
+        "description": "The body of `POST /api/v1/environments/{env}/deployment-requests`, with the expedited\nmarker every submission shape shares (`06` FR-385).",
         "properties": {
           "change_summary": {
             "minLength": 1,
             "title": "Change Summary",
             "type": "string"
+          },
+          "expedited": {
+            "default": false,
+            "description": "FR-385: an emergency change, under the policy's reduced approver count.",
+            "title": "Expedited",
+            "type": "boolean"
+          },
+          "expedited_reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the change cannot wait, at most 2000 characters: required exactly when `expedited` is set, and shown only to a holder of `audit:read`.",
+            "title": "Expedited Reason"
           },
           "rating_version_ref": {
             "$ref": "#/components/schemas/ArtifactRef"
@@ -6765,6 +6945,23 @@
           "reason"
         ],
         "title": "ExcludedPeril",
+        "type": "object"
+      },
+      "ExpeditedPolicy": {
+        "additionalProperties": false,
+        "description": "What a policy permits an expedited request (`06` FR-385, decided 2026-11-14 (E-b)).\n\nThe reduced approver count only. The reason and the exception log are always required, so\nthey are not policy keys; a policy without `expedited` accepts no expedited request.",
+        "properties": {
+          "approvers_required": {
+            "maximum": 5.0,
+            "minimum": 1.0,
+            "title": "Approvers Required",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "approvers_required"
+        ],
+        "title": "ExpeditedPolicy",
         "type": "object"
       },
       "ExposureBandingWarning": {
@@ -9095,6 +9292,43 @@
           }
         },
         "title": "GoldenQuoteTolerance",
+        "type": "object"
+      },
+      "GrantBreakGlass": {
+        "additionalProperties": false,
+        "properties": {
+          "hours": {
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Hours",
+            "type": "integer"
+          },
+          "principal_id": {
+            "format": "uuid",
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "title": "Reason",
+            "type": "string"
+          },
+          "role": {
+            "examples": [
+              "approver"
+            ],
+            "pattern": "^[a-z][a-z0-9_]{1,62}$",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "principal_id",
+          "role",
+          "reason",
+          "hours"
+        ],
+        "title": "GrantBreakGlass",
         "type": "object"
       },
       "Grouping": {
@@ -12589,6 +12823,42 @@
           "owner_id"
         ],
         "title": "OwnerUpdate",
+        "type": "object"
+      },
+      "Page_ApprovalException_": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalException"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Opaque; pass back verbatim. Null when this is the last page.",
+            "title": "Next Cursor"
+          },
+          "total_estimate": {
+            "description": "Matching rows, counted up to 10000. An estimate by design.",
+            "minimum": 0.0,
+            "title": "Total Estimate",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total_estimate"
+        ],
+        "title": "Page[ApprovalException]",
         "type": "object"
       },
       "Page_ApprovalRequest_": {
@@ -16408,10 +16678,30 @@
       },
       "RatingVersionSubmit": {
         "additionalProperties": false,
+        "description": "The body of a Rating Version's submit, with the expedited marker every submission shape\nshares (`06` FR-385).",
         "properties": {
           "change_summary": {
             "title": "Change Summary",
             "type": "string"
+          },
+          "expedited": {
+            "default": false,
+            "description": "FR-385: an emergency change, under the policy's reduced approver count.",
+            "title": "Expedited",
+            "type": "boolean"
+          },
+          "expedited_reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the change cannot wait, at most 2000 characters: required exactly when `expedited` is set, and shown only to a holder of `audit:read`.",
+            "title": "Expedited Reason"
           }
         },
         "required": [
@@ -21639,6 +21929,151 @@
         ]
       }
     },
+    "/api/v1/approval-exceptions": {
+      "get": {
+        "description": "FR-385's standing exception log, reviewed at the next committee: every expedited\nrequest in the workspace, whatever its status, newest first, each with its reason.\n\nUnder `audit:read`, because the reason is shown only to its holders: a request read\n(`ApprovalRequest`) carries the marker and never the reason. Read-only and\ncursor-paginated as the request list is; a page's decisions are read in one query.",
+        "operationId": "list_exceptions_api_v1_approval_exceptions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+            "in": "header",
+            "name": "Workspace-Id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+              "title": "Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ApprovalException_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Malformed request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not permitted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Rate limited"
+          }
+        },
+        "summary": "The exception log: every expedited request",
+        "tags": [
+          "governance"
+        ]
+      }
+    },
     "/api/v1/approval-policy": {
       "get": {
         "operationId": "get_policy_api_v1_approval_policy_get",
@@ -23376,7 +23811,7 @@
     },
     "/api/v1/audit/verify": {
       "get": {
-        "description": "Recompute the hashes of this workspace's chain and report the first break.\n\nWith neither `from` nor `to` the whole chain is verified, and that is NFR-521's proof.\nWith either, the contiguous sequence span they select is verified (`first_sequence` and\n`last_sequence` say which); the event just before the span is not itself verified.\n\nReturns `200` with `intact: false` rather than an error status. A broken chain is a\n*finding*, and an auditor asking the question needs the answer and the sequence number\n— not a 500 that looks like the endpoint is broken.",
+        "description": "Recompute the hashes of this workspace's chain and report every break (FR-372).\n\nWith neither `from` nor `to` the whole chain is verified, and that is NFR-521's proof.\nWith either, the contiguous sequence span they select is verified (`first_sequence` and\n`last_sequence` say which); the event just before the span is not itself verified.\n\nReturns `200` with `intact: false` rather than an error status. A broken chain is a\n*finding*, and an auditor asking the question needs the answer and the sequence number\n— not a 500 that looks like the endpoint is broken.",
         "operationId": "verify_chain_api_v1_audit_verify_get",
         "parameters": [
           {
@@ -24521,6 +24956,163 @@
         "summary": "Download a blob",
         "tags": [
           "blobs"
+        ]
+      }
+    },
+    "/api/v1/break-glass": {
+      "post": {
+        "description": "**201** with the emergency grant. In FR-349's order: 403 without `admin:break_glass`;\n422 for a body out of bounds; 403 for a Service Account grantee; 404 for a grantee who is\nnot a member; 422 for a blank reason; 404 for an unknown role; 409\n`BREAK_GLASS_ALREADY_ACTIVE` over a live emergency grant, or `ROLE_ALREADY_ASSIGNED` over\na live ordinary one.",
+        "operationId": "grant_break_glass_api_v1_break_glass_post",
+        "parameters": [
+          {
+            "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+            "in": "header",
+            "name": "Workspace-Id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace to act in, as a UUID. Required when the principal is a member of more than one (`07` FR-397); a principal with exactly one, and a Service Account, send nothing. Checked against the principal's own memberships: a workspace it does not belong to yields `403 WORKSPACE_SCOPE_DENIED`, and an absent selection with several memberships yields `403 WORKSPACE_SELECTION_REQUIRED`.",
+              "title": "Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantBreakGlass"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreakGlassGranted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Authentication failed"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not permitted"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Payload too large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            },
+            "description": "Rate limited"
+          }
+        },
+        "summary": "Grant a role for an emergency",
+        "tags": [
+          "platform"
         ]
       }
     },
@@ -42755,7 +43347,7 @@
     },
     "/api/v1/role-assignments": {
       "post": {
-        "description": "**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant\n(FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404\nfor a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for\nan identical live assignment.",
+        "description": "**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant\n(FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404\nfor a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for\nan identical live ordinary assignment, or `BREAK_GLASS_ALREADY_ACTIVE` for an identical live\nemergency grant.",
         "operationId": "assign_role_api_v1_role_assignments_post",
         "parameters": [
           {

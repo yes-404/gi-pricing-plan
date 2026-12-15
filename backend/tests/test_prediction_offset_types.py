@@ -126,14 +126,14 @@ def test_the_row_pre_check_refuses_a_boolean_with_the_offset_readers_code(
     column and the row, never the value. A row without a Boolean passes."""
     rows = [{"exposure_years": 0.5}, {"exposure_years": False}]
     with pytest.raises(PlatformError) as refused:
-        service._refuse_boolean_offset_values(rows, spec)
+        service._refuse_booleans(rows, service._offset_checks(spec))
     detail = refused.value.detail or ""
     assert refused.value.code == code
     assert refused.value.status_code == 409
     assert "exposure_years" in detail
     assert "row 1" in detail
     assert re.search(r"(?<![\w.-])false(?![\w.])", detail, re.IGNORECASE) is None
-    service._refuse_boolean_offset_values(rows[:1], spec)
+    service._refuse_booleans(rows[:1], service._offset_checks(spec))
 
 
 @pytest.mark.req("FR-111", "NFR-499")
@@ -147,7 +147,7 @@ def test_the_row_pre_check_refuses_a_boolean_with_the_offset_readers_code(
 def test_the_row_pre_check_skips_a_row_that_is_not_a_mapping(spec: GlmSpec | GbmSpec) -> None:
     """A row that is not a mapping is skipped, not read: the frame that follows answers it."""
     rows = ["urban", None, 3, [0.5], {"exposure_years": 0.5}]
-    service._refuse_boolean_offset_values(rows, spec)  # type: ignore[arg-type]
+    service._refuse_booleans(rows, service._offset_checks(spec))  # type: ignore[arg-type]
 
 
 @pytest.mark.req("FR-111")

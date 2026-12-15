@@ -354,6 +354,10 @@ GOVERNANCE_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "WITHDRAW_AFTER_DEPLOY_FORBIDDEN",
         "BREAK_GLASS_REASON_REQUIRED",
         "AUDIT_CHAIN_BROKEN",
+        # `06` FR-372 and §4.5, dated 2026-12-14: 422. A value in an audit event's `before` or
+        # `after` that the record cannot store (a non-finite float, a value that is not JSON); the
+        # problem names its path, never the value (NFR-499).
+        "AUDIT_VALUE_NOT_REPRESENTABLE",
         # `06` FR-373, #1839: 503. The deployment has no anchor signing key configured: a
         # capability that is absent, not a client error.
         "AUDIT_ANCHOR_KEY_UNCONFIGURED",
@@ -373,6 +377,9 @@ GOVERNANCE_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # `06` FR-345, added 2026-12-14 (#1494, #1980): 409, an identical live role assignment
         # (same workspace, principal, role and scope) already exists.
         "ROLE_ALREADY_ASSIGNED",
+        # `06` FR-345 and FR-349, added 2026-12-14 (#1494, #1980): 409, the principal holds the
+        # same role at the same scope by a live emergency grant; the detail gives its expiry only.
+        "BREAK_GLASS_ALREADY_ACTIVE",
     }
 )
 

@@ -185,7 +185,7 @@ def governed_workspace(*, approved: bool, scoring: list[str] = SCORING_PERMISSIO
             people = await _seed_module().grant_demo_principals(database, workspace_id)
             analyst, actuary = people["analyst"], people["actuary"]
             approver, second = people["approver"], people["second_approver"]
-            model_id = await _approved_model(database, workspace_id)
+            model_id = await _approved_model(database, workspace_id, blobs)
             tables = await demo_model.seed_demo_rate_tables(
                 database, settings, blobs, workspace_id, analyst, model_id
             )

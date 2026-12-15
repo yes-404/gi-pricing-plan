@@ -351,6 +351,31 @@ OWNER_FIXTURE_USERS: tuple[tuple[str, str, str], ...] = (
         "creates and migrates a scratch database (CREATE DATABASE, DDL)",
     ),
     (
+        "backend/tests/test_migration_dataset_version_archived_from.py::"
+        "test_the_back_fill_reads_each_archived_event_exactly",
+        "migration",
+        "creates and migrates a scratch database (CREATE DATABASE, DDL)",
+    ),
+    (
+        "backend/tests/test_migration_dataset_version_archived_from.py::"
+        "test_only_the_owner_back_fills_and_only_once",
+        "migration",
+        "creates and migrates a scratch database (CREATE DATABASE, DDL); the owner is the "
+        "subject of the guard's back-fill exception",
+    ),
+    (
+        "backend/tests/test_migration_dataset_version_archived_from.py::"
+        "test_the_guard_records_archived_from_at_the_revision",
+        "migration",
+        "creates and migrates a scratch database (CREATE DATABASE, DDL)",
+    ),
+    (
+        "backend/tests/test_migration_dataset_version_archived_from.py::"
+        "test_the_guard_round_trips_byte_for_byte",
+        "migration",
+        "creates and migrates a scratch database (CREATE DATABASE, DDL)",
+    ),
+    (
         "backend/tests/test_migration_dataset_version_envelope.py::"
         "test_the_migration_round_trips_on_seeded_data",
         "migration",

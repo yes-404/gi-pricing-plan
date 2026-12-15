@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.authz import requires
 from app.api.deps import Caller
 from app.api.responses import problems
-from app.db.models import DatasetRow, EnvironmentRow, WorkspaceMemberRow
+from app.db.models import DatasetRow, EnvironmentRow
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import rbac
@@ -136,21 +136,6 @@ async def _scope_exists(
     return found is not None
 
 
-async def _require_member(session: AsyncSession, workspace_id: UUID, principal_id: UUID) -> None:
-    """404 unless the grantee is a member of this workspace; a membership of another workspace
-    is not one of this. Reads only."""
-    member = await session.scalar(
-        select(WorkspaceMemberRow.id).where(
-            WorkspaceMemberRow.workspace_id == workspace_id,
-            WorkspaceMemberRow.user_id == principal_id,
-        )
-    )
-    if member is None:
-        raise PlatformError(
-            "NOT_FOUND", "Member not found", 404, "No such member in this workspace."
-        )
-
-
 @router.post(
     "/role-assignments",
     summary="Assign a role to a member",
@@ -163,7 +148,8 @@ async def assign_role(
     """**201** with the assignment. In order: 422 for the scope's shape; 403 for a self-grant
     (FR-348); 404 for a scope that names nothing here; 403 for a Service Account (FR-347); 404
     for a grantee who is not a member; 404 for an unknown role; 409 `ROLE_ALREADY_ASSIGNED` for
-    an identical live assignment."""
+    an identical live ordinary assignment, or `BREAK_GLASS_ALREADY_ACTIVE` for an identical live
+    emergency grant."""
     _check_shape(body)
     rbac.refuse_self_grant(caller.principal, body.principal_id)
     async with database.unit_of_work() as session:
@@ -172,7 +158,7 @@ async def assign_role(
         ):
             raise _no_such_scope()
         await rbac.refuse_service_account(session, body.principal_id)
-        await _require_member(session, caller.workspace_id, body.principal_id)
+        await rbac.require_member(session, caller.workspace_id, body.principal_id)
         row = await rbac.grant_role(
             session,
             workspace_id=caller.workspace_id,

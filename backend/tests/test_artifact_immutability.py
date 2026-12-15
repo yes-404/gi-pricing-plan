@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from uuid import uuid4
 
 import pytest
@@ -1124,3 +1125,129 @@ def test_the_snapshot_guard_names_only_columns_that_exist() -> None:
     columns = {column.name for column in DatasetVersionRow.__table__.columns}
     assert set(migration.MOVING_COLUMNS) <= columns
     assert set(migration.FROZEN_DATA_COLUMNS) <= set(migration.MOVING_COLUMNS)
+
+
+# -- `dataset_versions.archived_from`: recorded by the guard at the move to archived ----------
+#
+# Added 2026-12-14 (`01` FR-53 as amended; `2d23ba9833c0`). The guard stamps the status a
+# version held when it moved to `archived`, refuses any value the statement supplies other than
+# that status, and refuses a row born archived or with the column set. The back-fill exception
+# (the table's owner only) is proven on a scratch database, where an archived row with no
+# recorded prior status exists: `test_migration_dataset_version_archived_from.py`.
+
+
+def _archived_from_migration() -> ModuleType:
+    path = next(Path(__file__).resolve().parents[1].glob("migrations/versions/2d23ba9833c0_*.py"))
+    spec = importlib.util.spec_from_file_location("2d23ba9833c0_pin", path)
+    assert spec is not None
+    assert spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+#: Every status with an edge to `archived`, derived from the edge table itself: a new edge is a
+#: new case here, and a new source the guard and the check constraint must name.
+_ARCHIVE_SOURCES = sorted(
+    source.value
+    for source, targets in VALID_DATASET_TRANSITIONS.items()
+    if DatasetStatus.ARCHIVED in targets
+)
+
+
+@pytest.mark.req("FR-53")
+def test_archive_sources_are_every_status_with_an_edge_to_archived() -> None:
+    """The guard's and the check constraint's value list is the edge table's, not a count."""
+    migration = _archived_from_migration()
+    assert sorted(migration.ARCHIVE_SOURCES) == _ARCHIVE_SOURCES
+    assert {
+        source: set(targets) for source, targets in migration.TRANSITIONS.items()
+    } == {
+        source.value: {target.value for target in targets}
+        for source, targets in VALID_DATASET_TRANSITIONS.items()
+    }
+    columns = {column.name for column in DatasetVersionRow.__table__.columns}
+    assert set(migration.MOVING_COLUMNS) <= columns
+    assert "archived_from" in migration.MOVING_COLUMNS
+
+
+async def _ds_archived_from(
+    database: Database, workspace_id, reach: str, *statements: str
+) -> str | None:
+    """Arrange a row in `reach`, apply `statements`, and read `archived_from`, rolled back."""
+    params = _ds_params(workspace_id)
+    value: str | None = None
+    try:
+        async with database.unit_of_work() as session:
+            for sql in (_DS_INSERT, *_PATH_TO[reach], *statements):
+                await session.execute(text(sql), params)
+            value = (
+                await session.execute(
+                    text("SELECT archived_from FROM dataset_versions WHERE id = :id"), params
+                )
+            ).scalar_one()
+            raise _RollbackError
+    except _RollbackError:
+        pass
+    return value
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.parametrize("source", [*_ARCHIVE_SOURCES, "returned-to-draft"])
+async def test_the_archive_move_records_the_prior_status(
+    database: Database, workspace_id, source: str
+) -> None:
+    """Every edge to `archived` records its source; FR-53's return to `draft` records `draft`."""
+    recorded = await _ds_archived_from(database, workspace_id, source, _TO_ARCHIVED)
+    assert recorded == ("draft" if source == "returned-to-draft" else source)
+
+
+@pytest.mark.req("FR-53")
+async def test_the_archive_move_accepts_the_prior_status_supplied_as_itself(
+    database: Database, workspace_id
+) -> None:
+    """The control of the refusal below: supplying the old status itself is not a forgery."""
+    recorded = await _ds_archived_from(
+        database, workspace_id, "failed",
+        "UPDATE dataset_versions SET status = 'archived', archived_at = now(), "
+        "archived_from = 'failed' WHERE id = :id",
+    )
+    assert recorded == "failed"
+
+
+_SUPPLIED_ARCHIVED_FROM = {
+    "with-the-archive-move": (
+        "UPDATE dataset_versions SET status = 'archived', archived_at = now(), "
+        "archived_from = 'validated' WHERE id = :id"
+    ),
+    "alone": "UPDATE dataset_versions SET archived_from = 'validated' WHERE id = :id",
+}
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.parametrize("case", sorted(_SUPPLIED_ARCHIVED_FROM))
+async def test_an_application_cannot_supply_archived_from(
+    database: Database, workspace_id, case: str
+) -> None:
+    """A `draft` version cannot be recorded as archived from `validated`: refused, never kept."""
+    outcome = await _ds_probe(database, workspace_id, "draft", _SUPPLIED_ARCHIVED_FROM[case])
+    _assert_refused(outcome, f"archived_from = 'validated' supplied on a draft ({case})")
+
+
+_BORN = {
+    "archived": _DS_INSERT.replace("1, 'draft', 'ingested'", "1, 'archived', 'ingested'"),
+    "with-archived_from": _DS_INSERT.replace(
+        "tables, library_versions,", "archived_from, tables, library_versions,"
+    ).replace("1, 'draft', 'ingested',", "1, 'draft', 'ingested', 'validated',"),
+}
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.parametrize("case", sorted(_BORN))
+async def test_a_dataset_version_is_never_inserted_archived_or_with_archived_from(
+    database: Database, workspace_id, case: str
+) -> None:
+    """An `INSERT` cannot skip the move that records the prior status."""
+    assert _BORN[case] != _DS_INSERT, "the INSERT variant did not apply"
+    outcome = await _probe(database, [(_BORN[case], _ds_params(workspace_id))])
+    _assert_refused(outcome, f"INSERT of a dataset version born {case}")

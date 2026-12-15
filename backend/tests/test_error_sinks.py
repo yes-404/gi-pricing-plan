@@ -534,6 +534,12 @@ _LOCATION_SITES: dict[tuple[str, str], str] = {
         "`build_location` has validated it (the bound, the character rule, a warning on a drop): "
         "nothing is composed here"
     ),
+    ("backend/src/app/platform/audit.py", "_not_representable"): (
+        "the field is the path of a value in the event: `before`/`after`, then the payload's dict "
+        "keys and list indexes, built by `_normalise` and passed here by name; `build_location` "
+        "bounds it and applies the character rule, and the problem never carries the value "
+        "(`06` §4.5): nothing is composed here"
+    ),
     ("backend/src/app/worker/tasks.py", "execute_job"): (
         "passes `exc.location` through `app.errors.build_location`, the check `PlatformError` "
         "applies when it is built, so a location set by plain assignment is held to the same "

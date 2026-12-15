@@ -208,6 +208,22 @@ def test_role_already_assigned_is_registered_at_409() -> None:
     assert error.status_code == 409
 
 
+@pytest.mark.req("FR-349")
+def test_break_glass_already_active_is_registered_at_409() -> None:
+    """#1980 (decided 22 November 2026): a second emergency grant of a role the principal holds
+    live by an emergency grant is refused with 409 `BREAK_GLASS_ALREADY_ACTIVE`, a governance
+    (`06`) code. Asserted by literal name, as the test above."""
+    assert "BREAK_GLASS_ALREADY_ACTIVE" in GOVERNANCE_ERROR_CODES
+    error = PlatformError(
+        "BREAK_GLASS_ALREADY_ACTIVE",
+        "An emergency grant of this role is already live",
+        409,
+        "An emergency grant of this role is live until 2026-12-14T20:00:00+00:00.",
+    )
+    assert error.code == "BREAK_GLASS_ALREADY_ACTIVE"
+    assert error.status_code == 409
+
+
 @pytest.mark.req("FR-227")
 def test_monetary_float_refused_is_withdrawn() -> None:
     """`RL-1958` item 1 withdrew the code; `03` keeps it only as a tombstone.

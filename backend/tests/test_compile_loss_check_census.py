@@ -6,6 +6,9 @@ recompile for analysis of a version that already has a stored Bundle may pass it
 caller passes nothing, so the check is on. This is a census of the source: a caller that passes
 the flag anywhere else, or as anything but the literal `False`, is a failure, and each allowed
 site must still hold the stored-Bundle precondition beside its call.
+
+`check_input_types=False` (FR-240, #2121) skips the `model_call` input-type check for the same
+recompile, and is held by the same census: an allowed site passes both flags, as literals.
 """
 
 from __future__ import annotations
@@ -32,6 +35,8 @@ ALLOWED_OFF = {
 }
 #: Product sites that compile and store a Bundle, and must keep the check on.
 STORING_SITE = "backend/src/app/platform/rating_versions.py"
+#: The `compile_bundle` keywords that skip a check, each only for a recompile for analysis.
+ANALYSIS_FLAGS = ("check_loss_treatment", "check_input_types")
 
 
 def _is_compile_bundle(call: ast.Call) -> bool:
@@ -72,13 +77,17 @@ def census(sources: dict[str, str]) -> tuple[list[tuple[str, str, bool]], list[s
         visitor = _Calls()
         visitor.visit(ast.parse(text))
         for func, node in visitor.found:
-            flags = [k for k in node.keywords if k.arg == "check_loss_treatment"]
+            flags = [k for k in node.keywords if k.arg in ANALYSIS_FLAGS]
             off = bool(flags)
             where = f"{path}:{node.lineno} {func.name}"
             if flags:
-                value = flags[0].value
-                if not (isinstance(value, ast.Constant) and value.value is False):
-                    problems.append(f"{where}: not the literal False")
+                for flag in flags:
+                    value = flag.value
+                    if not (isinstance(value, ast.Constant) and value.value is False):
+                        problems.append(f"{where}: {flag.arg} not the literal False")
+                missing = sorted(set(ANALYSIS_FLAGS) - {flag.arg for flag in flags})
+                if missing:
+                    problems.append(f"{where}: does not pass {', '.join(missing)}")
                 needle = ALLOWED_OFF.get((path, func.name))
                 if needle is None:
                     problems.append(f"{where}: not an allowed site")
@@ -148,3 +157,17 @@ def test_an_allowed_site_without_its_stored_bundle_precondition_is_listed() -> N
     }
     _, problems = census(planted)
     assert any("precondition" in p for p in problems)
+
+
+@pytest.mark.req("FR-240")
+def test_an_analysis_site_that_skips_only_one_check_is_listed() -> None:
+    path = "backend/src/app/worker/dislocation_handlers.py"
+    planted = {
+        path: (
+            "async def preload(v, r):\n"
+            "    _require_stored_bundle(v)\n"
+            "    return await compile_bundle(v, r, check_input_types=False)\n"
+        )
+    }
+    _, problems = census(planted)
+    assert any("does not pass check_loss_treatment" in p for p in problems)

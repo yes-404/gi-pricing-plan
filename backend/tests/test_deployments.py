@@ -1400,3 +1400,120 @@ async def test_the_permission_check_comes_before_the_retired_refusal_and_an_unkn
     ):
         assert missing.status_code == 404
         assert missing.json()["code"] == "NOT_FOUND"
+
+
+@pytest.mark.req("FR-385")
+async def test_an_expedited_deployment_request_needs_the_reduced_count(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    """The Deployment Request route carries the marker (#1495 slice 2, Q2 (b)): with the
+    `prod` entry at 2 and `expedited` 1, the request's approval stores 1 and the marker."""
+    admin = await seat("admin")
+    deployer = await seat("deployer")
+    ref = await approved_version(database, workspace_id, new_uuid7())
+    promoted_to_uat(client, deployer, ref)
+    policy = client.get("/api/v1/approval-policy", headers=admin.headers).json()
+    (prod,) = [
+        e
+        for e in policy["policies"]
+        if e["artifact_type"] == "deployment" and e["environment"] == "prod"
+    ]
+    prod["approvers_required"] = 2
+    policy["expedited"] = {"approvers_required": 1}
+    put = client.put("/api/v1/approval-policy", json=policy, headers=admin.headers)
+    assert put.status_code == 200, put.text
+
+    created = request_into(
+        client, deployer, "prod", ref,
+        expedited=True, expedited_reason="A filing error in the live table.",
+    )
+    assert created.status_code == 201, created.text
+    async with database.session() as session:
+        row = (
+            await session.execute(
+                select(ApprovalRequestRow).where(
+                    ApprovalRequestRow.workspace_id == workspace_id,
+                    ApprovalRequestRow.artifact_ref == created.json()["ref"],
+                )
+            )
+        ).scalar_one()
+    assert (row.approvers_required, row.expedited, row.expedited_reason) == (
+        1,
+        True,
+        "A filing error in the live table.",
+    )
+
+
+async def _written_counts(database: Database, workspace_id: UUID) -> tuple[int, int, int, int]:
+    """The workspace's Deployment Requests, approval requests and audit events, and the blob
+    rows (not workspace-scoped), counted."""
+    from sqlalchemy import func
+
+    from app.db.models import BlobRow
+
+    async with database.session() as session:
+        counts = []
+        for table, scoped in (
+            (DeploymentRequestRow, True),
+            (ApprovalRequestRow, True),
+            (AuditEventRow, True),
+            (BlobRow, False),
+        ):
+            query = select(func.count()).select_from(table)
+            if scoped:
+                query = query.where(table.workspace_id == workspace_id)
+            counts.append(int((await session.execute(query)).scalar_one()))
+    return counts[0], counts[1], counts[2], counts[3]
+
+
+@pytest.mark.req("FR-385")
+@pytest.mark.parametrize(
+    ("expedited", "marker", "field"),
+    [
+        (None, {"expedited": True, "expedited_reason": "A filing error."}, "expedited"),
+        (1, {"expedited": True}, "expedited_reason"),
+    ],
+    ids=["policy-permits-none", "marker-without-reason"],
+)
+async def test_a_refused_marker_on_a_deployment_request_writes_nothing(
+    client: TestClient, database, workspace_id, seat,
+    expedited: int | None, marker: dict[str, Any], field: str,
+) -> None:
+    """FR-385: a refused marker writes nothing on the Deployment Request route: no Deployment
+    Request row, no approval request, no audit event and no blob. The control: the same
+    request without the marker is created."""
+    admin = await seat("admin")
+    deployer = await seat("deployer")
+    ref = await approved_version(database, workspace_id, new_uuid7())
+    promoted_to_uat(client, deployer, ref)
+    if expedited is not None:
+        policy = client.get("/api/v1/approval-policy", headers=admin.headers).json()
+        policy["expedited"] = {"approvers_required": expedited}
+        put = client.put("/api/v1/approval-policy", json=policy, headers=admin.headers)
+        assert put.status_code == 200, put.text
+    before = await _written_counts(database, workspace_id)
+    refused = request_into(client, deployer, "prod", ref, **marker)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "VALIDATION_FAILED"
+    assert [e["field"] for e in refused.json()["errors"]] == [field]
+    assert await _written_counts(database, workspace_id) == before
+
+    created = request_into(client, deployer, "prod", ref)
+    assert created.status_code == 201, created.text
+    after = await _written_counts(database, workspace_id)
+    assert (after[0], after[1]) == (before[0] + 1, before[1] + 1)
+
+
+@pytest.mark.req("FR-385")
+async def test_a_marker_on_a_version_that_cannot_deploy_is_refused_for_its_state(
+    client: TestClient, database, workspace_id, seat
+) -> None:
+    """FR-385's order: an `approved` version with no compiled Bundle is refused for that
+    (409), before the request's marker is read, even a marker the policy does not permit."""
+    deployer = await seat("deployer")
+    ref = await approved_version(database, workspace_id, new_uuid7(), compiled=False)
+    refused = request_into(
+        client, deployer, "prod", ref, expedited=True, expedited_reason="A filing error."
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "BUNDLE_COMPILE_FAILED"

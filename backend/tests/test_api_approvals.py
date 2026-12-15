@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from backend.tests.conftest_db import seed_as_owner
+from backend.tests.conftest_db import grant_roles_as_owner, seed_as_owner
 from backend.tests.dry_run_reports import stored_dry_run_report
 from fastapi.testclient import TestClient
 
@@ -659,6 +659,7 @@ def test_the_default_policy_is_the_documented_one(
     assert required["rating_version"] == 2
     assert required["model"] == 1
     assert body["submitter_may_approve"] is False
+    assert body.get("expedited") is None, "the defaults permit no expedited request (FR-385)"
 
 
 @pytest.mark.req("FR-354")
@@ -1674,6 +1675,7 @@ async def test_the_submission_event_records_the_answers_and_the_entrys_items(
         {
             "status": "review",
             "approvers_required": 1,
+            "expedited": False,
             "evidence_ids": [],
             "checklist_answers": answers,
             "checklist_item_keys": [_CHECKLIST_ITEM["key"]],
@@ -1752,3 +1754,470 @@ def test_no_default_policy_entry_lists_a_checklist_item() -> None:
     assert DEFAULT_POLICY.policies
     for entry in DEFAULT_POLICY.policies:
         assert entry.checklist == (), entry.artifact_type
+
+
+@pytest.mark.req("FR-351")
+async def test_a_module_opened_request_cannot_be_reopened_by_the_general_route(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """A characterisation, green before the expedited slice: a version whose request a module
+    path opened (`approvals.submit`, which each module submit route calls) is refused by
+    `POST /api/v1/approval-requests` with 409 (`uq_approval_requests_open_artifact`). So an
+    expedited marker carried only by the general route could not be added to a request a
+    module route opened. The request is opened through `approvals.submit` directly: a model
+    row written straight to the table has no stored payload the model's own route accepts."""
+    from app.platform import approvals as approvals_service
+    from model_schema import ActorKind, ArtifactRef, Principal
+
+    await _create_artifact(database, workspace_id, "model", "module-opened", 1)
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    headers = _headers(submitter, workspace_id)
+    async with database.unit_of_work() as session:
+        await approvals_service.submit(
+            session,
+            workspace_id=workspace_id,
+            submitter=Principal(kind=ActorKind.USER, id=submitter, display="s@insurer.example"),
+            artifact_ref=ArtifactRef.parse("model:module-opened@1"),
+            change_summary="Refit on 2026H1.",
+        )
+    again = client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": "model:module-opened@1", "change_summary": "Expedite it."},
+        headers=headers,
+    )
+    assert again.status_code == 409, again.text
+    assert again.json()["title"] == "This artifact version is already under review"
+
+
+# ---------------------------------------------------------------------------------------
+# FR-385's expedited request (WK-677 slice 2; the policy shape decided on #1668, E-b): a policy
+# may carry `expedited: {approvers_required}`, and absent means no expedited request is
+# accepted. An expedited submission carries a non-blank reason; its count is the smaller of
+# the entry's and the expedited one, at least 1. The evidence and checklist are unchanged.
+# A Dataset Version is the type the general route reaches, so these tests submit one.
+
+_EXPEDITED_REF = "dataset_version:expedite-dv@1"
+
+
+async def _an_expedited_policy(
+    client: TestClient, workspace_id, grant, database, *, entry: int, expedited: int | None
+) -> None:
+    """The `dataset_version` entry needs `entry` approvers, and the policy's `expedited`
+    needs `expedited` (absent when `None`). Read and written back through the policy route,
+    as an admin would; the PUT's refusal is printed, which is the red before the slice."""
+    await _allow_the_type(client, workspace_id, grant, database, "dataset_version")
+    admin = new_uuid7()
+    await grant("admin", principal_id=admin)
+    policy = client.get("/api/v1/approval-policy", headers=_headers(admin, workspace_id)).json()
+    for item in policy["policies"]:
+        if item["artifact_type"] == "dataset_version":
+            item["approvers_required"] = entry
+    policy.pop("expedited", None)
+    if expedited is not None:
+        policy["expedited"] = {"approvers_required": expedited}
+    response = client.put(
+        "/api/v1/approval-policy", json=policy, headers=_headers(admin, workspace_id)
+    )
+    assert response.status_code == 200, (
+        f"the policy refused `expedited`: {response.status_code} {response.text}"
+    )
+
+
+async def _a_submitter(database: Database, workspace_id, grant) -> dict[str, str]:
+    """A `pricing_actuary`, and the dataset version they put forward, `validated`, with the
+    creation Audit Event that names its author (FR-353), someone else."""
+    await _create_authored(
+        database, workspace_id, "dataset_version", "expedite-dv", 1, new_uuid7()
+    )
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    return _headers(submitter, workspace_id)
+
+
+def _submit_expedited(client: TestClient, headers, **fields: Any) -> Any:
+    return client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": _EXPEDITED_REF, "change_summary": "Hotfix.", **fields},
+        headers=headers,
+    )
+
+
+async def _nothing_written(database: Database, workspace_id) -> None:
+    """A refused submission writes no request and no submission event."""
+    from sqlalchemy import select
+
+    from app.db.models import ApprovalRequestRow, AuditEventRow
+
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(ApprovalRequestRow.id).where(
+                    ApprovalRequestRow.workspace_id == workspace_id,
+                    ApprovalRequestRow.artifact_ref == _EXPEDITED_REF,
+                )
+            )
+        ).all()
+        events = (
+            await session.execute(
+                select(AuditEventRow.id).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "approval_request.submitted",
+                    AuditEventRow.entity_ref == _EXPEDITED_REF,
+                )
+            )
+        ).all()
+    assert (rows, events) == ([], []), "a refused submission wrote a request or an event"
+
+
+def _refused_on(response: Any, field: str) -> None:
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "VALIDATION_FAILED", body
+    assert [e["field"] for e in body["errors"]] == [field], body["errors"]
+
+
+@pytest.mark.req("FR-385")
+async def test_an_expedited_submission_needs_the_reduced_count(
+    client: TestClient, database: Database, workspace_id, grant, approver_headers
+) -> None:
+    """Entry 2, `expedited` 1: the request stores 1, and one approval approves it."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=2, expedited=1)
+    headers = await _a_submitter(database, workspace_id, grant)
+    created = _submit_expedited(
+        client, headers, expedited=True, expedited_reason="A filing error in the live table."
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert (body["approvers_required"], body["expedited"]) == (1, True)
+    decided = client.post(
+        f"/api/v1/approval-requests/{body['id']}/decide",
+        json={"decision": "approve", "comment": "Checked."},
+        headers=approver_headers,
+    )
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["status"] == "approved"
+
+
+@pytest.mark.req("FR-385")
+async def test_the_expedited_count_is_never_above_the_entrys(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """Entry 1, `expedited` 3: an expedited request never needs more than a normal one."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=3)
+    headers = await _a_submitter(database, workspace_id, grant)
+    created = _submit_expedited(client, headers, expedited=True, expedited_reason="Urgent.")
+    assert created.status_code == 201, created.text
+    assert created.json()["approvers_required"] == 1
+
+
+@pytest.mark.req("FR-385")
+async def test_an_expedited_submission_is_refused_when_the_policy_permits_none(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """No `expedited` in the policy: the marker is refused on `expedited`, nothing written."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=None)
+    headers = await _a_submitter(database, workspace_id, grant)
+    response = _submit_expedited(client, headers, expedited=True, expedited_reason="Urgent.")
+    _refused_on(response, "expedited")
+    await _nothing_written(database, workspace_id)
+
+
+@pytest.mark.req("FR-385")
+@pytest.mark.parametrize("reason", [None, "", "   "], ids=["missing", "empty", "blank"])
+async def test_an_expedited_submission_without_a_reason_is_refused(
+    client: TestClient, database: Database, workspace_id, grant, reason: str | None
+) -> None:
+    """The reason is what the exception log reports, so the marker needs a non-blank one."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    headers = await _a_submitter(database, workspace_id, grant)
+    fields: dict[str, Any] = {"expedited": True}
+    if reason is not None:
+        fields["expedited_reason"] = reason
+    _refused_on(_submit_expedited(client, headers, **fields), "expedited_reason")
+    await _nothing_written(database, workspace_id)
+
+
+@pytest.mark.req("FR-385")
+async def test_a_reason_without_the_marker_is_refused(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """A reason on a normal submission would read as an exception that was never taken."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    headers = await _a_submitter(database, workspace_id, grant)
+    response = _submit_expedited(client, headers, expedited=False, expedited_reason="Urgent.")
+    _refused_on(response, "expedited_reason")
+    await _nothing_written(database, workspace_id)
+
+
+@pytest.mark.req("FR-385")
+async def test_an_expedited_submission_is_held_to_the_same_evidence_and_checklist(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """FR-385 shortens the count, not the evidence: an expedited submission that leaves the
+    entry's checklist item unanswered is refused naming the key, as a normal one is."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    await _a_model_entry_with_a_checklist(client, workspace_id, grant, "dataset_version")
+    headers = await _a_submitter(database, workspace_id, grant)
+    response = _submit_expedited(client, headers, expedited=True, expedited_reason="Urgent.")
+    _refused_naming_the_key(response, "CHECKLIST_INCOMPLETE")
+    await _nothing_written(database, workspace_id)
+
+
+@pytest.mark.req("FR-385")
+async def test_the_submission_event_records_the_marker_and_its_reason(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """The submission's Audit Event carries the marker and the reason; a normal submission's
+    carries `expedited: false` and no reason."""
+    from sqlalchemy import select
+
+    from app.db.models import AuditEventRow
+
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    headers = await _a_submitter(database, workspace_id, grant)
+    created = _submit_expedited(client, headers, expedited=True, expedited_reason="Urgent.")
+    assert created.status_code == 201, created.text
+    await _create_artifact(database, workspace_id, "dataset_version", "normal-dv", 1)
+    normal = client.post(
+        "/api/v1/approval-requests",
+        json={"artifact_ref": "dataset_version:normal-dv@1", "change_summary": "Refresh."},
+        headers=headers,
+    )
+    assert normal.status_code == 201, normal.text
+    async with database.session() as session:
+        events = dict(
+            (
+                await session.execute(
+                    select(AuditEventRow.entity_ref, AuditEventRow.after).where(
+                        AuditEventRow.workspace_id == workspace_id,
+                        AuditEventRow.action == "approval_request.submitted",
+                    )
+                )
+            ).all()
+        )
+    expedited_after = events[_EXPEDITED_REF] or {}
+    normal_after = events["dataset_version:normal-dv@1"] or {}
+    assert (expedited_after.get("expedited"), expedited_after.get("expedited_reason")) == (
+        True,
+        "Urgent.",
+    ), expedited_after
+    assert normal_after.get("expedited") is False, normal_after
+    assert "expedited_reason" not in normal_after or normal_after["expedited_reason"] is None
+
+
+@pytest.mark.req("FR-385")
+async def test_a_row_holds_a_reason_only_with_the_marker(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """The table holds the pair together (`expedited_reason_iff_expedited`). A row written
+    straight to the table, a copy of a real request with a new id, is refused by the CHECK
+    (23514) both ways: not expedited with a reason, and expedited with none. An INSERT, which
+    the application's role holds on the whole table; its UPDATE grant names other columns, so an
+    UPDATE would be refused for the grant before the CHECK."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    headers = await _a_submitter(database, workspace_id, grant)
+    created = _submit_expedited(client, headers, expedited=True, expedited_reason="Outage.")
+    assert created.status_code == 201, created.text
+    async with database.session() as session:
+        columns = (
+            await session.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'approval_requests' ORDER BY ordinal_position"
+                )
+            )
+        ).scalars().all()
+    substitute = {
+        "id": "CAST(:new_id AS uuid)",
+        "expedited": "CAST(:expedited AS boolean)",
+        "expedited_reason": "CAST(:reason AS text)",
+    }
+    statement = text(
+        f"INSERT INTO approval_requests ({', '.join(columns)}) "
+        f"SELECT {', '.join(substitute.get(c, c) for c in columns)} "
+        "FROM approval_requests WHERE id = CAST(:id AS uuid)"
+    )
+    for expedited, reason in ((False, "A reason without the marker."), (True, None)):
+        with pytest.raises(DBAPIError) as exc:
+            async with database.unit_of_work() as session:
+                await session.execute(
+                    statement,
+                    {
+                        "new_id": str(new_uuid7()),
+                        "expedited": expedited,
+                        "reason": reason,
+                        "id": created.json()["id"],
+                    },
+                )
+        orig = exc.value.orig
+        sqlstate = getattr(orig, "sqlstate", None) or getattr(
+            getattr(orig, "__cause__", None), "sqlstate", None
+        )
+        assert sqlstate == "23514", (expedited, reason, exc.value)
+
+
+@pytest.mark.req("FR-385")
+@pytest.mark.req("FR-386")
+async def test_a_marker_on_a_version_never_created_is_refused_for_the_version(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """The artifact is resolved before the marker is checked, as before the checklist (FR-352):
+    a version that does not exist is refused 404, not 422 for a marker the policy does not
+    permit."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=None)
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    response = client.post(
+        "/api/v1/approval-requests",
+        json={
+            "artifact_ref": "dataset_version:expedite-dv@999",
+            "change_summary": "Hotfix.",
+            "expedited": True,
+            "expedited_reason": "Outage.",
+        },
+        headers=_headers(submitter, workspace_id),
+    )
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "NOT_FOUND"
+
+
+# ---------------------------------------------------------------------------------------
+# FR-385's exception log: `GET /api/v1/approval-exceptions`, under `audit:read`, read-only and
+# cursor-paginated. It lists every expedited request, whatever its status, newest first, each
+# with its reason. The reason is shown only to a holder of `audit:read`: a request read
+# (`ApprovalRequest`) carries the marker and never the reason.
+
+_EXCEPTIONS = "/api/v1/approval-exceptions"
+
+
+async def _an_auditor(workspace_id, grant) -> dict[str, str]:
+    auditor = new_uuid7()
+    await grant("auditor", principal_id=auditor)
+    return _headers(auditor, workspace_id)
+
+
+async def _expedited_requests(
+    client: TestClient, database: Database, workspace_id, grant, approver_headers
+) -> tuple[str, str, str]:
+    """Three requests in one workspace: `dv-approved` expedited and approved, `dv-rejected`
+    expedited and rejected, `dv-normal` not expedited. Returns their ids in that order."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    headers = _headers(submitter, workspace_id)
+    ids = []
+    for slug, fields in (
+        ("dv-approved", {"expedited": True, "expedited_reason": "Reason A."}),
+        ("dv-rejected", {"expedited": True, "expedited_reason": "Reason B."}),
+        ("dv-normal", {}),
+    ):
+        await _create_authored(database, workspace_id, "dataset_version", slug, 1, new_uuid7())
+        created = client.post(
+            "/api/v1/approval-requests",
+            json={"artifact_ref": f"dataset_version:{slug}@1", "change_summary": "Go.", **fields},
+            headers=headers,
+        )
+        assert created.status_code == 201, created.text
+        ids.append(created.json()["id"])
+    for request_id, decision in ((ids[0], "approve"), (ids[1], "reject")):
+        decided = client.post(
+            f"/api/v1/approval-requests/{request_id}/decide",
+            json={"decision": decision, "comment": "Reviewed."},
+            headers=approver_headers,
+        )
+        assert decided.status_code == 200, decided.text
+    return ids[0], ids[1], ids[2]
+
+
+@pytest.mark.req("FR-385")
+async def test_a_request_read_carries_the_marker_and_never_the_reason(
+    client: TestClient, database: Database, workspace_id, grant
+) -> None:
+    """The reason is for the holders of `audit:read`: neither the submission's response, the
+    request list nor the request's own read returns it to the submitter, who holds no
+    `audit:read`."""
+    await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
+    headers = await _a_submitter(database, workspace_id, grant)
+    created = _submit_expedited(client, headers, expedited=True, expedited_reason="Secret.")
+    assert created.status_code == 201, created.text
+    assert created.json()["expedited"] is True
+    listed = client.get("/api/v1/approval-requests", headers=headers)
+    assert listed.status_code == 200, listed.text
+    read = client.get(f"/api/v1/approval-requests/{created.json()['id']}", headers=headers)
+    assert read.status_code == 200, read.text
+    assert read.json()["expedited"] is True
+    for body in (created.json(), *listed.json()["items"], read.json()):
+        assert "expedited_reason" not in body, body
+        assert "Secret." not in str(body)
+
+
+@pytest.mark.req("FR-385")
+async def test_the_exception_log_lists_every_expedited_request_and_no_other(
+    client: TestClient, database: Database, workspace_id, grant, approver_headers
+) -> None:
+    """Every expedited request, whatever its status, newest first, with its status and
+    reason; the normal request is not listed."""
+    approved, rejected, _ = await _expedited_requests(
+        client, database, workspace_id, grant, approver_headers
+    )
+    response = client.get(_EXCEPTIONS, headers=await _an_auditor(workspace_id, grant))
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert [
+        (i["request"]["id"], i["request"]["status"], i["expedited_reason"]) for i in items
+    ] == [(rejected, "rejected", "Reason B."), (approved, "approved", "Reason A.")]
+
+
+@pytest.mark.req("FR-385")
+async def test_the_exception_log_is_workspace_scoped(
+    client: TestClient, database: Database, workspace_id, grant, approver_headers
+) -> None:
+    """An auditor of another workspace sees none of this workspace's expedited requests."""
+    await _expedited_requests(client, database, workspace_id, grant, approver_headers)
+    other = new_uuid7()
+    auditor = new_uuid7()
+    await grant_roles_as_owner(
+        other, auditor, "auditor", workspace=True, membership=True, rules_author_id=auditor
+    )
+    response = client.get(_EXCEPTIONS, headers=_headers(auditor, other))
+    assert response.status_code == 200, response.text
+    assert response.json()["items"] == []
+
+
+@pytest.mark.req("FR-385")
+async def test_the_exception_log_requires_its_permission(
+    client: TestClient, database: Database, workspace_id, grant, approver_headers
+) -> None:
+    """A caller without `audit:read` (the submitting `pricing_actuary`) is refused."""
+    await _expedited_requests(client, database, workspace_id, grant, approver_headers)
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    response = client.get(_EXCEPTIONS, headers=_headers(submitter, workspace_id))
+    assert response.status_code == 403, response.text
+    assert response.json()["code"] == "PERMISSION_DENIED"
+
+
+@pytest.mark.req("FR-385")
+async def test_the_exception_log_pages_by_cursor(
+    client: TestClient, database: Database, workspace_id, grant, approver_headers
+) -> None:
+    """`limit=1` over the two entries gives two pages and a closing `None` cursor; a limit
+    above the maximum is refused."""
+    approved, rejected, _ = await _expedited_requests(
+        client, database, workspace_id, grant, approver_headers
+    )
+    auditor = await _an_auditor(workspace_id, grant)
+    first = client.get(_EXCEPTIONS, params={"limit": 1}, headers=auditor)
+    assert first.status_code == 200, first.text
+    cursor = first.json()["next_cursor"]
+    assert [i["request"]["id"] for i in first.json()["items"]] == [rejected]
+    assert cursor is not None
+    second = client.get(_EXCEPTIONS, params={"limit": 1, "cursor": cursor}, headers=auditor)
+    assert second.status_code == 200, second.text
+    assert [i["request"]["id"] for i in second.json()["items"]] == [approved]
+    assert second.json()["next_cursor"] is None
+    assert client.get(_EXCEPTIONS, params={"limit": 201}, headers=auditor).status_code == 422

@@ -85,6 +85,7 @@ from model_schema import (
     BandingProposal,
     CasesLog,
     DiagnosticsRead,
+    ExpeditedMarker,
     Factor,
     FactorIntent,
     FactorType,
@@ -283,7 +284,10 @@ class ModelCreate(BaseModel):
     change_reason: str | None = None
 
 
-class RatingVersionSubmit(BaseModel):
+class RatingVersionSubmit(ExpeditedMarker):
+    """The body of a Rating Version's submit, with the expedited marker every submission shape
+    shares (`06` FR-385)."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     change_summary: str
@@ -1294,6 +1298,8 @@ async def submit_rating_version(
             change_summary=body.change_summary,
             blob_store=blob_store,
             load_compiled=load_compiled,
+            expedited=body.expedited,
+            expedited_reason=body.expedited_reason,
         )
         await session.refresh(row)
         return rating_versions_service.to_schema(row)

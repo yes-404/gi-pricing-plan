@@ -104,6 +104,20 @@ def source_columns_of(
     return tuple(sorted(read))
 
 
+def refuse_boolean_source(series: pl.Series, *, reader: str, column: str) -> None:
+    """A source a reader takes as a number holds a number: a Boolean is a changed dtype (FR-87).
+
+    A Boolean would otherwise land in a band or scale a slope like any number, so it
+    is refused before the cast. The text names the reader and the column, never a value
+    (NFR-499).
+    """
+    if series.dtype == pl.Boolean:
+        raise FactorResolutionError(
+            f"{reader} reads {column!r}, a Boolean column, as a number. A Boolean source is a "
+            "changed dtype for a reader that takes a number (FR-87)."
+        )
+
+
 def _cut_values(frame: pl.DataFrame, over: Banding | BandingProposal) -> pl.Series:
     """The values a banding is cut over: a column, or an expression's result (`RL-1615`)."""
     if over.column is not None:
@@ -111,6 +125,7 @@ def _cut_values(frame: pl.DataFrame, over: Banding | BandingProposal) -> pl.Seri
             raise FactorResolutionError(
                 f"cannot band {over.column!r}: this dataset version does not have it (FR-87)."
             )
+        refuse_boolean_source(frame[over.column], reader="a banding", column=over.column)
         return frame[over.column]
     try:
         return frame.with_columns(
@@ -508,6 +523,11 @@ def apply_banding(series: pl.Series, banding: Banding) -> pl.Series:
     names the offending values — the point of declaring the policy is that the silent case
     does not exist.
     """
+    refuse_boolean_source(
+        series,
+        reader=f"banding {banding.slug!r}",
+        column=str(banding.column or banding.source_expression or series.name),
+    )
     values = series.cast(pl.Float64)
     interior = np.asarray(banding.boundaries[1:-1], dtype=np.float64)
     first, last = banding.boundaries[0], banding.boundaries[-1]

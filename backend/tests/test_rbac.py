@@ -500,8 +500,8 @@ async def test_break_glass_is_time_boxed_and_expires(
     admin, target = _user(), _user()
     await _assign(database, workspace_id, admin, "admin")
 
-    # `grant_break_glass` has no application caller: it runs as the owner (and so does the
-    # test's own expiry edit below); the permission reads stay on the login role.
+    # This test calls `grant_break_glass` directly, as the owner (and so does the test's own
+    # expiry edit below); the permission reads stay on the login role.
     async with owner_database.unit_of_work() as session:
         assignment = await rbac.grant_break_glass(
             session,
@@ -578,8 +578,8 @@ async def test_break_glass_is_audited_and_flagged(
     await _assign(database, workspace_id, admin, "admin")
     reason = "Incident INC-4471: approver unavailable, rating fix blocked."
 
-    # `grant_break_glass` has no application caller: it runs as the owner; the audit read
-    # below stays on the login role.
+    # This test calls `grant_break_glass` directly, as the owner; the audit read below stays
+    # on the login role.
     async with owner_database.unit_of_work() as session:
         await rbac.grant_break_glass(
             session,
