@@ -1750,6 +1750,7 @@ dependencies = [
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "sympy" },
+    { name = "threadpoolctl" },
     { name = "xgboost" },
     { name = "zen-engine" },
 ]
@@ -1769,6 +1770,7 @@ requires-dist = [
     { name = "scikit-learn", specifier = ">=1.5,<2" },
     { name = "scipy", specifier = ">=1.14" },
     { name = "sympy", specifier = "==1.14.0" },
+    { name = "threadpoolctl", specifier = ">=3.6" },
     { name = "xgboost", specifier = ">=3.4,<4" },
     { name = "zen-engine", specifier = "==0.53.0" },
 ]

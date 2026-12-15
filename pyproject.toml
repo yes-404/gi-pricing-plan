@@ -165,6 +165,13 @@ ignore_missing_imports = true
 module = ["sympy.*"]
 ignore_missing_imports = true
 
+# threadpoolctl 3.6.0 ships no `py.typed` marker either. Only `pricing_core.modelling.glm`
+# imports it, at call-site scope in `fixed_openmp_pool` (FR-115, ADR-2190), to set and read back
+# the OpenMP pool; the controllers it returns are untyped objects either way.
+[[tool.mypy.overrides]]
+module = ["threadpoolctl"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = [
     "packages/model-schema/tests",

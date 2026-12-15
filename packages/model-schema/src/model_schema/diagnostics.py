@@ -357,6 +357,10 @@ class TypeIIIOmissionReason(enum.StrEnum):
     #: own (FR-92), so dropping it would leave the cross unresolvable and "keeping" it changes
     #: nothing; the interaction itself is tested instead.
     OPERAND_OF_INTERACTION = "operand_of_interaction"
+    #: The fit without the factor was refused `GLM_DID_NOT_CONVERGE` (FR-115): there is no
+    #: reduced deviance to compare, so no test, and the reason is recorded rather than the
+    #: factor left out unseen (FR-172 as amended 2026-12-14).
+    REDUCED_FIT_DID_NOT_CONVERGE = "reduced_fit_did_not_converge"
 
 
 class TypeIIIOmission(BaseModel):

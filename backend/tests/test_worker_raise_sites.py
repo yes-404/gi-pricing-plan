@@ -248,6 +248,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         frozenset({"safe_error_detail(exc)", "spec.model_type", "str(exc)"}),
         "a named fit refusal on the model path (test_error_sinks.py `_SINKS`); no Quote Context",
     ),
+    ("backend/src/app/worker/model_handlers.py", "_transparency", _DYNAMIC): (
+        frozenset({"str(exc)"}),
+        "a `GlmFitError` of the GLM approximation's fit or of its type-III refits, on the model"
+        " path (test_error_sinks.py `_SINKS`); no Quote Context",
+    ),
     ("backend/src/app/worker/model_handlers.py", "_grouping_refusal", _DYNAMIC): (
         frozenset({"model_type", "safe_error_detail(exc)"}),
         "a fit whose Grouping Factor maps none of its column, or meets a value at an ancestor's"
