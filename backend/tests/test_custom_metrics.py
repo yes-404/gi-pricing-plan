@@ -133,6 +133,23 @@ async def test_the_approval_decision_reaches_the_metric(
     assert applied.status == MetricStatus.APPROVED.value
 
 
+@pytest.mark.req("FR-356")
+async def test_the_approval_request_pins_the_metric_certificate(
+    database: Database, workspace_id
+) -> None:
+    actor = await _actuary(database, workspace_id)
+    row = await _certified(database, workspace_id, actor)
+    async with database.unit_of_work() as session:
+        _, request = await service.submit(
+            session,
+            workspace_id=workspace_id,
+            actor=actor,
+            metric_id=row.id,
+            change_summary="certified, ready for review",
+        )
+    assert request.evidence_ids == [f"metric_certificate:{row.certificate_id}"]
+
+
 @pytest.mark.req("FR-154")
 async def test_a_decision_about_another_artifact_type_leaves_the_metric_alone(
     database: Database, workspace_id
