@@ -60,7 +60,7 @@ from model_schema import (
     ResponseKind,
     WeightSpec,
 )
-from pricing_core.modelling.bandings import check_fit_bandings
+from pricing_core.modelling.bandings import check_fit_bandings, refuse_boolean_source
 from pricing_core.modelling.errors import ObjectiveError
 from pricing_core.modelling.factors import FactorMatrix, resolve_factors
 from pricing_core.modelling.groupings import check_fit_groupings, fit_exposure
@@ -297,6 +297,12 @@ def _encode(
             continue
         series = matrix.frame[column]
         order.append(slug)
+        if maps is not None and slug not in maps:
+            # Scoring a feature the fit took as a number (no persisted map): a Boolean here
+            # would be encoded afresh or cast, either way scored as a number (FR-87).
+            refuse_boolean_source(
+                series, reader=f"feature {slug!r}", column=_source_column(factor)
+            )
         if column in matrix.categorical:
             text = series.cast(pl.String)
             if maps is not None and slug in maps:
@@ -347,6 +353,11 @@ def _encode(
     return Encoded(
         np.column_stack(columns), tuple(order), dtypes, encodings, frozenset(unordered)
     )
+
+
+def _source_column(factor: Factor) -> str:
+    """The column a factor reads, for a refusal that names it (the slug when it has none)."""
+    return factor.source_columns[0] if factor.source_columns else factor.slug
 
 
 def _ordered_levels(

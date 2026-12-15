@@ -21,7 +21,7 @@ say `no_interval_models_fitted`.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, assert_never
 from uuid import UUID
 
 import numpy as np
@@ -39,8 +39,10 @@ from model_schema import (
     SCOREABLE_MODEL_STATUSES,
     Banding,
     EbmFitResult,
+    EbmNumericBins,
     EbmSpec,
     Factor,
+    FactorType,
     FitResult,
     GbmFitResult,
     GbmSpec,
@@ -139,18 +141,22 @@ async def predict_rows(
         ids=[f.grouping_id for f in factors if f.grouping_id],
     )
 
-    _refuse_boolean_offset_values(rows, spec)
+    _refuse_boolean_values(rows, spec, fit, factors, bandings)
     offset_source = None
     if isinstance(spec, GlmSpec) and spec.offset.kind == "model":
         # The offset is the source model's linear predictor over these rows, which reads the
-        # source's own offset column (FR-116): its values are read here too, before the frame.
+        # source's own offset column and the Factor sources it takes as a number (FR-116):
+        # they are read here too, before the frame.
         offset_source = await model_service.resolve_offset_model(
             session,
             workspace_id=workspace_id,
             ref=str(spec.offset.offset_model_ref),
             caller_link=spec.link,
         )
-        _refuse_boolean_offset_values(rows, offset_source.spec)
+        _refuse_boolean_values(
+            rows, offset_source.spec, offset_source.fit, offset_source.factors,
+            offset_source.bandings,
+        )
     try:
         frame = pl.DataFrame(rows)
     except (TypeError, ValueError) as exc:
@@ -540,40 +546,112 @@ async def _score_bound(
     return spec.interval_for.alpha, scored
 
 
-def _refuse_boolean_offset_values(rows: Sequence[Mapping[str, Any]], spec: Any) -> None:
-    """A Boolean in the offset column is refused before the rows become a frame (FR-111 for a
-    GLM, FR-121 for a GBM).
+def _refuse_boolean_values(
+    rows: Sequence[Mapping[str, Any]],
+    spec: Any,
+    fit: FitResult,
+    factors: Sequence[Factor],
+    bandings: Mapping[UUID, Banding],
+) -> None:
+    """A Boolean in a column the model takes as a number is refused before the rows become a
+    frame: the offset column (FR-111 for a GLM, FR-121 for a GBM) and each Factor source the
+    model reads as a number (FR-87).
 
     Built from these rows, a column holding one Boolean among numbers is numeric, so its type
-    no longer shows the Boolean. The offset readers refuse a Boolean column by its type, but a
-    mixed column has no such type left to refuse, so each row is read here. `spec` is the
-    scored model's, and for a model offset also the source model's (FR-116), whose own offset
-    column its linear predictor reads. The code is the one the model's offset reader uses; the
-    detail names the column and the row index, never the value (NFR-499). Only the offset
-    column is read: a prediction reads no weight column, so a Boolean there changes no
-    prediction. A row that is not a mapping is skipped: the frame refusal that follows answers
-    a body that does not form a table.
+    no longer shows the Boolean. The readers refuse a Boolean column by its type, but a mixed
+    column has no such type left to refuse, so each row is read here: rows in order, and in a
+    row the offset column first, then the Factor sources in slug order. The offset keeps the
+    code its model's offset reader uses; a Factor source gets `FACTOR_RESOLUTION_FAILED`, the
+    code of the readers. The detail names the column and the row index (and the Factor),
+    never the value (NFR-499). A prediction reads no weight column, so a Boolean there changes
+    no prediction. The work is bounded: at most `MAX_PREDICT_ROWS` rows, times the offset
+    column and the Factors the spec pins. For a model offset it runs again on the source
+    model, whose linear predictor reads the same rows (FR-116).
     """
-    if spec.offset.kind not in {"log_column", "column"}:
-        return
-    column = str(spec.offset.column)
+    _refuse_booleans(rows, _boolean_checks(spec, fit, factors, bandings))
+
+
+def _refuse_booleans(
+    rows: Sequence[Mapping[str, Any]], checks: Sequence[tuple[str, str, str]]
+) -> None:
+    """Reads each row's columns of `checks`, rows in order and in a row the checks in order.
+
+    A row that is not a mapping is skipped: the frame refusal that follows answers a body that
+    does not form a table.
+    """
     for index, row in enumerate(rows):
-        if not isinstance(row, Mapping) or not isinstance(row.get(column), bool):
-            continue
-        if isinstance(spec, GbmSpec):
-            code = (
-                "OFFSET_REQUIRED_FOR_FREQUENCY" if spec.offset.kind == "log_column"
-                else "OFFSET_NOT_RECONSTRUCTABLE"
-            )
-        else:
-            code = "MODEL_OFFSET_MISSING"
-        raise PlatformError(
-            code,
-            "These rows cannot be scored with this model",
-            409,
-            f"{column!r} holds a Boolean at row {index}: a model with an offset requires its "
-            "offset column as a number.",
+        for column, code, reader in checks:
+            if isinstance(row, Mapping) and isinstance(row.get(column), bool):
+                raise PlatformError(
+                    code,
+                    "These rows cannot be scored with this model",
+                    409,
+                    f"{column!r} holds a Boolean at row {index}: {reader}",
+                )
+
+
+def _boolean_checks(
+    spec: Any, fit: FitResult, factors: Sequence[Factor], bandings: Mapping[UUID, Banding]
+) -> list[tuple[str, str, str]]:
+    """`(column, code, reason)` for each column `_refuse_boolean_values` reads, in its order."""
+    checks = _offset_checks(spec)
+    for slug, column in _numeric_sources(fit, factors, bandings):
+        checks.append((
+            column,
+            "FACTOR_RESOLUTION_FAILED",
+            f"factor {slug!r} takes this column as a number (FR-87).",
+        ))
+    return checks
+
+
+def _offset_checks(spec: Any) -> list[tuple[str, str, str]]:
+    """The offset column's `(column, code, reason)`, or none when no offset column is read."""
+    if spec.offset.kind not in {"log_column", "column"}:
+        return []
+    if isinstance(spec, GbmSpec):
+        code = (
+            "OFFSET_REQUIRED_FOR_FREQUENCY" if spec.offset.kind == "log_column"
+            else "OFFSET_NOT_RECONSTRUCTABLE"
         )
+    else:
+        code = "MODEL_OFFSET_MISSING"
+    return [(
+        str(spec.offset.column),
+        code,
+        "a model with an offset requires its offset column as a number.",
+    )]
+
+
+def _numeric_sources(
+    fit: FitResult, factors: Sequence[Factor], bandings: Mapping[UUID, Banding]
+) -> list[tuple[str, str]]:
+    """`(slug, column)` of each Factor source the model reads as a number, in slug order.
+
+    The four readers of FR-87's rule: a column Banding's source; and an identity Factor the
+    fit took as a number, which is a GLM slope term (the term is the bare slug), a GBM feature
+    with no persisted encoding map, or an EBM feature with numeric bins.
+    """
+    sources: dict[str, str] = {}
+    for factor in factors:
+        if factor.type is FactorType.BANDING and factor.source_columns:
+            banding = bandings.get(factor.banding_id) if factor.banding_id else None
+            if banding is None or banding.column is not None:
+                sources[factor.slug] = factor.source_columns[0]
+    if isinstance(fit, GlmFitResult):
+        numeric = {c.term for c in fit.coefficients}
+    elif isinstance(fit, GbmFitResult):
+        numeric = {s for s in fit.feature_order if s not in fit.categorical_maps}
+    elif isinstance(fit, EbmFitResult):
+        numeric = {
+            s for s, bins in zip(fit.feature_order, fit.bins, strict=True)
+            if isinstance(bins, EbmNumericBins)
+        }
+    else:
+        assert_never(fit)
+    for factor in factors:
+        if factor.type is FactorType.IDENTITY and factor.source_columns and factor.slug in numeric:
+            sources[factor.slug] = factor.source_columns[0]
+    return sorted(sources.items())
 
 
 def _unscoreable(exc: Any) -> PlatformError:

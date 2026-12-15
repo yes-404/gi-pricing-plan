@@ -41,6 +41,7 @@ from model_schema import (
     ModelSpec,
     UnseenLevelBehaviour,
 )
+from pricing_core.modelling.bandings import refuse_boolean_source
 from pricing_core.modelling.factors import (
     CROSS_SEPARATOR,
     resolve_factor_columns,
@@ -486,6 +487,14 @@ def _refuse_unproducible_numeric_levels(
         _refuse_unproducible_numeric_level(coefficient.term, slug, level, dtypes[column])
 
 
+def _source_column(factors: Sequence[Factor], slug: str) -> str:
+    """The column the factor `slug` reads, for a refusal that names it (the slug otherwise)."""
+    for factor in factors:
+        if factor.slug == slug and factor.source_columns:
+            return factor.source_columns[0]
+    return slug
+
+
 def _design_columns(
     fit: GlmFitResult,
     terms: Mapping[str, str],
@@ -561,7 +570,11 @@ def _design_columns(
                 "resolves.",
                 terms=[term],
             )
-        yield coefficient, column_of(column).cast(pl.Float64).to_numpy()
+        values = column_of(column)
+        refuse_boolean_source(
+            values, reader=f"term {term!r}", column=_source_column(factors, term)
+        )
+        yield coefficient, values.cast(pl.Float64).to_numpy()
 
 
 def _offset(
@@ -900,6 +913,10 @@ def predict_ebm(
                 terms=[slug],
             )
         if isinstance(bins, EbmNumericBins):
+            refuse_boolean_source(
+                matrix.frame[column], reader=f"feature {slug!r}",
+                column=_source_column(factors, slug),
+            )
             values = matrix.frame[column].cast(pl.Float64).to_numpy()
             # Non-finite values follow `np.searchsorted` semantics exactly — the same
             # rule the fitted estimator applied, so scoring agrees with `interpret`

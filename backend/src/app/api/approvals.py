@@ -7,6 +7,7 @@
 | `GET` | `/api/v1/approval-requests/{id}` — one request with its decisions |
 | `POST` | `/api/v1/approval-requests/{id}/decide` — approve / reject / request changes |
 | `POST` | `/api/v1/approval-requests/{id}/withdraw` |
+| `GET` | `/api/v1/approval-exceptions` — the exception log of expedited requests (FR-385) |
 | `GET`/`PUT` | `/api/v1/approval-policy` |
 
 **FR-358's Approvals inbox is not this.** The list endpoint supports its query
@@ -48,6 +49,7 @@ from app.platform import perils as perils_service
 from app.platform import rating_versions as rating_versions_service
 from app.platform import validation_rules as validation_rules_service
 from model_schema import (
+    ApprovalException,
     ApprovalPolicy,
     ApprovalRequest,
     ApprovalStatus,
@@ -66,6 +68,7 @@ router = APIRouter(tags=["governance"])
 AnyCaller = Annotated[Caller, Depends(counted_caller)]
 Decider = Annotated[Caller, Depends(requires(Permission.APPROVAL_DECIDE))]
 PolicyAdmin = Annotated[Caller, Depends(requires(Permission.ADMIN_MANAGE_ROLES))]
+AuditReader = Annotated[Caller, Depends(requires(Permission.AUDIT_READ))]
 
 
 def _database(request: Request) -> Database:
@@ -131,6 +134,8 @@ async def submit_for_approval(
             environment=body.environment,
             resolve=_resolve_the_artifact,
             checklist=body.checklist,
+            expedited=body.expedited,
+            expedited_reason=body.expedited_reason,
         )
         return service.to_approval_request(row, [])
 
@@ -181,6 +186,76 @@ async def list_requests(
     page_rows = rows[:limit]
     return Page[ApprovalRequest](
         items=[await _detail(database, row) for row in page_rows],
+        next_cursor=encode_cursor(page_rows[-1].id) if has_more and page_rows else None,
+        total_estimate=total,
+    )
+
+
+@router.get(
+    "/approval-exceptions",
+    summary="The exception log: every expedited request",
+    responses=problems(400, 401, 403, 422),
+)
+async def list_exceptions(
+    caller: AuditReader,
+    database: DatabaseDep,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+) -> Page[ApprovalException]:
+    """FR-385's standing exception log, reviewed at the next committee: every expedited
+    request in the workspace, whatever its status, newest first, each with its reason.
+
+    Under `audit:read`, because the reason is shown only to its holders: a request read
+    (`ApprovalRequest`) carries the marker and never the reason. Read-only and
+    cursor-paginated as the request list is; a page's decisions are read in one query.
+    """
+    conditions: list[Any] = [
+        ApprovalRequestRow.workspace_id == caller.workspace_id,
+        ApprovalRequestRow.expedited.is_(True),
+    ]
+    after = decode_cursor(cursor)
+    query = (
+        select(ApprovalRequestRow)
+        .where(*conditions)
+        .order_by(ApprovalRequestRow.id.desc())
+        .limit(limit + 1)
+    )
+    if after is not None:
+        query = query.where(ApprovalRequestRow.id < after)
+
+    async with database.session() as session:
+        rows = list((await session.execute(query)).scalars())
+        page_rows = rows[:limit]
+        decisions: dict[UUID, list[ApprovalDecisionRow]] = {row.id: [] for row in page_rows}
+        if page_rows:
+            for decision in (
+                await session.execute(
+                    select(ApprovalDecisionRow)
+                    .where(ApprovalDecisionRow.request_id.in_(list(decisions)))
+                    .order_by(ApprovalDecisionRow.at)
+                )
+            ).scalars():
+                decisions[decision.request_id].append(decision)
+        total = (
+            await session.execute(
+                select(func.count()).select_from(
+                    select(ApprovalRequestRow.id)
+                    .where(*conditions)
+                    .limit(COUNT_CAP)
+                    .subquery()
+                )
+            )
+        ).scalar_one()
+
+    has_more = len(rows) > limit
+    return Page[ApprovalException](
+        items=[
+            ApprovalException(
+                request=service.to_approval_request(row, decisions[row.id]),
+                expedited_reason=row.expedited_reason or "",
+            )
+            for row in page_rows
+        ],
         next_cursor=encode_cursor(page_rows[-1].id) if has_more and page_rows else None,
         total_estimate=total,
     )

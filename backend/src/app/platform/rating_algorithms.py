@@ -22,6 +22,7 @@ from app.platform import audit
 from app.platform.model_rows import model_spec_of
 from app.platform.modelling import load_factors
 from app.platform.perils import load_structure_by_ref
+from app.platform.transformations import load_bandings
 from model_schema import (
     ArtifactRef,
     FieldError,
@@ -49,7 +50,11 @@ from pricing_core.modelling.factors import (
     required_model_inputs,
 )
 from pricing_core.rating.compile import (
+    bool_fed_numeric_inputs,
+    bool_input_type_mismatch,
+    numeric_model_inputs,
     peril_model_refs,
+    producer_types,
     refuse_control_in_features,
     validate_algorithm,
 )
@@ -323,6 +328,77 @@ async def check_model_call_feature_maps(
                 )
 
 
+async def _numeric_inputs_at_save(
+    session: AsyncSession, workspace_id: UUID, ref: ArtifactRef, seen: set[str]
+) -> set[str]:
+    """The inputs `ref` takes as a number (compile's `numeric_model_inputs`), its offset
+    model's included; empty for a Model that does not exist yet (R1: an algorithm saves before
+    its models do, and compile, the gate of record, checks it then)."""
+    if str(ref) in seen:
+        return set()
+    seen.add(str(ref))
+    row = await session.scalar(
+        select(ModelRow).where(
+            ModelRow.workspace_id == workspace_id,
+            ModelRow.model_family_slug == ref.slug,
+            ModelRow.version == ref.version,
+        )
+    )
+    if row is None or row.fit_result is None:
+        return set()
+    spec = model_spec_of(row)
+    factors = await load_factors(session, workspace_id=workspace_id, factor_ids=list(spec.factors))
+    bandings = await load_bandings(
+        session, workspace_id=workspace_id, ids=[f.banding_id for f in factors if f.banding_id]
+    )
+    offset = spec.offset
+    column = offset.column if offset.kind in ("log_column", "column") else None
+    numeric = numeric_model_inputs(
+        row.fit_result, factors, bandings.values(), offset_column=column
+    )
+    if offset.kind == "model" and offset.offset_model_ref is not None:
+        source = ArtifactRef.model_validate(offset.offset_model_ref)
+        numeric |= await _numeric_inputs_at_save(session, workspace_id, source, seen)
+    return numeric
+
+
+async def check_model_call_input_types_at_save(
+    session: AsyncSession, workspace_id: UUID, algorithm: RatingAlgorithm
+) -> None:
+    """FR-227 at save for a `model_call`'s inputs: a `bool` producer mapped onto an input the
+    pinned model takes as a number is refused with `RATING_TYPE_MISMATCH` (422), the pair
+    compile refuses (FR-240). A peril structure's components are checked each; a model or
+    structure that does not exist yet saves, and compile refuses it then."""
+    declared = {field.name: field.type.value for field in algorithm.input_contract}
+    types = producer_types(algorithm.steps, declared)
+    for step in algorithm.steps:
+        if not isinstance(step, RatingModelCallStep):
+            continue
+        if step.model_ref is not None:
+            models: list[ArtifactRef] = [step.model_ref]
+        else:
+            assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
+            structure = step.peril_structure_ref
+            models = await _component_model_refs(session, workspace_id, structure) or []
+        for model_ref in models:
+            numeric = await _numeric_inputs_at_save(session, workspace_id, model_ref, set())
+            for name, slug in bool_fed_numeric_inputs(types, step.feature_map, numeric):
+                message = bool_input_type_mismatch(step.step_id, name, slug, str(model_ref))
+                raise PlatformError(
+                    "RATING_TYPE_MISMATCH",
+                    "Rating Type Mismatch",
+                    422,
+                    message,
+                    errors=(
+                        FieldError(
+                            field=f"steps.{step.step_id}.feature_map.{name}",
+                            code="RATING_TYPE_MISMATCH",
+                            message=message,
+                        ),
+                    ),
+                )
+
+
 async def create_algorithm(
     database: Database,
     workspace_id: UUID,
@@ -340,6 +416,7 @@ async def create_algorithm(
 
     async with database.unit_of_work() as session:
         await check_model_call_feature_maps(session, workspace_id, algorithm.steps)
+        await check_model_call_input_types_at_save(session, workspace_id, algorithm)
         existing = await session.scalar(
             select(RatingAlgorithmRow).where(
                 RatingAlgorithmRow.workspace_id == workspace_id,

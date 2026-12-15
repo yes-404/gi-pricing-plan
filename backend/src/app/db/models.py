@@ -897,6 +897,13 @@ class ApprovalRequestRow(Base):
     evidence_ids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
+    # FR-385: submitted under the policy's expedited count, and why. The reason is present
+    # exactly when the marker is set (`expedited_reason_iff_expedited`); a request written
+    # before the columns existed reads as not expedited.
+    expedited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    expedited_reason: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         # One open request per artifact version. A second would let two reviews of the same
@@ -910,6 +917,16 @@ class ApprovalRequestRow(Base):
         ),
         Index("ix_approval_requests_workspace_status", "workspace_id", "status"),
         CheckConstraint("approvers_required >= 1", name="approvers_required_positive"),
+        CheckConstraint(
+            "expedited = (expedited_reason IS NOT NULL)", name="expedited_reason_iff_expedited"
+        ),
+        # The exception log (FR-385) reads a workspace's expedited requests, newest first.
+        Index(
+            "ix_approval_requests_expedited",
+            "workspace_id",
+            "id",
+            postgresql_where=expedited,
+        ),
         {
             "info": {
                 "immutability": "guarded",
@@ -1137,6 +1154,12 @@ class DatasetVersionRow(Base):
     #: "2026-10-14 13:27:39 BST"). **Set by `dataset_versions_snapshot_guard()`, never by the
     #: application** (nothing assigns it), and never changed after. Read-only here.
     data_frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: The status the version held when it moved to `archived` (`01` FR-53 as amended
+    #: 2026-12-14): `validated`, `draft` or `failed`. **Set by `dataset_versions_snapshot_guard()`
+    #: at the move to `archived`, never by the application** (it refuses any other value), and
+    #: never changed after. NULL on a version that is not archived, and on an archived version
+    #: whose prior status is not known, which does not hold a model's fit (it fails closed).
+    archived_from: Mapped[str | None] = mapped_column(String(16))
     #: The previous version id in the same dataset, null on version 1.
     parent_id: Mapped[UUID | None] = mapped_column(PgUUID(as_uuid=True))
     labels: Mapped[dict[str, str]] = mapped_column(JSONB, nullable=False, default=dict)
@@ -1159,6 +1182,11 @@ class DatasetVersionRow(Base):
         CheckConstraint(
             "period_to IS NULL OR period_from IS NULL OR period_to >= period_from",
             name="period_is_ordered",
+        ),
+        CheckConstraint(
+            "archived_from IS NULL OR "
+            "(status = 'archived' AND archived_from IN ('draft', 'validated', 'failed'))",
+            name="archived_from_only_when_archived",
         ),
         {
             "info": {

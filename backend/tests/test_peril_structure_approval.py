@@ -35,12 +35,14 @@ from backend.tests.test_rating_version_compile import (
     _run_compile_job,
 )
 from backend.tests.test_rating_version_create_pins import _algorithm, _body
+from backend.tests.test_rating_version_flags import _all_statements, _locked_dataset_version_read
 from sqlalchemy import select
 
 from app.db.models import (
     ApprovalDecisionRow,
     ApprovalRequestRow,
     AuditEventRow,
+    DatasetVersionRow,
     ModelRow,
     PerilStructureRow,
 )
@@ -272,6 +274,109 @@ async def test_a_peril_structure_with_an_unapproved_component_is_refused_at_appr
     assert request is not None
     assert request.status == "review"
     assert decisions == [], "the decision must roll back with the carry"
+
+
+async def _approved_component_in_review(
+    database: Database, blob_store, workspace_id
+) -> tuple[PerilStructureRow, UUID, str, UUID]:
+    """A structure in `review` over one approved component model; the component's ref and
+    the id of the Dataset Version it was fitted on."""
+    actor, version_id, area, split = await _book(database, blob_store, workspace_id)
+    peril = await _burning_cost_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    component = str(peril.burning_cost_model)
+    model_id = await _model_id(database, component)
+    await _set_model_status(database, model_id, ModelStatus.APPROVED)
+    structure, request_id = await _in_review(
+        database, blob_store, workspace_id, actor, [peril], f"ps-{uuid4().hex[-6:]}"
+    )
+    async with database.session() as session:
+        model = await session.get(ModelRow, model_id)
+    assert model is not None
+    return structure, request_id, component, model.dataset_version_id
+
+
+async def _move_dataset_version(database: Database, dv_id: UUID, *statuses: str) -> None:
+    """Move a Dataset Version through `statuses`, one committed step each."""
+    for status in statuses:
+        async with database.unit_of_work() as session:
+            row = await session.get(DatasetVersionRow, dv_id)
+            assert row is not None
+            row.status = status
+
+
+@pytest.mark.req("FR-359")
+@pytest.mark.req("FR-205")
+async def test_a_peril_structure_over_a_flagged_component_is_refused_at_approve(
+    api_client, database, blob_store, workspace_id, grant
+) -> None:
+    """An approved component whose Dataset Version was invalidated after submission: `409
+    ARTIFACT_FLAGGED` naming the component and the flag; nothing moves."""
+    structure, request_id, component, dv_id = await _approved_component_in_review(
+        database, blob_store, workspace_id
+    )
+    # `01` FR-53: a re-run that fails takes the version back to `draft`.
+    await _move_dataset_version(database, dv_id, "validating", "draft")
+    approver = await _approver(grant, workspace_id)
+
+    with _all_statements() as seen:
+        refused = _decide(api_client, request_id, approver)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "ARTIFACT_FLAGGED"
+    assert f"{component} is flagged dataset_invalidated" in refused.text
+    assert _locked_dataset_version_read(seen), "the approval's flag read is not locked FOR SHARE"
+    assert await _status(database, structure.id) == "review"
+    async with database.session() as session:
+        decisions = (
+            await session.execute(
+                select(ApprovalDecisionRow).where(ApprovalDecisionRow.request_id == request_id)
+            )
+        ).all()
+    assert decisions == [], "the decision must roll back with the refusal"
+
+
+@pytest.mark.req("FR-53")
+@pytest.mark.req("FR-359")
+@pytest.mark.parametrize(
+    "path",
+    [("validating", "draft", "archived"), ("validating", "failed", "archived")],
+    ids=["invalidated-then-archived", "failed-then-archived"],
+)
+async def test_a_peril_structure_over_a_dataset_version_archived_unfixed_is_refused(
+    api_client, database, blob_store, workspace_id, grant, path
+) -> None:
+    """Archived after a failed re-run or a failed run, the version still flags the component:
+    archiving is not a fix (the ruling of 2026-12-14 on the archive path)."""
+    structure, request_id, component, dv_id = await _approved_component_in_review(
+        database, blob_store, workspace_id
+    )
+    await _move_dataset_version(database, dv_id, *path)
+
+    refused = _decide(api_client, request_id, await _approver(grant, workspace_id))
+
+    assert refused.status_code == 409, refused.text
+    assert f"{component} is flagged dataset_invalidated" in refused.text
+    assert await _status(database, structure.id) == "review"
+
+
+@pytest.mark.req("FR-359")
+@pytest.mark.req("FR-205")
+async def test_a_peril_structure_over_a_component_on_an_archived_dataset_version_is_approved(
+    api_client, database, blob_store, workspace_id, grant
+) -> None:
+    """The control: a Dataset Version archived from `validated` does not flag the component
+    (`01` FR-53)."""
+    structure, request_id, _, dv_id = await _approved_component_in_review(
+        database, blob_store, workspace_id
+    )
+    await _move_dataset_version(database, dv_id, "archived")
+
+    approved = _decide(api_client, request_id, await _approver(grant, workspace_id))
+
+    assert approved.status_code == 200, approved.text
+    assert await _status(database, structure.id) == "approved"
 
 
 @pytest.mark.req("FR-363")
