@@ -172,7 +172,7 @@ _INPUT_FREE = {
     # only (`test_the_gbm_factor_refusal_message_is_exactly_its_structural_fields` pins the text)
     ("rating/compile.py", "check_model_call_gbm_factors"): 1,
     ("rating/compile.py", "_refuse_peril_model_calls"): 1,  # :815 step id, ref, names
-    ("rating/compile.py", "_resolve_peril_components"): 2,  # refs, peril, status
+    ("rating/compile.py", "_resolve_peril_components"): 1,  # refs, peril, status
     # #1716 (FR-240, NFR-499): the one stored-payload refusal names the artifact and the safe
     # validation detail, never a stored value (`test_rating_stored_payload_refusal.py` plants a
     # sentinel at every site)
