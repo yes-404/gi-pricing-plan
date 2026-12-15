@@ -123,6 +123,11 @@
       "title": "Evidence Ids",
       "type": "array"
     },
+    "expedited": {
+      "default": false,
+      "title": "Expedited",
+      "type": "boolean"
+    },
     "id": {
       "format": "uuid",
       "title": "Id",

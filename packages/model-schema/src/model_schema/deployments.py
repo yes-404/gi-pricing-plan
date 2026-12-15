@@ -24,7 +24,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from model_schema.approvals import PromotionSkip
+from model_schema.approvals import ExpeditedMarker, PromotionSkip
 from model_schema.refs import ArtifactRef, Slug
 
 __all__ = [
@@ -219,8 +219,9 @@ class DeploymentRequest(BaseModel):
     created_at: datetime
 
 
-class DeploymentRequestCreate(BaseModel):
-    """The body of `POST /api/v1/environments/{env}/deployment-requests`."""
+class DeploymentRequestCreate(ExpeditedMarker):
+    """The body of `POST /api/v1/environments/{env}/deployment-requests`, with the expedited
+    marker every submission shape shares (`06` FR-385)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

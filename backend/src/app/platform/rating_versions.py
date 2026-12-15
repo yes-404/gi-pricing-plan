@@ -380,8 +380,13 @@ async def submit_for_review(
     change_summary: str,
     blob_store: BlobStore,
     load_compiled: BundleLoader | None = None,
+    expedited: bool = False,
+    expedited_reason: str | None = None,
 ) -> tuple[RatingVersionRow, ApprovalRequestRow]:
     """`draft → review`, creating the approval request through governance.
+
+    `expedited` and `expedited_reason` are the submission's expedited marker (`06` FR-385),
+    passed to `approvals.submit` unchanged: the evidence below is required all the same.
 
     Before the request is created, the golden-quote gate runs (`03` FR-260 as amended
     2026-09-28): every golden quote of the algorithm's Regression Suite is re-scored
@@ -512,6 +517,8 @@ async def submit_for_review(
         submitter=actor,
         artifact_ref=ref,
         change_summary=change_summary,
+        expedited=expedited,
+        expedited_reason=expedited_reason,
     )
     row.status = RatingVersionStatus.REVIEW.value
     row.approval_request_id = request.id

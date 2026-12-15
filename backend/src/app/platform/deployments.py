@@ -386,6 +386,8 @@ async def submit_request(
             if isinstance(evidence.uat_deployment, UUID)
             else ()
         ),
+        expedited=body.expedited,
+        expedited_reason=body.expedited_reason,
     )
     row.approval_request_id = submitted.id
     await session.flush()
