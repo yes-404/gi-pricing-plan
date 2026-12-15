@@ -63,6 +63,7 @@ from pricing_core.modelling.diagnostics import (
 )
 from pricing_core.modelling.errors import ModellingError
 from pricing_core.modelling.predict import score_fitted, unseen_level_mask
+from pricing_core.modelling.weights import refuse_a_boolean_weight
 
 __all__ = ["ComparisonCandidate", "compare_models"]
 
@@ -111,9 +112,12 @@ def compare_models(
     `baseline` names the model double lift is measured against, defaulting to the first
     candidate. The `split_ref` is **not** verified here — that is the platform's job, because
     it needs the split artifact — but every candidate must agree on one, and the disagreement
-    is refused rather than silently resolved to the first.
+    is refused rather than silently resolved to the first. A Boolean weight column in the
+    holdout is refused (FR-111) before any weight is read.
     """
     _refuse_an_incomparable_set(candidates, holdout)
+    for candidate in candidates:
+        refuse_a_boolean_weight(holdout, candidate.spec, ModellingError, what="the holdout")
 
     refs = tuple(c.ref for c in candidates)
     baseline_ref = baseline or refs[0]

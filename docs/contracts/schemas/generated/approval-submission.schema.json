@@ -58,6 +58,26 @@
       ],
       "default": null,
       "title": "Environment"
+    },
+    "expedited": {
+      "default": false,
+      "description": "FR-385: an emergency change, under the policy's reduced approver count.",
+      "title": "Expedited",
+      "type": "boolean"
+    },
+    "expedited_reason": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why the change cannot wait, at most 2000 characters: required exactly when `expedited` is set, and shown only to a holder of `audit:read`.",
+      "title": "Expedited Reason"
     }
   },
   "required": [

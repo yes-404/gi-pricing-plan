@@ -999,3 +999,37 @@ async def test_a_holdout_value_at_an_ancestor_level_fails_the_transparency_job_w
         GroupingAncestorLevelError("GROUPING_VALUE_AT_ANCESTOR_LEVEL", "x")
     ).detail
     assert "u1" not in str(job_row.error)
+
+
+@pytest.mark.req("FR-115")
+async def test_a_thread_limit_below_the_pool_fails_the_transparency_job_with_its_code(
+    database: Database, blob_store: BlobStore, workspace_id: UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The GLM approximation of a GBM is fitted by `fit_glm` (FR-137), so an OpenMP thread limit
+    below the fixed pool refuses it as it refuses a GLM fit Job (FR-115 as amended 2026-12-14).
+    The Job stores `GLM_THREAD_POOL_UNSETTABLE` with the message naming `OMP_THREAD_LIMIT`, never
+    `JOB_HANDLER_FAILED`. The limit is planted as the runtime's reading, so the test needs no
+    environment variable set before the runtime loads."""
+    from app.db.models import JobRow
+    from pricing_core.modelling import glm as glm_module
+
+    model_id, status = await _fitted_gbm(database, blob_store, workspace_id)
+    assert status is JobStatus.SUCCEEDED
+    actor = await _actuary(database, workspace_id)
+    monkeypatch.setattr(glm_module, "_omp_thread_limit", lambda _path: 2)
+    async with database.unit_of_work() as session:
+        job = await job_service.submit(
+            session, JobKind.MODEL_TRANSPARENCY,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(model_id), "sample": 2_000},
+            actor, workspace_id=workspace_id,
+        )
+
+    assert await execute_job(database, job.id, blob_store) is JobStatus.FAILED
+    async with database.session() as session:
+        job_row = await session.get(JobRow, job.id)
+    assert job_row is not None
+    assert job_row.error is not None
+    assert job_row.error["code"] == "GLM_THREAD_POOL_UNSETTABLE"
+    assert "OMP_THREAD_LIMIT" in job_row.error["message"]

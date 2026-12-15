@@ -34,12 +34,32 @@
     }
   },
   "additionalProperties": false,
-  "description": "The body of `POST /api/v1/environments/{env}/deployment-requests`.",
+  "description": "The body of `POST /api/v1/environments/{env}/deployment-requests`, with the expedited\nmarker every submission shape shares (`06` FR-385).",
   "properties": {
     "change_summary": {
       "minLength": 1,
       "title": "Change Summary",
       "type": "string"
+    },
+    "expedited": {
+      "default": false,
+      "description": "FR-385: an emergency change, under the policy's reduced approver count.",
+      "title": "Expedited",
+      "type": "boolean"
+    },
+    "expedited_reason": {
+      "anyOf": [
+        {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why the change cannot wait, at most 2000 characters: required exactly when `expedited` is set, and shown only to a holder of `audit:read`.",
+      "title": "Expedited Reason"
     },
     "rating_version_ref": {
       "$ref": "#/$defs/ArtifactRef"

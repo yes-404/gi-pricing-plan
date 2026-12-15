@@ -37,6 +37,8 @@ const INTACT: ChainVerification = {
   last_sequence: 2,
   events_checked: 2,
   intact: true,
+  break_count: 0,
+  breaks_truncated: false,
 };
 
 const ROUTER_LINK = { RouterLink: { props: ["to"], template: '<a :href="to"><slot /></a>' } };

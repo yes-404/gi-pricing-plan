@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from decimal import Decimal
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -27,6 +29,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import AuditEventRow, WorkspaceRow
+from app.errors import PlatformError
 from app.observability.logging import get_logger
 from app.observability.trace import current_trace_id
 from model_schema import (
@@ -49,8 +52,12 @@ from model_schema.audit import HASH_PREFIX
 
 __all__ = [
     "ANCHORED_ACTION",
+    "BREAKS_LISTED",
+    "READINGS_PER_ROW",
     "RETURNED_LEGACY_ACTIONS",
+    "ChainBreak",
     "ChainBrokenError",
+    "ChainScan",
     "VerifiedSpan",
     "anchor",
     "artifact_history",
@@ -60,6 +67,7 @@ __all__ = [
     "record",
     "verify_chain",
     "verify_range",
+    "verify_scan",
     "workspace_entity_ref",
 ]
 
@@ -105,6 +113,47 @@ class ChainBrokenError(Exception):
         self.checked = checked
 
 
+#: `06` §4.5, dated 2026-12-14: a float of this magnitude or more that is integral is written
+#: as the int, because JSONB stores it with no fractional part and hands it back as an int. Below
+#: it, a float's JSON form keeps its point and reads back as the same float.
+STORED_AS_INT_FROM: Final = 1e16
+
+
+def _not_representable(path: str) -> PlatformError:
+    """The refusal of a value the audit record cannot store, naming where it is, never what."""
+    return PlatformError(
+        "AUDIT_VALUE_NOT_REPRESENTABLE",
+        "Audit value not representable",
+        422,
+        f"The audit record cannot store the value at `{path}` as JSON; nothing was written.",
+        location={"field": path},
+    )
+
+
+def _normalise(value: Any, path: str) -> Any:
+    """`value` as the store will hand it back, or the refusal of what it cannot hold (`06` §4.5).
+
+    `-0.0` becomes `0.0`; an integral float of `STORED_AS_INT_FROM` or more becomes the int; a
+    non-finite float, and any value that is not JSON (a `Decimal`, a date), is refused. Dicts and
+    lists are walked at any depth and copied, so the caller's object is never changed.
+    """
+    if value is None or isinstance(value, bool | str | int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise _not_representable(path)
+        if value == 0.0:
+            return 0.0
+        if abs(value) >= STORED_AS_INT_FROM and value.is_integer():
+            return int(value)
+        return value
+    if isinstance(value, dict):
+        return {key: _normalise(item, f"{path}.{key}") for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_normalise(item, f"{path}[{index}]") for index, item in enumerate(value)]
+    raise _not_representable(path)
+
+
 async def record(
     session: AsyncSession,
     *,
@@ -130,6 +179,10 @@ async def record(
             "share the caller's transaction — writing it in its own would leave the "
             "record and the change able to disagree. Use Database.unit_of_work()."
         )
+    # Before the lock and before the hash (`06` §4.5): the values hashed are the values stored,
+    # in the form the store hands back, so the event verifies after it is read.
+    before = None if before is None else _normalise(before, "before")
+    after = None if after is None else _normalise(after, "after")
 
     await _lock_workspace(session, workspace_id)
 
@@ -380,6 +433,218 @@ async def verify_range(
         events_checked=checked,
         whole_chain=whole,
     )
+
+
+#: `06` FR-372, dated 2026-12-14: a verification report lists at most this many breaks, with
+#: their count and a flag saying the list was cut.
+BREAKS_LISTED: Final = 1000
+#: The readings of a row's stored numbers tried when classing a break. A row with more
+#: readings than this is tried in one reading only (every number read the float way), then
+#: classed `content`: no verification runs a search that grows with what a row holds.
+READINGS_PER_ROW: Final = 1024
+
+BreakKind = Literal["number_form", "content"]
+
+
+@dataclass(frozen=True)
+class ChainBreak:
+    """One row that did not verify, and its class (FR-372)."""
+
+    sequence: int
+    event_id: UUID
+    reason: str
+    kind: BreakKind
+
+
+@dataclass(frozen=True)
+class ChainScan:
+    """A whole scan of a span: `span` and `first` as `verify_range` would have answered them
+    (the span verified before the first break, and that break), and every break in order."""
+
+    span: VerifiedSpan
+    breaks: list[ChainBreak]
+    break_count: int
+
+    @property
+    def first(self) -> ChainBreak | None:
+        return self.breaks[0] if self.breaks else None
+
+
+_Path = tuple[str | int, ...]
+
+
+def _candidates(value: Any, path: _Path) -> list[_Path]:
+    """Where a stored number may have been written in another form: an int of
+    `STORED_AS_INT_FROM` or more that is a float's shortest decimal form (`repr`, which is what
+    `json.dumps` wrote and the store kept as that int) and a `0.0` (written as `-0.0`). Any other
+    int was never written as a float, so it is no candidate."""
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int):
+        in_range = STORED_AS_INT_FROM <= abs(value) <= 1.7976931348623157e308
+        return [path] if in_range and int(Decimal(repr(float(value)))) == value else []
+    if isinstance(value, float):
+        return [path] if value == 0.0 else []
+    if isinstance(value, dict):
+        return [p for key, item in value.items() for p in _candidates(item, (*path, key))]
+    if isinstance(value, list):
+        return [p for index, item in enumerate(value) for p in _candidates(item, (*path, index))]
+    return []
+
+
+def _read_back(value: Any, path: _Path, converted: frozenset[_Path]) -> Any:
+    """`value` with each number at a `converted` path read in its pre-2026-12-14 form."""
+    if path in converted:
+        return -0.0 if isinstance(value, float) else float(value)
+    if isinstance(value, dict):
+        return {key: _read_back(item, (*path, key), converted) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_read_back(item, (*path, index), converted) for index, item in enumerate(value)]
+    return value
+
+
+def _readings(paths: list[_Path]) -> list[frozenset[_Path]]:
+    """Every reading to try, all-converted first; only that one beyond `READINGS_PER_ROW`."""
+    if not paths:
+        return []
+    every = frozenset(paths)
+    if 2 ** len(paths) > READINGS_PER_ROW:
+        return [every]
+    readings = [every]
+    for mask in range(1, 2 ** len(paths) - 1):
+        readings.append(frozenset(p for bit, p in enumerate(paths) if mask >> bit & 1))
+    return readings
+
+
+def _core_of(row: AuditEventRow, before: Any, after: Any) -> AuditEventCore:
+    return AuditEventCore(
+        id=row.id,
+        workspace_id=row.workspace_id,
+        at=row.at,
+        actor=Principal.model_validate(row.actor),
+        source=row.source,
+        action=row.action,
+        entity_ref=row.entity_ref,
+        before=before,
+        after=after,
+        justification=row.justification,
+        trace_id=row.trace_id,
+        job_id=row.job_id,
+    )
+
+
+def _break_kind(row: AuditEventRow) -> BreakKind:
+    """`number_form` when the row's hash matches some reading of its stored numbers in the form
+    they were written before 2026-12-14; otherwise `content`. Either is a failure."""
+    paths = _candidates(row.before, ("before",)) + _candidates(row.after, ("after",))
+    for converted in _readings(paths):
+        try:
+            core = _core_of(
+                row,
+                _read_back(row.before, ("before",), converted),
+                _read_back(row.after, ("after",), converted),
+            )
+        except (ValueError, TypeError):
+            continue
+        if compute_event_hash(core, prev_event_hash=row.prev_event_hash) == row.event_hash:
+            return "number_form"
+    return "content"
+
+
+async def verify_scan(
+    session: AsyncSession,
+    workspace_id: UUID,
+    *,
+    from_: datetime | None = None,
+    to: datetime | None = None,
+) -> ChainScan:
+    """`verify_range` that does not stop: every row of the span is judged on its own (FR-372).
+
+    After a broken row the scan carries on from that row's STORED hash and sequence, so a row
+    after a break verifies or breaks by its own content and link. Each break is classed
+    (`_break_kind`); every break is a failure, and nothing is re-hashed or rewritten. `span` is
+    what `verify_range` would have reported, so a caller that stops at the first break reads the
+    same numbers. Rows are streamed, and at most `BREAKS_LISTED` breaks are kept.
+    """
+    whole = from_ is None and to is None
+    first_sequence = 1
+    last_sequence: int | None = None
+    expected_prev: str | None = None
+    if not whole:
+        bounds = await _resolve_span(session, workspace_id, from_, to)
+        if bounds is None:
+            return ChainScan(VerifiedSpan(None, None, 0, whole_chain=False), [], 0)
+        first_sequence, last_sequence = bounds
+        if first_sequence > 1:
+            expected_prev = (
+                await session.execute(
+                    select(AuditEventRow.event_hash).where(
+                        AuditEventRow.workspace_id == workspace_id,
+                        AuditEventRow.sequence == first_sequence - 1,
+                    )
+                )
+            ).scalar()
+
+    query = select(AuditEventRow).where(
+        AuditEventRow.workspace_id == workspace_id,
+        AuditEventRow.sequence >= first_sequence,
+    )
+    if last_sequence is not None:
+        query = query.where(AuditEventRow.sequence <= last_sequence)
+    rows = await session.stream_scalars(
+        query.order_by(AuditEventRow.sequence), execution_options={"yield_per": 1000}
+    )
+
+    expected_sequence = first_sequence
+    breaks: list[ChainBreak] = []
+    break_count = 0
+    checked = 0  # events verified before the first break, as `verify_range` counts them
+    last_checked: int | None = None
+    async for row in rows:
+        problem: ChainBreak | None = None
+        if row.sequence != expected_sequence:
+            problem = ChainBreak(
+                row.sequence, row.id, f"expected sequence {expected_sequence}", "content"
+            )
+        elif row.prev_event_hash != expected_prev:
+            problem = ChainBreak(
+                row.sequence, row.id, "prev_event_hash does not match predecessor", "content"
+            )
+        else:
+            try:
+                core = _core_of(row, row.before, row.after)
+            except (ValueError, TypeError):  # a stored row the models refuse is a break, not a 500
+                problem = ChainBreak(
+                    row.sequence, row.id, "stored row does not validate", "content"
+                )
+            else:
+                if compute_event_hash(core, prev_event_hash=row.prev_event_hash) != row.event_hash:
+                    # Only a listed break is classed: the search is bounded per row, and the
+                    # rows it runs on are bounded by `BREAKS_LISTED`.
+                    listed = len(breaks) < BREAKS_LISTED
+                    problem = ChainBreak(
+                        row.sequence,
+                        row.id,
+                        "content does not match stored hash",
+                        _break_kind(row) if listed else "content",
+                    )
+        if problem is not None:
+            break_count += 1
+            if len(breaks) < BREAKS_LISTED:
+                breaks.append(problem)
+        elif break_count == 0:
+            checked += 1
+            last_checked = row.sequence
+        expected_prev = row.event_hash
+        expected_sequence = row.sequence + 1
+
+    span = VerifiedSpan(
+        first_sequence=first_sequence if (checked or break_count) else None,
+        last_sequence=last_checked,
+        events_checked=checked,
+        whole_chain=whole,
+    )
+    return ChainScan(span, breaks, break_count)
 
 
 async def anchor(

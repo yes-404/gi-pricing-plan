@@ -221,6 +221,11 @@ def canonical_payload(core: AuditEventCore, prev_event_hash: str | None) -> byte
     round-trip through the API produces the same bytes as a round-trip through the
     database — including the datetime format, which is the detail that silently splits two
     hand-written serialisers.
+
+    Numbers are hashed as they are given. `audit.record()` hands this function `before` and
+    `after` already in the form the store returns them (`06` §4.5, dated 2026-12-14): `-0.0` as
+    `0.0` and an integral float of 1e16 or more as the int. This function and its bytes are
+    unchanged by that rule.
     """
     data: dict[str, Any] = core.model_dump(mode="json")
     data["prev_event_hash"] = prev_event_hash

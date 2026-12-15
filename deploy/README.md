@@ -296,6 +296,10 @@ docker compose -f deploy/docker-compose.yml --profile app up -d --wait --scale a
   proxy never answers first: nginx's default of 1 MiB would return its own HTML `413`. A tested
   default is held to both files; **a deployer who raises `GIP_MAX_UPLOAD_BODY_MIB` raises both
   nginx values to the new limit plus 1 MiB**, and nothing in the stack does it for them.
+- **Request body limit** (FR-450): every other `POST`, `PUT` or `PATCH` refuses a request body
+  past `GIP_MAX_REQUEST_BODY_MIB` (default 1, at most 64) with an RFC 9457 `413`; a reference-table
+  version load is held to `GIP_MAX_UPLOAD_BODY_MIB` instead. The proxy values above stay as they
+  are: they are set for the upload limit, and this limit is always below them.
 - **Workbook expansion limit** (FR-2188): a workbook upload is refused with `413` once its
   contents expand past `GIP_UPLOAD_XLSX_MAX_EXPANDED_MIB` in total (default 128, at most 2048);
   a `.xlsx.gz` or `.xlsx.zst` is held to the same limit, and a rate-table import to 32 MiB. The
@@ -321,9 +325,29 @@ on ephemeral ports so a test project cannot collide with the dev stack.
 
 ## Thread count of a model fit
 
-A GLM fit uses the OpenMP thread pool of the `glum` library. The pool is the number of CPUs the process may use, unless `OMP_NUM_THREADS` is set. Measured on 6 December 2026 with glum 3.5.0 on main da6dde970: a negative-binomial fit of 8,000 rows (the `test_glm.py` family book) is **refused** with `GLM_DID_NOT_CONVERGE` when the pool is one thread, whether `OMP_NUM_THREADS=1` is set or only one CPU is visible to the process; at 2, 4 or 8 threads it converges in 4 iterations. A fit of the same books for Poisson, gamma, inverse-Gaussian, Tweedie, binomial and Gaussian converges at 1, 2, 4 and 8 threads, and where a fit converges its coefficients agree between pool sizes to 5.6e-16. With one visible CPU and `OMP_NUM_THREADS` set to 2 or 4, the negative-binomial fit converges as well. The compose file and the image set no thread variable, and the worker services limit memory only (no CPU limit). The test suite and CI fit at 4 threads because the root `conftest.py` sets 4 when no variable is set. This was not measured in a container, on data larger than the test books, or with more than one factor (issue #2009).
+A GLM fit runs at a fixed OpenMP thread pool of 4, which the platform sets around the fit and
+restores afterwards (ADR-2190). Nothing needs to be set in the worker's environment: the fit does
+not read `OMP_NUM_THREADS` for its own pool, and the fit result records the pool as
+`openmp_threads`. If the pool cannot be set to 4, the fit is refused with
+`GLM_THREAD_POOL_UNSETTABLE`. So is every GLM fit under an `OMP_THREAD_LIMIT` below 4 or an
+`OMP_DYNAMIC` set true in the worker's environment, or on an OpenMP runtime where either cannot be
+read: both let OpenMP run fewer threads than the pool it reports, so such a fit would run at fewer
+threads than it records. What an operator sees: every job that makes a GLM fit fails with
+`GLM_THREAD_POOL_UNSETTABLE`: a GLM fit job, and a GBM transparency job that fits its GLM
+approximation (one that reuses a stored approximation fits nothing and is not refused). The
+message states what was read and names `OMP_THREAD_LIMIT` or `OMP_DYNAMIC`; nothing is fitted or
+stored. GBM and EBM fits are not affected. Leave `OMP_THREAD_LIMIT` unset or set it to 4 or more,
+leave `OMP_DYNAMIC` unset or set it to false, restart the worker (the OpenMP runtime reads both when
+it loads), and submit the fit again. A host with
+fewer than four CPUs still runs four threads; this was
+measured to cost 7 ms on a small Poisson fit on one CPU.
 
-**What to do today:** give a fit two or more threads. Set `OMP_NUM_THREADS` to 2 or more (the tests use 4) in the environment of the worker that runs fits (for example in the shared `x-gip-env` block of `deploy/docker-compose.yml`, which the worker services share), and do not run a fit on a process with one visible CPU without it.
+The reason is that a GLM's result depended on the pool. Measured with glum 3.5.0: a negative
+binomial fit was refused with `GLM_DID_NOT_CONVERGE` at one thread and converged at two or more,
+and one visible CPU gives one thread when nothing is set (issue #2009). GBM and EBM fits did not
+change with the thread count, and the platform does not fix their pools.
+
+*Added 2026-12-14, on an independent read of the change:* The measurements above were taken under the earlier rule, which judged convergence from the text of a warning. Under the gradient rule as first written, a Gaussian fit on the identity link with no L1 penalty was refused, because glum solves it in closed form and reports no gradient; the rule now counts that solve as converged, and a test crosses every family with every solver path glum takes.
 
 ## The audit anchor signing key (FR-373)
 

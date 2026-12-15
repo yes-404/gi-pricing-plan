@@ -195,7 +195,9 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("backend/src/app/worker/model_handlers.py", "_compare", "str(exc)"): (
         1, "`ModellingError`: pricing-core's named modelling refusal; model path, not a quote"),
     ("backend/src/app/worker/model_handlers.py", "_fit", "str(exc)"): (
-        2, "`EbmFitError`/`GbmFitError`/`GlmFitError`: named fit refusals; model path. And "
+        3, "`EbmFitError`/`GbmFitError`/`GlmFitError`: named fit refusals; model path. The third "
+        "is a `GlmFitError` from the type-III refits of the diagnostics (FR-172 as amended "
+        "2026-12-14): a fit on a Dataset Version, never a quote input. And "
         "`NonFiniteDerivativeError`/`RoundBudgetExceededError` (FR-165): a fit job on a Dataset "
         "Version, never a quote input; the text names the round, the objective ref and a row "
         "count or timings, and the offending y/f range is kept out of it (FD-1219, "
@@ -203,6 +205,10 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
         "test_nonfinite_aborts_an_expression_naming_the_round_and_no_value"),
     ("backend/src/app/worker/model_handlers.py", "_fit", "{exc}"): (
         1, "`FactorResolutionError`: names a factor and a dataset version; model path"),
+    ("backend/src/app/worker/model_handlers.py", "_transparency", "str(exc)"): (
+        2, "`GlmFitError`: the named refusal of the GLM approximation's fit (FR-137) and of its "
+        "diagnostics' type-III refits (FR-172 as amended 2026-12-14); a fit on the source model's "
+        "stored frames, model path, never a quote input"),
     ("backend/src/app/worker/model_handlers.py", "_reconcile", "str(exc)"): (
         2, "`ModellingError`/`PredictionError`: named refusals of a peril reconciliation; model "
         "path, not a quote"),
@@ -230,8 +236,15 @@ _SINKS: dict[tuple[str, str, str], tuple[int, str]] = {
         1, "`interpret`'s refusal of a fit; model path, not a quote"),
     ("packages/pricing-core/src/pricing_core/modelling/glm.py", "decode_covariance", "{exc}"): (
         1, "a stored covariance blob's decode error; model path, not a quote"),
-    ("packages/pricing-core/src/pricing_core/modelling/glm.py", "fit_glm", "{exc}"): (
-        1, "`glum`'s refusal of a fit; model path, not a quote"),
+    ("packages/pricing-core/src/pricing_core/modelling/glm.py", "_fit_glm", "{exc}"): (
+        1, "`glum`'s refusal of a fit; model path, not a quote (the body `fit_glm` runs inside "
+        "the fixed OpenMP pool, ADR-2190)"),
+    ("packages/pricing-core/src/pricing_core/modelling/glm.py", "fixed_openmp_pool", "{exc}"): (
+        3, "threadpoolctl's or the OpenMP runtime's error setting or restoring the pool "
+        "(ADR-2190): the host's runtime state, no data of any kind"),
+    ("packages/pricing-core/src/pricing_core/modelling/glm.py", "fixed_openmp_pool", "repr(exc)"): (
+        3, "the same three errors, as their repr (ADR-2190): the host's runtime state, no data "
+        "of any kind"),
     ("packages/pricing-core/src/pricing_core/safe_error.py", "safe_error_detail", "str(exc)"): (
         1, "the allow-list itself: reached only for a `CodedError`, whose text is input-free"),
     ("packages/pricing-core/src/pricing_core/safe_error.py", "_expression_detail", "str(exc)"): (
@@ -520,6 +533,12 @@ _LOCATION_SITES: dict[tuple[str, str], str] = {
         "`PlatformError.__init__` stores the location its raise site passed, after "
         "`build_location` has validated it (the bound, the character rule, a warning on a drop): "
         "nothing is composed here"
+    ),
+    ("backend/src/app/platform/audit.py", "_not_representable"): (
+        "the field is the path of a value in the event: `before`/`after`, then the payload's dict "
+        "keys and list indexes, built by `_normalise` and passed here by name; `build_location` "
+        "bounds it and applies the character rule, and the problem never carries the value "
+        "(`06` §4.5): nothing is composed here"
     ),
     ("backend/src/app/worker/tasks.py", "execute_job"): (
         "passes `exc.location` through `app.errors.build_location`, the check `PlatformError` "

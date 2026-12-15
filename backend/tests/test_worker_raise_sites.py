@@ -107,11 +107,11 @@ def _census() -> dict[_Key, frozenset[str]]:
 #: (file, function, code) -> (the expressions its message and arguments interpolate, why each is
 #: input-free). A quote-input code's message states a count, a threshold or a ref, never a value.
 _SITES: dict[_Key, tuple[frozenset[str], str]] = {
-    ("backend/src/app/api/body_limit.py", "__call__", _DYNAMIC): (
+    ("backend/src/app/api/body_limit.py", "_refuse", _DYNAMIC): (
         frozenset({
-            "_TITLE", "status.HTTP_413_CONTENT_TOO_LARGE", "too_large_detail(self.max_bytes)",
+            "_TITLE", "status.HTTP_413_CONTENT_TOO_LARGE", "too_large_detail(limit, upload=upload)",
         }),
-        "the 413 title constant, the status, and the configured byte limit; no quote input",
+        "the 413 title constant, the status, and the route's configured byte limit; no quote input",
     ),
     ("backend/src/app/errors.py", "_handle_coded_error", _DYNAMIC): (
         frozenset({"detail"}),
@@ -166,6 +166,12 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
     ("backend/src/app/platform/jobs.py", "transition", _DYNAMIC): (
         frozenset({"row.status.value", "to_status.value"}),
         "two Job status names",
+    ),
+    ("backend/src/app/platform/prediction.py", "_refuse_booleans", _DYNAMIC): (
+        frozenset({"column", "index", "reader"}),
+        "the offset column or a Factor's source column the model spec names (configuration, not"
+        " a quote input), the row's position in the request, and a fixed reason naming the"
+        " Factor's slug; never the row's value",
     ),
     ("backend/src/app/platform/prediction.py", "_unscoreable", _DYNAMIC): (
         frozenset({"str(exc)"}),
@@ -242,6 +248,11 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         # pricing_core/safe_error.py:180-186; the maintainer's 2026-10-17 ~18:57 ruling (SL-1734).
         frozenset({"safe_error_detail(exc)", "spec.model_type", "str(exc)"}),
         "a named fit refusal on the model path (test_error_sinks.py `_SINKS`); no Quote Context",
+    ),
+    ("backend/src/app/worker/model_handlers.py", "_transparency", _DYNAMIC): (
+        frozenset({"str(exc)"}),
+        "a `GlmFitError` of the GLM approximation's fit or of its type-III refits, on the model"
+        " path (test_error_sinks.py `_SINKS`); no Quote Context",
     ),
     ("backend/src/app/worker/model_handlers.py", "_grouping_refusal", _DYNAMIC): (
         frozenset({"model_type", "safe_error_detail(exc)"}),

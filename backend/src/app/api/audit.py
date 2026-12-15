@@ -23,7 +23,7 @@ from __future__ import annotations
 import csv
 import io
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -71,6 +71,23 @@ def _database(request: Request) -> Database:
 DatabaseDep = Annotated[Database, Depends(_database)]
 
 
+class ChainBreak(BaseModel):
+    """One row that did not verify, and its class (FR-372, dated 2026-12-14)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sequence: int
+    event_id: UUID
+    reason: str
+    kind: Literal["number_form", "content"] = Field(
+        description=(
+            "`number_form`: the row's hash matches when its stored numbers are read in the form "
+            "they were written before 2026-12-14 (an int of 1e16 or more as a float, `0.0` as "
+            "`-0.0`). `content`: every other break. Both are failures."
+        ),
+    )
+
+
 class ChainVerification(BaseModel):
     """The result of recomputing the chain (FR-372)."""
 
@@ -91,14 +108,31 @@ class ChainVerification(BaseModel):
         description="Where the check began. The event before it is not itself verified.",
     )
     last_sequence: int | None = Field(
-        default=None, description="The last event verified, or `None` if none was."
+        default=None,
+        description=(
+            "The last event verified before the first break (the whole span when intact), or "
+            "`None` if none was."
+        ),
     )
-    events_checked: int
+    events_checked: int = Field(
+        description="How many events verified before the first break (the whole span when intact)."
+    )
     intact: bool
     broken_at_sequence: int | None = Field(
         default=None, description="First event whose hash or link did not verify."
     )
     reason: str | None = None
+    breaks: list[ChainBreak] = Field(
+        default_factory=list,
+        description=(
+            "Every row that did not verify, in sequence order, each judged on its own: after a "
+            "break the check carries on from that row's stored hash. At most 1000 are listed."
+        ),
+    )
+    break_count: int = Field(default=0, description="How many rows did not verify.")
+    breaks_truncated: bool = Field(
+        default=False, description="True when `breaks` lists fewer rows than `break_count`."
+    )
 
 
 def _record(row: AuditEventRow) -> AuditEventRecord:
@@ -270,7 +304,7 @@ async def verify_chain(
     from_: Annotated[datetime | None, Query(alias="from")] = None,
     to: datetime | None = None,
 ) -> ChainVerification:
-    """Recompute the hashes of this workspace's chain and report the first break.
+    """Recompute the hashes of this workspace's chain and report every break (FR-372).
 
     With neither `from` nor `to` the whole chain is verified, and that is NFR-521's proof.
     With either, the contiguous sequence span they select is verified (`first_sequence` and
@@ -288,30 +322,26 @@ async def verify_chain(
     # The request, echoed: `from` is an alias, which the mypy plugin will not take as a keyword.
     requested: dict[str, Any] = {"workspace_id": caller.workspace_id, "from": from_, "to": to}
     async with database.session() as session:
-        try:
-            span = await audit_service.verify_range(
-                session, caller.workspace_id, from_=from_, to=to
-            )
-        except audit_service.ChainBrokenError as exc:
-            return ChainVerification(
-                **requested,
-                whole_chain=from_ is None and to is None,
-                first_sequence=exc.first_sequence,
-                # The last sequence ACTUALLY verified, not the one before the break: on a gap the
-                # sequence before it names an event that is absent and was never checked.
-                last_sequence=exc.first_sequence + exc.checked - 1 if exc.checked else None,
-                events_checked=exc.checked,
-                intact=False,
-                broken_at_sequence=exc.sequence,
-                reason=exc.reason,
-            )
+        scan = await audit_service.verify_scan(session, caller.workspace_id, from_=from_, to=to)
+    span, first = scan.span, scan.first
     return ChainVerification(
         **requested,
         whole_chain=span.whole_chain,
         first_sequence=span.first_sequence,
+        # The last sequence ACTUALLY verified before the first break, not the one before the
+        # break: on a gap the sequence before it names an event that is absent and was never
+        # checked.
         last_sequence=span.last_sequence,
         events_checked=span.events_checked,
-        intact=True,
+        intact=first is None,
+        broken_at_sequence=None if first is None else first.sequence,
+        reason=None if first is None else first.reason,
+        breaks=[
+            ChainBreak(sequence=b.sequence, event_id=b.event_id, reason=b.reason, kind=b.kind)
+            for b in scan.breaks
+        ],
+        break_count=scan.break_count,
+        breaks_truncated=scan.break_count > len(scan.breaks),
     )
 
 

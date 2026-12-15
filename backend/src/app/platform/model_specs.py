@@ -303,6 +303,23 @@ async def validate_spec(
                     ),
                 )
             )
+        if (
+            columns
+            and factor.type is FactorType.BANDING
+            and not missing
+            and any(_column_types(version).get(c) == "Boolean" for c in factor.source_columns)
+        ):
+            problems.append(
+                SpecProblem(
+                    kind=SpecProblemKind.FACTOR_UNRESOLVABLE,
+                    subject=factor.slug,
+                    message=(
+                        f"{factor.slug!r} bands {list(factor.source_columns)}, a Boolean column "
+                        "in this version. A Banding cuts a number, and a Boolean source is a "
+                        "changed dtype (FR-87), so the fit would refuse it."
+                    ),
+                )
+            )
 
     # A surrogate's response is another model's prediction, not a column the version has
     # (FR-137, FR-141). Reporting it missing would tell an analyst their
@@ -328,6 +345,24 @@ async def validate_spec(
                 message=(
                     "the offset column is not in this version. A frequency model fitted "
                     "without its exposure offset is wrong in a way that looks reasonable."
+                ),
+            )
+        )
+    # A present offset column whose recorded type is Boolean is reported under OFFSET_MISSING too.
+    # The kind's name says "missing" and this column is present: the closed problem-kind set has no
+    # kind for an offset that is not a number, so the message says which it is.
+    if (
+        columns
+        and spec.offset.kind in {"log_column", "column"}
+        and _column_types(version).get(str(spec.offset.column)) == "Boolean"
+    ):
+        problems.append(
+            SpecProblem(
+                kind=SpecProblemKind.OFFSET_MISSING,
+                subject=str(spec.offset.column),
+                message=(
+                    "the offset column is a Boolean column in this version; a model with an offset "
+                    "requires its offset column as a number."
                 ),
             )
         )
@@ -571,6 +606,14 @@ def _columns(version: DatasetVersionRow) -> set[str]:
     for entry in version.tables or []:
         names.update((entry.get("arrow_schema") or {}).keys())
     return names
+
+
+def _column_types(version: DatasetVersionRow) -> dict[str, str]:
+    """Each column's recorded type name, from the version's recorded schema (`str(dtype)`)."""
+    types: dict[str, str] = {}
+    for entry in version.tables or []:
+        types.update(entry.get("arrow_schema") or {})
+    return types
 
 
 def _exposure(version: DatasetVersionRow) -> Decimal | None:

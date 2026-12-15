@@ -893,6 +893,61 @@ async def test_the_dry_run_attach_and_the_submission_each_lock_the_rule_row(
     assert _locked_rule_reads(submit) >= 1, submit
 
 
+@pytest.mark.req("FR-356")
+async def test_an_attach_raced_against_a_submission_waits_for_it_and_is_refused(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    """The two calls run against each other, not one after the other: a submission holds the
+    rule row, and `attach_dry_run`, called directly in a second transaction, waits for it
+    rather than reading the `draft` it would otherwise see. Once the submission commits, the
+    attach meets the `review` guard and is refused, and the pinned report stays (FR-356, as
+    ruled 2026-12-14). Without the row lock the attach finishes while the submission is still
+    open."""
+    import asyncio
+
+    from app.errors import PlatformError
+    from app.platform import validation_rules as rule_service
+
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    assert await _dry_run(client, database, blob_store, author, created["id"], version) is (
+        JobStatus.SUCCEEDED
+    )
+    rule_id = UUID(created["id"])
+    pinned = (await _row(database, created["id"])).dry_run_report_id
+    assert pinned is not None
+
+    async def _attach() -> None:
+        async with database.unit_of_work() as session:
+            await rule_service.attach_dry_run(
+                session, workspace_id=workspace_id, rule_id=rule_id, report_id=pinned
+            )
+
+    async with database.unit_of_work() as session:
+        await rule_service.submit_for_review(
+            session,
+            workspace_id=workspace_id,
+            actor=principal,
+            rule_id=rule_id,
+            change_summary="first cut",
+        )
+        attach = asyncio.ensure_future(_attach())
+        await asyncio.sleep(1.0)
+        finished_early = attach.done()
+    assert not finished_early, "the attach finished while the submission held the rule row"
+    with pytest.raises(PlatformError) as refused:
+        await asyncio.wait_for(attach, timeout=30)
+    assert refused.value.code == "RULE_VERSION_IMMUTABLE", refused.value
+    row = await _row(database, created["id"])
+    assert row.status == "review"
+    assert row.dry_run_report_id == pinned
+
+
 async def _dataset_with_set(
     database: Database, workspace_id, principal: Principal, rule_ids: list[UUID]
 ) -> tuple[str, UUID]:
@@ -1034,6 +1089,8 @@ DECIDE_RESPONSE_KEYS = {
     "withdrawn_reason",
     # FR-356 (#1495 slice 1): the evidence ids the request was submitted with.
     "evidence_ids",
+    # FR-385 (#1495 slice 2): the expedited marker; the reason is not a request field.
+    "expedited",
 }
 
 

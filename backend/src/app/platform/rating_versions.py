@@ -44,6 +44,9 @@ from app.platform import transparency as transparency_service
 from app.platform.blobs import BlobStore
 from app.platform.change_summary import draft_change_summary, pair_rate_tables
 from app.platform.modelling import (
+    ComponentFlag,
+    component_flags,
+    flagged_refusal,
     load_factor_by_ref,
     load_factors,
     resolve_offset_model,
@@ -380,8 +383,14 @@ async def submit_for_review(
     change_summary: str,
     blob_store: BlobStore,
     load_compiled: BundleLoader | None = None,
+    expedited: bool = False,
+    expedited_reason: str | None = None,
 ) -> tuple[RatingVersionRow, ApprovalRequestRow]:
     """`draft → review`, creating the approval request through governance.
+
+    `expedited` and `expedited_reason` are the submission's expedited marker (`06` FR-385),
+    checked once the version is known to be a draft and before any gate below, then passed to
+    `approvals.submit` unchanged: the evidence below is required all the same.
 
     Before the request is created, the golden-quote gate runs (`03` FR-260 as amended
     2026-09-28): every golden quote of the algorithm's Regression Suite is re-scored
@@ -415,10 +424,19 @@ async def submit_for_review(
             f"Rating version {row.slug}@{row.version} is {row.status}, not draft.",
         )
     ref = ArtifactRef(type="rating_version", slug=row.slug, version=row.version)
+    policy = await approvals.policy_for(session, workspace_id)
+    # FR-385: the marker is checked after the version's own refusals and before any gate, so
+    # a refused marker re-scores nothing and puts no structural diff in the blob store.
+    approvals.refuse_expedited_marker(policy, expedited, expedited_reason)
+    # `06` FR-359, `02` FR-205: a version over a flagged component is refused before any
+    # evidence is computed for it; it stays `draft` and resubmits once the referent is fixed.
+    # The marker above is checked first, so a refused marker answers 422 even on a flagged one.
+    flags = await pinned_component_flags(session, workspace_id=workspace_id, row=row, lock=False)
+    if flags:
+        raise flagged_refusal(str(ref), flags, action="submitted")
     golden_quotes = await _golden_quote_gate(
         session, workspace_id=workspace_id, row=row, ref=ref, load_compiled=load_compiled
     )
-    policy = await approvals.policy_for(session, workspace_id)
     baseline, baseline_reason = await _dislocation_baseline(
         session, workspace_id=workspace_id, row=row, policy=policy
     )
@@ -512,6 +530,8 @@ async def submit_for_review(
         submitter=actor,
         artifact_ref=ref,
         change_summary=change_summary,
+        expedited=expedited,
+        expedited_reason=expedited_reason,
     )
     row.status = RatingVersionStatus.REVIEW.value
     row.approval_request_id = request.id
@@ -531,6 +551,30 @@ async def submit_for_review(
         justification=change_summary,
     )
     return row, request
+
+
+async def pinned_component_flags(
+    session: AsyncSession, *, workspace_id: UUID, row: RatingVersionRow, lock: bool
+) -> tuple[ComponentFlag, ...]:
+    """The flags the version's pinned components carry (`06` FR-359, `02` FR-205, `01` FR-53).
+
+    A flag on a model propagates to every Rating Version that references it. The models are:
+    the version's `model_ref`; each model in `pins.models`; each component model of a Peril
+    Structure in `pins.models` (RL-1459); and each one's offset source (FR-116). No other pin
+    list names an artifact that carries a flag (rate, reference and sub-graph tables, the
+    algorithm; a pinned custom objective is held by its status at compile). The version's own
+    `dataset_version_id` is not walked: it is not a scoring input, and FR-53's flag is on the
+    model fitted on a Dataset Version, which the walk reaches through the model.
+    """
+    refs = [ArtifactRef.model_validate(row.model_ref)]
+    pins = Pins.model_validate(row.pins) if row.pins else Pins()
+    refs += pins.models
+    refs += await perils_service.component_model_refs(
+        session,
+        workspace_id=workspace_id,
+        refs=[ref for ref in pins.models if ref.type == "peril_structure"],
+    )
+    return await component_flags(session, workspace_id=workspace_id, refs=refs, lock=lock)
 
 
 async def apply_approval_decision(
@@ -580,6 +624,14 @@ async def apply_approval_decision(
     # `06` FR-351: only a version in review moves, checked on the row this transaction
     # holds locked, so the route's refusal is not the only guard.
     approvals.require_in_review(ref, row.status)
+    if target is RatingVersionStatus.APPROVED:
+        # `06` FR-359 at the final approval only (a partial one returned above), read locked:
+        # a flag raised after submission refuses it, and the caller rolls the decision back.
+        flags = await pinned_component_flags(
+            session, workspace_id=workspace_id, row=row, lock=True
+        )
+        if flags:
+            raise flagged_refusal(str(ref), flags, action="approved")
     before = row.status
     row.status = target.value
     row.updated_at = func.now()
