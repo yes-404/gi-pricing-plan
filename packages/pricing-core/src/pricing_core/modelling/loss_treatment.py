@@ -32,13 +32,15 @@ __all__ = [
     "check_loss_treatment_route",
     "loss_treatment_of",
     "recovered_amounts",
+    "refuse_severity_offset",
     "route_model_of",
     "treated_response",
 ]
 
-#: The two refusals of `check_loss_treatment_route`; the stored-bundle sweep lists a version
-#: by these codes (`scripts/sweep-stored-bundles.py`).
-ROUTE_CODES = ("LOSS_TREATMENT_DIRECT_PIN", "LOSS_TREATMENT_MISMATCH")
+#: The refusals of the route walkers: `check_loss_treatment_route`'s two and
+#: `refuse_severity_offset`'s one (`02` FR-188, dated 2026-12-15, #2112). The stored-bundle sweep
+#: lists a version by these codes (`scripts/sweep-stored-bundles.py`).
+ROUTE_CODES = ("LOSS_TREATMENT_DIRECT_PIN", "LOSS_TREATMENT_MISMATCH", "SEVERITY_MODEL_OFFSET")
 
 
 def apply_loss_treatment(
@@ -361,6 +363,32 @@ def _mismatch(where: str, refs: str, field: str) -> CodedError:
         f"{where}: large_loss does not state the loss treatment of its model {refs} "
         f"({field} differs) (FR-127, FR-189, FR-240)",
     )
+
+
+def refuse_severity_offset(
+    where: str, models: Sequence[RouteModel], *, method: PerilMethod | None
+) -> None:
+    """`02` FR-188, dated 2026-12-15 (decided on #2112, comment 7730104111): the severity model of
+    a `frequency_severity` peril declares no offset.
+
+    `models` is one peril's components as `route_model_of` reads them, the list the loss-treatment
+    guard is given at reconcile and at compile, and at create. A role-`severity` model whose
+    `offset_kind` is anything but `none` (or absent) is refused with `SEVERITY_MODEL_OFFSET`,
+    naming the peril's place, the model and `offset`, never the column or the reference the offset
+    names (NFR-499). The ground is the decision's: the double count of exposure cannot be
+    detected from the data. It holds whatever the peril's `large_loss` is, and callers read it
+    before the loss-treatment guard. A route with no peril has no role and is not read here.
+    """
+    if method is not PerilMethod.FREQUENCY_SEVERITY:
+        return
+    for model in models:
+        if model.role == "severity" and model.offset_kind not in (None, "none"):
+            raise _refuse(
+                "SEVERITY_MODEL_OFFSET",
+                f"{where}: the severity model {model.ref} declares an offset: its `offset` is "
+                "not `none`, and a frequency_severity peril's severity model declares none "
+                "(FR-188)",
+            )
 
 
 def check_loss_treatment_route(

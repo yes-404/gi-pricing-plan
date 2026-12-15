@@ -51,6 +51,7 @@ from model_schema import (
 from pricing_core.modelling.loss_treatment import (
     RouteRole,
     check_loss_treatment_route,
+    refuse_severity_offset,
     route_model_of,
 )
 from pricing_core.rating.stored_payload import validated
@@ -122,7 +123,8 @@ async def create_structure(
         principal=actor,
         permission=Permission.MODEL_FIT,
     )
-    await _resolve_models(session, workspace_id=workspace_id, perils=perils)
+    resolved = await _resolve_models(session, workspace_id=workspace_id, perils=perils)
+    _refuse_severity_offset(slug, perils, resolved)
     for peril in perils:
         if peril.large_loss.evidence_blob is not None:
             await blobs.require_evidence_readable(
@@ -221,6 +223,9 @@ async def request_reconciliation(
 
     resolved = await _resolve_models(
         session, workspace_id=workspace_id, perils=list(structure.perils)
+    )
+    _refuse_severity_offset(
+        f"{structure.slug}@{structure.version}", list(structure.perils), resolved
     )
     _refuse_loss_treatment_mismatch(structure, resolved, exposure_column=exposure_column)
     _refuse_unshared_holdout(list(resolved.values()))
@@ -732,6 +737,43 @@ def _refuse_loss_treatment_mismatch(
             raise PlatformError(
                 code, "The large-loss treatment does not match the model's", 409, detail
             ) from exc
+
+
+def _refuse_severity_offset(
+    structure: str, perils: list[PerilComponent], resolved: dict[str, ModelRow]
+) -> None:
+    """`02` FR-188, dated 2026-12-15 (#2112): the severity model of a `frequency_severity` peril
+    declares no offset. Held where a model is placed in the `severity_model` role (create) and
+    again at reconcile, for a structure stored before the rule; compile holds it a third time.
+
+    The one guard is `pricing_core.modelling.loss_treatment.refuse_severity_offset`, read over the
+    same `route_model_of` list the loss-treatment guard reads, and before it. Its refusal is a 409
+    naming the peril, the model and `offset`, never the column or the model the offset names
+    (NFR-499).
+    """
+    for peril in perils:
+        try:
+            models = [
+                route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role=role)
+                for ref, role in _model_roles(peril)
+            ]
+            refuse_severity_offset(
+                f"{structure} peril {peril.peril!r}", models, method=peril.method
+            )
+        except CodedError as exc:
+            # As `_refuse_loss_treatment_mismatch`: a registered code becomes a 409 with the
+            # message `CodedError` carries. The title is this rule's only for this rule's code; a
+            # stored model `route_model_of` cannot read is not answered as an offset.
+            coded = coded_job_error(exc)
+            if coded is None:
+                raise
+            code, detail = coded
+            title = (
+                "The severity model declares an offset"
+                if code == "SEVERITY_MODEL_OFFSET"
+                else "A model of the peril cannot be read"
+            )
+            raise PlatformError(code, title, 409, detail) from exc
 
 
 def _model_refs(peril: PerilComponent) -> list[ArtifactRef]:

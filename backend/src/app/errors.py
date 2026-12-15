@@ -220,6 +220,9 @@ MODELLING_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "SPLICE_EXCESS_MODEL_INVALID",
         "LOSS_TREATMENT_DIRECT_PIN",
         "LOSS_TREATMENT_MISMATCH",
+        # FR-188, dated 2026-12-15 (#2112): the severity model of a `frequency_severity` peril
+        # declares an offset; 409 at Peril Structure create, at reconcile and at compile.
+        "SEVERITY_MODEL_OFFSET",
         # The transparency slice. `MODEL_ALREADY_TRANSPARENT` is a refusal rather than a
         # no-op on purpose: a GLM approximating itself reports perfect fidelity, and an
         # artifact that satisfies R3 while carrying no information is worse than none.

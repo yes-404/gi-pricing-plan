@@ -310,3 +310,23 @@ def test_a_carried_fit_result_that_cannot_be_read_is_an_offender_and_carries_no_
     assert "half=load" in hits[0]
     assert "the stored payload of model:" in hits[0]
     assert all(marker not in line for line in lines)
+
+
+@pytest.mark.req("FR-188", "FR-240")
+def test_a_stored_structure_whose_severity_model_has_an_offset_is_listed() -> None:
+    """A version compiled before FR-188's dated line of 2026-12-15 keeps its bundle; the sweep
+    lists it by the code, on the loss half, and exits one. The clean capped structure, with only
+    its severity model's offset changed."""
+    version = _loss_version("severity-offset", "iii_capped_structure")
+    severity = version["bundle"]["resolved_payloads"]["model:sev-capped@1"]
+    severity["spec"]["offset"] = {
+        "kind": "log_column", "column": "exposure_years", "offset_model_ref": None,
+    }
+    rc, lines = _run([version])
+    assert rc == 1
+    hit = [line for line in lines if line.startswith("OFFENDER")]
+    assert len(hit) == 1
+    assert "half=loss" in hit[0]
+    assert "SEVERITY_MODEL_OFFSET" in hit[0]
+    assert "model:sev-capped@1" in hit[0]
+    assert "exposure_years" not in hit[0]

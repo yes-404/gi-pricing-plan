@@ -334,6 +334,14 @@ def test_the_loss_treatment_route_codes_are_registered(code: str) -> None:
     assert PlatformError(code, "A loss treatment", 422, "detail").code == code
 
 
+@pytest.mark.req("FR-188")
+def test_severity_model_offset_is_registered() -> None:
+    """`02` FR-188 dated 2026-12-15 (#2112): 409 at create, at reconcile and at compile."""
+    assert PlatformError("SEVERITY_MODEL_OFFSET", "An offset", 409, "detail").code == (
+        "SEVERITY_MODEL_OFFSET"
+    )
+
+
 @pytest.mark.req("FR-403")
 @pytest.mark.parametrize(
     "value",

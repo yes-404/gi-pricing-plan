@@ -907,7 +907,11 @@ class WorkspaceResolver:
 
 #: A code a compile refuses with a status other than 422. The request is well formed and the
 #: stored state is what refuses it, so one code has one status on every route (FR-240).
-_COMPILE_REFUSAL_STATUS: Final[dict[str, int]] = {STORED_PAYLOAD_INVALID: 409}
+_COMPILE_REFUSAL_STATUS: Final[dict[str, int]] = {
+    STORED_PAYLOAD_INVALID: 409,
+    # `02` FR-188 dated 2026-12-15 (#2112): 409 at create and at reconcile, so 409 here.
+    "SEVERITY_MODEL_OFFSET": 409,
+}
 
 
 def compile_refusal(exc: ValueError) -> PlatformError:
