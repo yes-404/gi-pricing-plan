@@ -49,6 +49,7 @@ _TABLE: tuple[tuple[int, str, str, tuple[str, ...]], ...] = (
     (0, 'backend/src/app/errors.py', 'build_location', ('JobErrorLocation',)),
     (0, 'backend/src/app/platform/approvals.py', 'decide', ('ArtifactRef',)),
     (0, 'backend/src/app/platform/approvals.py', 'policy_for', ('ApprovalPolicy',)),
+    (0, 'backend/src/app/platform/audit.py', '_core_of', ('Principal',)),
     (0, 'backend/src/app/platform/audit.py', '_history_entry', ('Principal', 'StatusTransition')),
     (0, 'backend/src/app/platform/audit.py', 'verify_range', ('Principal',)),
     (0, 'backend/src/app/platform/backtests.py', 'to_backtest', ('BacktestSummary',)),

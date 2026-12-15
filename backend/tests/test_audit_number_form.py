@@ -505,13 +505,20 @@ async def test_the_same_corpus_written_unchanged_breaks_exactly_the_predicted_ro
     database: Database, principal
 ) -> None:
     """The threshold is measured, not assumed: written as given (the form before 2026-12-14),
-    exactly the values `_changes_form` names fail to verify, and each is classed `number_form`."""
+    exactly the values `_changes_form` names fail to verify, and each is classed `number_form`.
+    The corpus is seeded in chunks of 900 rows, one workspace each, so every break of a chunk is
+    listed and classed (at most `BREAKS_LISTED` are)."""
     values = _corpus()
-    workspace = new_uuid7()
-    await _seed(database, workspace, principal, [("ok", {"v": v}, {"v": v}) for v in values])
-    async with database.session() as session:
-        scan = await audit.verify_scan(session, workspace)
-    predicted = {i for i, v in enumerate(values, start=1) if _changes_form(v)}
-    assert predicted
-    assert {b.sequence for b in scan.breaks} == predicted
-    assert {b.kind for b in scan.breaks} == {"number_form"}
+    total = 0
+    for start in range(0, len(values), 900):
+        chunk = values[start : start + 900]
+        workspace = new_uuid7()
+        await _seed(database, workspace, principal, [("ok", {"v": v}, {"v": v}) for v in chunk])
+        async with database.session() as session:
+            scan = await audit.verify_scan(session, workspace)
+        predicted = {i for i, v in enumerate(chunk, start=1) if _changes_form(v)}
+        assert scan.break_count == len(predicted)
+        assert {b.sequence for b in scan.breaks} == predicted
+        assert {b.kind for b in scan.breaks} <= {"number_form"}
+        total += len(predicted)
+    assert total > audit.BREAKS_LISTED
