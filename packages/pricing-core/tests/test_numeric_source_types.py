@@ -43,6 +43,7 @@ from model_schema.scoring import QuoteContext, QuoteContextOptions
 from pricing_core.modelling import fit_glm
 from pricing_core.modelling.bandings import apply_banding, propose_banding
 from pricing_core.modelling.ebm import fit_ebm
+from pricing_core.modelling.errors import FactorResolutionError
 from pricing_core.modelling.gbm import fit_gbm, predict_gbm
 from pricing_core.modelling.predict import predict_ebm, predict_glm, predict_glm_row
 from pricing_core.rating import compile as compile_module
@@ -101,13 +102,14 @@ def test_a_boolean_banded_source_is_refused_at_glm_fit() -> None:
     world = glm_world()
     banding = world.bandings[0].model_copy(update=TWO_FROM_ZERO)
     book = _book().with_columns((pl.col("driver_age") > 40).alias("driver_age"))
-    with pytest.raises(Exception, match=_names_a_boolean("driver_age")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("driver_age")) as refused:
         fit_glm(
             book, world.spec, list(world.factors),
             bandings={banding.id: banding},
             groupings={g.id: g for g in world.groupings},
         )
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 @pytest.mark.req("FR-87")
@@ -115,9 +117,10 @@ def test_a_boolean_banded_source_is_refused_at_glm_fit() -> None:
 def test_a_boolean_banded_source_is_refused_at_glm_scoring(path: str) -> None:
     world = glm_world(boundaries=FROM_ZERO)
     row = {"driver_age": True, "region": "N1", "exposure_years": 1.0}
-    with pytest.raises(Exception, match=_names_a_boolean("driver_age")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("driver_age")) as refused:
         _score_glm(world, row, path)
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 @pytest.mark.req("FR-87")
@@ -131,9 +134,10 @@ def test_a_boolean_banded_source_is_refused_at_gbm_fit(backend: str) -> None:
         (pl.col("licence_years") > 10).alias("licence_years")
     )
     spec = test_gbm._spec(backend, factors=(banded.id,))
-    with pytest.raises(Exception, match=_names_a_boolean("licence_years")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("licence_years")) as refused:
         fit_gbm(data, spec, [banded], bandings={banding.id: banding})
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 @pytest.mark.req("FR-87")
@@ -144,9 +148,10 @@ def test_a_boolean_banded_source_is_refused_at_ebm_fit() -> None:
         test_ebm.FACTORS[2].model_copy(update={"banding_id": banding.id}),
     ]
     data = test_ebm._book().with_columns((pl.col("age") > 40).alias("age"))
-    with pytest.raises(Exception, match=_names_a_boolean("age")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("age")) as refused:
         fit_ebm(data, test_ebm._spec(), factors, bandings={banding.id: banding})
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 @pytest.mark.req("FR-87")
@@ -156,9 +161,10 @@ def test_a_banding_is_not_proposed_over_a_boolean_column() -> None:
         dataset_version_id=uuid4(), column="driver_age",
         method=BandingMethod.EQUAL_WIDTH, n_bands=2,
     )
-    with pytest.raises(Exception, match=_names_a_boolean("driver_age")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("driver_age")) as refused:
         propose_banding(frame, proposal, dataset_id=DATASET, slug="flag-bands")
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 @pytest.mark.req("FR-87")
@@ -195,9 +201,10 @@ def test_a_boolean_numeric_term_is_refused_at_glm_scoring(path: str) -> None:
     world = _slope_world()
     assert any(c.term == "age" for c in world.fit.coefficients)
     row = {"driver_age": True, "exposure_years": 1.0}
-    with pytest.raises(Exception, match=_names_a_boolean("driver_age")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("driver_age")) as refused:
         _score_glm(world, row, path)
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 # --- A GBM numeric feature ----------------------------------------------------------------
@@ -215,9 +222,10 @@ def test_a_boolean_numeric_feature_is_refused_at_gbm_scoring(
     fit = fit_gbm(data, test_gbm._spec(backend), test_gbm.FACTORS)
     scoring = data.head(20).with_columns(pl.lit(True).alias("driv_age"))
     factors = test_gbm.FACTORS if with_factors else []
-    with pytest.raises(Exception, match=_names_a_boolean("driv_age")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("driv_age")) as refused:
         predict_gbm(fit.result, fit.booster_bytes, scoring, factors)
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 # --- An EBM numeric feature ---------------------------------------------------------------
@@ -228,9 +236,10 @@ def test_a_boolean_numeric_feature_is_refused_at_ebm_scoring() -> None:
     data = test_ebm._book()
     fit = fit_ebm(data, test_ebm._spec(), test_ebm.FACTORS, bandings=test_ebm.BANDINGS)
     scoring = data.head(20).with_columns(pl.lit(True).alias("speed"))
-    with pytest.raises(Exception, match=_names_a_boolean("speed")) as refused:
+    with pytest.raises(FactorResolutionError, match=_names_a_boolean("speed")) as refused:
         predict_ebm(fit, scoring, test_ebm.FACTORS, bandings=test_ebm.BANDINGS)
     assert _carries_no_value(str(refused.value))
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
 
 
 # --- A Boolean identity Factor stays categorical ------------------------------------------

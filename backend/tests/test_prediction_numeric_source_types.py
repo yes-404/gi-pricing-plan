@@ -19,11 +19,13 @@ from backend.tests.test_model_jobs import (
     _split,
     _validated_version,
 )
+from backend.tests.test_model_jobs_gbm import _gbm_spec
 from backend.tests.test_model_offset_jobs import (
     _residual_row,
     _residual_spec,
     _residual_version,
 )
+from backend.tests.test_prediction import _ebm_spec
 
 from app.db.models import ModelRow
 from app.errors import PlatformError
@@ -98,7 +100,9 @@ async def _refusal(database, blob_store, workspace_id, rows) -> str:
             )
     detail = refused.value.detail or ""
     assert refused.value.status_code == 409
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
     assert SOURCE in detail
+    assert "'amount-band'" in detail
     assert re.search(r"(?<![\w.-])true(?![\w.])", detail, re.IGNORECASE) is None
     return detail
 
@@ -193,3 +197,58 @@ async def test_an_offset_model_reading_no_number_scores_beside_a_boolean_it_does
     low, high = prediction.rows
     assert low.expected > 0
     assert high.expected > 0
+
+
+#: The identity Factor over `SOURCE` that each arm below fits as a number: a GLM slope term, a
+#: GBM feature with no encoding map, an EBM feature with numeric bins.
+AMOUNT = "amount"
+
+
+async def _fitted_on_the_amount(database, blob_store, workspace_id, spec_of):
+    """A model fitted through the real Job on one identity Factor over `SOURCE`."""
+    actor = await _actuary(database, workspace_id)
+    dataset_id = await _dataset(database, blob_store, workspace_id, actor)
+    version_id = await _validated_version(database, blob_store, workspace_id, actor, dataset_id)
+    amount = await _factor(database, workspace_id, actor, dataset_id, AMOUNT, SOURCE)
+    split = await _split(database, blob_store, workspace_id, actor, version_id)
+    async with database.unit_of_work() as session:
+        row, _ = await model_service.reserve_model(
+            session, workspace_id=workspace_id, actor=actor,
+            spec=spec_of(version_id, (amount,), split_ref=split),
+        )
+        model_id: UUID = row.id
+        job = await job_service.submit(
+            session,
+            JobKind.MODEL_FIT,
+            {"workspace_id": str(workspace_id), "actor": actor.model_dump(mode="json"),
+             "model_id": str(model_id)},
+            actor,
+            workspace_id=workspace_id,
+        )
+    assert await execute_job(database, job.id, blob_store) is JobStatus.SUCCEEDED
+    return actor, model_id
+
+
+@pytest.mark.req("FR-87")
+@pytest.mark.parametrize("arm", ["glm-slope", "gbm-feature", "ebm-numeric-bins"])
+async def test_a_boolean_among_numbers_in_a_numeric_feature_is_refused_naming_its_row(
+    database, blob_store, workspace_id, arm: str
+) -> None:
+    """Rows `[number, True]` become an integer column once they are a table, where the
+    reader's own dtype check cannot see the Boolean: the rows are read first, on each arm."""
+    spec_of = {"glm-slope": _spec, "gbm-feature": _gbm_spec, "ebm-numeric-bins": _ebm_spec}[arm]
+    actor, model_id = await _fitted_on_the_amount(database, blob_store, workspace_id, spec_of)
+    rows = [{"exposure_years": 1.0, SOURCE: 100_000}, {"exposure_years": 1.0, SOURCE: True}]
+    async with database.session() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.predict_rows(
+                session, workspace_id=workspace_id, actor=actor, model_id=model_id,
+                rows=rows, blob_store=blob_store,
+            )
+    detail = refused.value.detail or ""
+    assert refused.value.status_code == 409
+    assert refused.value.code == "FACTOR_RESOLUTION_FAILED"
+    assert SOURCE in detail
+    assert f"'{AMOUNT}'" in detail
+    assert "row 1" in detail
+    assert re.search(r"(?<![\w.-])true(?![\w.])", detail, re.IGNORECASE) is None

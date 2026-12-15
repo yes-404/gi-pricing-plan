@@ -234,3 +234,33 @@ async def test_a_boolean_exposure_is_refused_at_a_gbm_offset_on_both_routes(
         bundle, "gbm-offset", {"driver_age": 25, "exposure_years": True},
         {"driver_age": [25, 45], "exposure_years": [True, False]}, code, GBM_REF,
     )
+
+
+@pytest.mark.req("FR-240", "FR-116")
+async def test_a_bool_input_reaching_only_the_offset_models_offset_column_is_refused_at_compile(
+) -> None:
+    """The residual GLM reads no exposure itself: its offset is the base model's linear
+    predictor, which reads the base's own `log_column` exposure. Compile steps into the offset
+    model's inputs, so a `bool` exposure is refused there, naming the step's model."""
+    base = glm_world()
+    residual = GlmWorld(
+        base.spec.model_copy(update={
+            "model_family_slug": "motor-resid",
+            "offset": OffsetSpec(kind="model", offset_model_ref=MODEL_REF),
+        }),
+        base.fit, base.factors, base.bandings, base.groupings,
+    )
+
+    class _Resolver(_OffsetResolver):
+        async def resolve(self, ref: ArtifactRef) -> ResolvedArtifact:
+            if ref.type == "rating_algorithm":
+                return ResolvedArtifact(
+                    status="no_maturity_concept", payload=_bool_algorithm(RESIDUAL_REF)
+                )
+            return await super().resolve(ref)
+
+    with pytest.raises(ValueError, match=r"(?s)^RATING_TYPE_MISMATCH: .*exposure_years.*bool"
+                       ) as refused:
+        await compile_bundle(version(RESIDUAL_REF), _Resolver(base, residual))
+    assert RESIDUAL_REF in str(refused.value)
+    assert not _names_the_value(str(refused.value))

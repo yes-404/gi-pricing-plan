@@ -8,7 +8,12 @@ never a value (NFR-499).
 from __future__ import annotations
 
 import pytest
-from backend.tests.test_prediction_numeric_source_types import _fitted_banded_glm
+from backend.tests.test_model_jobs_gbm import _gbm_spec
+from backend.tests.test_prediction_numeric_source_types import (
+    AMOUNT,
+    _fitted_banded_glm,
+    _fitted_on_the_amount,
+)
 from backend.tests.test_rating_algorithms import valid_algorithm
 
 from app.db.models import ModelRow
@@ -70,3 +75,26 @@ async def test_an_int_input_mapped_onto_a_banded_factor_still_saves(
         _algorithm(ref, {"type": "int", "min": 0, "max": 1_000_000}),
     )
     assert row.slug == "numeric-input-types"
+
+
+@pytest.mark.req("FR-227", "FR-240")
+async def test_a_bool_input_mapped_onto_a_gbm_numeric_feature_is_refused_at_save(
+    database, blob_store, workspace_id
+) -> None:
+    """The same check on a GBM pin: an identity Factor fitted as a number has no encoding map."""
+    actor, model_id = await _fitted_on_the_amount(database, blob_store, workspace_id, _gbm_spec)
+    async with database.session() as session:
+        fitted = await session.get(ModelRow, model_id)
+    assert fitted is not None
+    ref = f"model:{fitted.model_family_slug}@{fitted.version}"
+    body = _algorithm(ref, {"type": "bool"})
+    for step in body["steps"]:
+        if step["type"] == "model_call":
+            step["feature_map"] = {"on_cover": AMOUNT}
+    with pytest.raises(PlatformError) as refused:
+        await service.create_algorithm(database, workspace_id, actor, body)
+    assert refused.value.code == "RATING_TYPE_MISMATCH"
+    assert refused.value.status_code == 422
+    detail = refused.value.detail or ""
+    for named in ("s_rp", "on_cover", AMOUNT, ref):
+        assert named in detail
