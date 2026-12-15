@@ -108,9 +108,15 @@ class ChainVerification(BaseModel):
         description="Where the check began. The event before it is not itself verified.",
     )
     last_sequence: int | None = Field(
-        default=None, description="The last event verified, or `None` if none was."
+        default=None,
+        description=(
+            "The last event verified before the first break (the whole span when intact), or "
+            "`None` if none was."
+        ),
     )
-    events_checked: int
+    events_checked: int = Field(
+        description="How many events verified before the first break (the whole span when intact)."
+    )
     intact: bool
     broken_at_sequence: int | None = Field(
         default=None, description="First event whose hash or link did not verify."

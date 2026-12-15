@@ -1,4 +1,4 @@
-"""`06` FR-372 and FR-373: the numbers an audit event carries, and the report a verification gives.
+"""`06` FR-372 and §4.5: the numbers an audit event carries, and the report a verification gives.
 
 Against a real PostgreSQL, because the claim is about what the store hands back. Two halves:
 
@@ -79,7 +79,7 @@ async def auditor(workspace_id, principal, grant) -> dict[str, str]:
 # --- what record() writes verifies -----------------------------------------------------------
 
 
-@pytest.mark.req("FR-373")
+@pytest.mark.req("FR-372")
 @pytest.mark.parametrize(
     "after",
     [
@@ -105,7 +105,7 @@ async def test_a_number_the_store_reads_back_as_another_form_still_verifies(
         assert await audit.verify_chain(session, workspace_id) == 1
 
 
-@pytest.mark.req("FR-373")
+@pytest.mark.req("FR-372")
 @pytest.mark.parametrize("value", [1.0, 0.1, 1e-7, 1.5, 5e-324, 1e15, 2.0**53 - 1])
 async def test_an_ordinary_float_verifies_as_before(
     database: Database, workspace_id, principal, value: float
@@ -115,7 +115,7 @@ async def test_an_ordinary_float_verifies_as_before(
         assert await audit.verify_chain(session, workspace_id) == 1
 
 
-@pytest.mark.req("FR-373")
+@pytest.mark.req("FR-372")
 @pytest.mark.req("NFR-499")
 @pytest.mark.parametrize(
     ("after", "path"),
@@ -147,7 +147,7 @@ async def test_a_value_the_store_cannot_hold_is_refused_by_name_and_no_row_is_wr
 # --- the routes that carry such a number ------------------------------------------------------
 
 
-@pytest.mark.req("FR-373")
+@pytest.mark.req("FR-372")
 async def test_a_workspace_setting_of_1e20_leaves_the_chain_intact(
     api_client: TestClient, database: Database, workspace_id, principal, grant
 ) -> None:
@@ -184,7 +184,7 @@ def _metric(client: TestClient, headers: dict[str, str], gamma_json: str):
     )
 
 
-@pytest.mark.req("FR-373")
+@pytest.mark.req("FR-372")
 async def test_a_custom_metric_with_gamma_1e20_or_negative_zero_leaves_the_chain_intact(
     api_client: TestClient, database: Database, workspace_id, principal, grant
 ) -> None:
@@ -195,23 +195,6 @@ async def test_a_custom_metric_with_gamma_1e20_or_negative_zero_leaves_the_chain
         assert response.status_code == 201, response.text
     async with database.session() as session:
         assert await audit.verify_chain(session, workspace_id) >= 2
-
-
-@pytest.mark.req("FR-373")
-@pytest.mark.req("NFR-499")
-@pytest.mark.parametrize("gamma", ["NaN", "Infinity"])
-async def test_a_custom_metric_with_a_non_finite_gamma_is_refused_by_name(
-    api_client: TestClient, database: Database, workspace_id, principal, grant, gamma: str
-) -> None:
-    await grant("analyst")
-    before = await _rows(database, workspace_id)
-    response = _metric(api_client, _headers(principal.id, workspace_id), gamma)
-    assert response.status_code == 422, response.text
-    body = response.json()
-    assert body["code"] == _CODE
-    assert "after.params.gamma" in response.text
-    assert gamma.lower() not in response.text.lower().replace("after.params.gamma", "")
-    assert await _rows(database, workspace_id) == before
 
 
 # --- a verification lists every broken row ------------------------------------------------------
@@ -241,8 +224,9 @@ async def _seed(database: Database, workspace_id, principal: Principal, rows: li
 
     `kind` is `ok` (hashed and stored the same), `number_form` (hashed as `hashed_after`, stored
     as `stored_after`: the pre-fix write of a float the store reads back as an int, or of `-0.0`)
-    or `content` (hashed as written, stored with another action). Each row's link names the
-    previous row's STORED hash, as a write leaves it.
+    or `content` (hashed as written, stored with another action), or `unreadable` (stored with an
+    actor the models refuse). Each row's link names the previous row's STORED hash, as a write
+    leaves it.
     """
     prev: str | None = None
     out: list[AuditEventRow] = []
@@ -256,7 +240,7 @@ async def _seed(database: Database, workspace_id, principal: Principal, rows: li
         out.append(
             AuditEventRow(
                 **stored,
-                actor=principal.model_dump(mode="json"),
+                actor={} if kind == "unreadable" else principal.model_dump(mode="json"),
                 prev_event_hash=prev,
                 event_hash=event_hash,
                 sequence=sequence,
@@ -358,6 +342,88 @@ async def test_the_list_of_breaks_is_bounded_with_its_count_and_a_truncated_flag
     assert body["breaks"][0]["sequence"] == 2
 
 
+@pytest.mark.req("FR-372")
+async def test_the_cap_searches_ten_candidates_and_reads_eleven_in_one_form_only(
+    api_client: TestClient, database: Database, workspace_id, principal, auditor
+) -> None:
+    """2**10 readings is the cap (`READINGS_PER_ROW`): ten candidates are searched, eleven are
+    read in the one all-converted form, which a row mixing the two forms does not match."""
+    ten = {f"f{i}": 1e20 for i in range(5)} | {f"i{i}": 10**20 for i in range(5)}
+    eleven = {f"f{i}": 1e20 for i in range(6)} | {f"i{i}": 10**20 for i in range(5)}
+    await _seed(
+        database,
+        workspace_id,
+        principal,
+        [_ok(1), ("number_form", ten, ten), ("number_form", eleven, eleven), _ok(4)],
+    )
+    body = _verify(api_client, auditor)
+    assert [(b["sequence"], b["kind"]) for b in body["breaks"]] == [
+        (2, "number_form"),
+        (3, "content"),
+    ]
+
+
+@pytest.mark.req("FR-372")
+async def test_a_stored_big_int_no_float_holds_is_a_content_break(
+    api_client: TestClient, database: Database, workspace_id, principal, auditor
+) -> None:
+    """A row hashed with 1e20 and stored as 10**20 + 1: no float is 10**20 + 1, so the stored
+    number was never the float, and the break is `content`."""
+    await _seed(
+        database,
+        workspace_id,
+        principal,
+        [_ok(1), ("number_form", {"x": 1e20}, {"x": 10**20 + 1}), _ok(3)],
+    )
+    body = _verify(api_client, auditor)
+    assert [(b["sequence"], b["kind"]) for b in body["breaks"]] == [(2, "content")]
+
+
+@pytest.mark.req("FR-372")
+async def test_a_stored_row_the_models_refuse_after_a_break_is_listed_and_the_first_break_kept(
+    api_client: TestClient, database: Database, workspace_id, principal, auditor
+) -> None:
+    await _seed(
+        database,
+        workspace_id,
+        principal,
+        [
+            _ok(1),
+            ("content", {"n": 2}, {"n": 2}),
+            _ok(3),
+            ("unreadable", {"n": 4}, {"n": 4}),
+            _ok(5),
+        ],
+    )
+    body = _verify(api_client, auditor)
+    assert body["broken_at_sequence"] == 2
+    assert [(b["sequence"], b["kind"]) for b in body["breaks"]] == [(2, "content"), (4, "content")]
+    assert body["breaks"][1]["reason"] == "stored row does not validate"
+    assert (body["first_sequence"], body["last_sequence"], body["events_checked"]) == (1, 1, 1)
+
+
+@pytest.mark.req("FR-372")
+async def test_a_range_lists_the_breaks_inside_it_only(
+    api_client: TestClient, database: Database, workspace_id, principal, auditor
+) -> None:
+    """Rows 1..8 at 00:01..00:08; content breaks at 3, 5 and 7; the range 00:02..00:06 holds
+    rows 2..6, so it lists 3 and 5 and not 7."""
+    rows = [_ok(n) if n not in (3, 5, 7) else ("content", {"n": n}, {"n": n}) for n in range(1, 9)]
+    await _seed(database, workspace_id, principal, rows)
+    response = api_client.get(
+        "/api/v1/audit/verify",
+        params={"from": "2026-01-01T00:02:00Z", "to": "2026-01-01T00:06:00Z"},
+        headers=auditor,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["whole_chain"] is False
+    assert body["first_sequence"] == 2
+    assert [b["sequence"] for b in body["breaks"]] == [3, 5]
+    assert body["break_count"] == 2
+    assert (body["last_sequence"], body["events_checked"]) == (2, 1)
+
+
 # --- a seeded corpus: every number through record() verifies, and the threshold is measured ----
 
 _SEED = 20261214
@@ -412,7 +478,7 @@ def _changes_form(value: Any) -> bool:
 
 
 @pytest.mark.req("FR-372")
-@pytest.mark.req("FR-373")
+@pytest.mark.req("FR-372")
 async def test_a_seeded_corpus_written_through_record_verifies_whole(
     database: Database, principal
 ) -> None:

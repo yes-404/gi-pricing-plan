@@ -351,8 +351,8 @@ GOVERNANCE_ERROR_CODES: Final[frozenset[str]] = frozenset(
         "WITHDRAW_AFTER_DEPLOY_FORBIDDEN",
         "BREAK_GLASS_REASON_REQUIRED",
         "AUDIT_CHAIN_BROKEN",
-        # `06` FR-373 (6), dated 2026-12-14: 422. A value in an audit event's `before` or `after`
-        # that the record cannot store (a non-finite float, a value that is not JSON); the
+        # `06` FR-372 and §4.5, dated 2026-12-14: 422. A value in an audit event's `before` or
+        # `after` that the record cannot store (a non-finite float, a value that is not JSON); the
         # problem names its path, never the value (NFR-499).
         "AUDIT_VALUE_NOT_REPRESENTABLE",
         # `06` FR-373, #1839: 503. The deployment has no anchor signing key configured: a

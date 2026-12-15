@@ -112,7 +112,7 @@ class ChainBrokenError(Exception):
         self.checked = checked
 
 
-#: `06` FR-373 (6), dated 2026-12-14: a float of this magnitude or more that is integral is written
+#: `06` §4.5, dated 2026-12-14: a float of this magnitude or more that is integral is written
 #: as the int, because JSONB stores it with no fractional part and hands it back as an int. Below
 #: it, a float's JSON form keeps its point and reads back as the same float.
 STORED_AS_INT_FROM: Final = 1e16
@@ -130,7 +130,7 @@ def _not_representable(path: str) -> PlatformError:
 
 
 def _normalise(value: Any, path: str) -> Any:
-    """`value` as the store will hand it back, or the refusal of what it cannot hold (FR-373 (6)).
+    """`value` as the store will hand it back, or the refusal of what it cannot hold (`06` §4.5).
 
     `-0.0` becomes `0.0`; an integral float of `STORED_AS_INT_FROM` or more becomes the int; a
     non-finite float, and any value that is not JSON (a `Decimal`, a date), is refused. Dicts and
@@ -178,7 +178,7 @@ async def record(
             "share the caller's transaction — writing it in its own would leave the "
             "record and the change able to disagree. Use Database.unit_of_work()."
         )
-    # Before the lock and before the hash (FR-373 (6)): the values hashed are the values stored,
+    # Before the lock and before the hash (`06` §4.5): the values hashed are the values stored,
     # in the form the store hands back, so the event verifies after it is read.
     before = None if before is None else _normalise(before, "before")
     after = None if after is None else _normalise(after, "after")
@@ -474,11 +474,13 @@ _Path = tuple[str | int, ...]
 
 def _candidates(value: Any, path: _Path) -> list[_Path]:
     """Where a stored number may have been written in another form: an int of
-    `STORED_AS_INT_FROM` or more (written as a float) and a `0.0` (written as `-0.0`)."""
+    `STORED_AS_INT_FROM` or more that a float holds exactly (written as that float) and a `0.0`
+    (written as `-0.0`). An int no float holds exactly was never a float, so it is no candidate."""
     if isinstance(value, bool):
         return []
     if isinstance(value, int):
-        return [path] if STORED_AS_INT_FROM <= abs(value) <= 1.7976931348623157e308 else []
+        in_range = STORED_AS_INT_FROM <= abs(value) <= 1.7976931348623157e308
+        return [path] if in_range and int(float(value)) == value else []
     if isinstance(value, float):
         return [path] if value == 0.0 else []
     if isinstance(value, dict):
@@ -534,11 +536,14 @@ def _break_kind(row: AuditEventRow) -> BreakKind:
     they were written before 2026-12-14; otherwise `content`. Either is a failure."""
     paths = _candidates(row.before, ("before",)) + _candidates(row.after, ("after",))
     for converted in _readings(paths):
-        core = _core_of(
-            row,
-            _read_back(row.before, ("before",), converted),
-            _read_back(row.after, ("after",), converted),
-        )
+        try:
+            core = _core_of(
+                row,
+                _read_back(row.before, ("before",), converted),
+                _read_back(row.after, ("after",), converted),
+            )
+        except (ValueError, TypeError):
+            continue
         if compute_event_hash(core, prev_event_hash=row.prev_event_hash) == row.event_hash:
             return "number_form"
     return "content"
@@ -604,11 +609,23 @@ async def verify_scan(
                 row.sequence, row.id, "prev_event_hash does not match predecessor", "content"
             )
         else:
-            core = _core_of(row, row.before, row.after)
-            if compute_event_hash(core, prev_event_hash=row.prev_event_hash) != row.event_hash:
+            try:
+                core = _core_of(row, row.before, row.after)
+            except (ValueError, TypeError):  # a stored row the models refuse is a break, not a 500
                 problem = ChainBreak(
-                    row.sequence, row.id, "content does not match stored hash", _break_kind(row)
+                    row.sequence, row.id, "stored row does not validate", "content"
                 )
+            else:
+                if compute_event_hash(core, prev_event_hash=row.prev_event_hash) != row.event_hash:
+                    # Only a listed break is classed: the search is bounded per row, and the
+                    # rows it runs on are bounded by `BREAKS_LISTED`.
+                    listed = len(breaks) < BREAKS_LISTED
+                    problem = ChainBreak(
+                        row.sequence,
+                        row.id,
+                        "content does not match stored hash",
+                        _break_kind(row) if listed else "content",
+                    )
         if problem is not None:
             break_count += 1
             if len(breaks) < BREAKS_LISTED:
