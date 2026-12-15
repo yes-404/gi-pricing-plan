@@ -356,3 +356,97 @@ async def test_the_list_of_breaks_is_bounded_with_its_count_and_a_truncated_flag
     assert body["break_count"] == 1001
     assert body["breaks_truncated"] is True
     assert body["breaks"][0]["sequence"] == 2
+
+
+# --- a seeded corpus: every number through record() verifies, and the threshold is measured ----
+
+_SEED = 20261214
+
+
+def _corpus() -> list[Any]:
+    """The same values every run (`random.Random(_SEED)`): boundaries, 1e15..1e17 densely, every
+    float next to 1e16, a spread of exponents, their negatives, big ints, strings, nesting."""
+    import random
+
+    rng = random.Random(_SEED)
+    floats = [
+        0.0,
+        -0.0,
+        5e-324,
+        2.2250738585072014e-308,
+        1.7976931348623157e308,
+        2.0**53 - 1,
+        2.0**53,
+        2.0**53 + 2,
+        1e15,
+        1e16,
+        1e17,
+        0.1,
+        1.5,
+        1e-7,
+    ]
+    floats += [10 ** rng.uniform(15, 17) for _ in range(2000)]
+    below = above = 1e16
+    for _ in range(64):
+        below, above = math.nextafter(below, 0.0), math.nextafter(above, math.inf)
+        floats += [below, above]
+    floats += [rng.uniform(-1, 1) * 10 ** rng.randint(-300, 300) for _ in range(500)]
+    floats += [-x for x in floats]
+    ints = [2**63 - 1, 2**63, 2**64, 10**30]
+    ints += [-i for i in ints]
+    values: list[Any] = [*floats, *ints, "unicode é", "1e20", "-0.0", True, False, None]
+    values += [{"a": {"b": {"c": {"d": v}}}} for v in (1e20, -0.0, 0.5, 10**20)]
+    values += [[1e20, 0.5, [-0.0, 3]], [1e15, "x"]]
+    return values
+
+
+def _changes_form(value: Any) -> bool:
+    """Whether a value, written unchanged, is handed back by the store in another form."""
+    if isinstance(value, float):
+        return (value == 0.0 and math.copysign(1.0, value) < 0) or abs(value) >= 1e16
+    if isinstance(value, dict):
+        return any(_changes_form(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_changes_form(v) for v in value)
+    return False
+
+
+@pytest.mark.req("FR-372")
+@pytest.mark.req("FR-373")
+async def test_a_seeded_corpus_written_through_record_verifies_whole(
+    database: Database, principal
+) -> None:
+    values = _corpus()
+    workspace = new_uuid7()
+    async with database.unit_of_work() as session:
+        for value in values:
+            await audit.record(
+                session,
+                workspace_id=workspace,
+                actor=principal,
+                source=JobSource.API,
+                action="setting.updated",
+                entity_ref="setting:corpus",
+                after={"v": value},
+            )
+    async with database.session() as session:
+        scan = await audit.verify_scan(session, workspace)
+    assert scan.breaks == []
+    assert scan.span.events_checked == len(values)
+
+
+@pytest.mark.req("FR-372")
+async def test_the_same_corpus_written_unchanged_breaks_exactly_the_predicted_rows(
+    database: Database, principal
+) -> None:
+    """The threshold is measured, not assumed: written as given (the form before 2026-12-14),
+    exactly the values `_changes_form` names fail to verify, and each is classed `number_form`."""
+    values = _corpus()
+    workspace = new_uuid7()
+    await _seed(database, workspace, principal, [("ok", {"v": v}, {"v": v}) for v in values])
+    async with database.session() as session:
+        scan = await audit.verify_scan(session, workspace)
+    predicted = {i for i, v in enumerate(values, start=1) if _changes_form(v)}
+    assert predicted
+    assert {b.sequence for b in scan.breaks} == predicted
+    assert {b.kind for b in scan.breaks} == {"number_form"}
