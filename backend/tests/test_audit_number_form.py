@@ -185,7 +185,7 @@ def _metric(client: TestClient, headers: dict[str, str], gamma_json: str):
 
 
 @pytest.mark.req("FR-373")
-async def test_an_analysts_custom_metric_with_gamma_1e20_or_negative_zero_leaves_the_chain_intact(
+async def test_a_custom_metric_with_gamma_1e20_or_negative_zero_leaves_the_chain_intact(
     api_client: TestClient, database: Database, workspace_id, principal, grant
 ) -> None:
     await grant("analyst")
@@ -200,7 +200,7 @@ async def test_an_analysts_custom_metric_with_gamma_1e20_or_negative_zero_leaves
 @pytest.mark.req("FR-373")
 @pytest.mark.req("NFR-499")
 @pytest.mark.parametrize("gamma", ["NaN", "Infinity"])
-async def test_an_analysts_custom_metric_with_a_non_finite_gamma_is_refused_by_name(
+async def test_a_custom_metric_with_a_non_finite_gamma_is_refused_by_name(
     api_client: TestClient, database: Database, workspace_id, principal, grant, gamma: str
 ) -> None:
     await grant("analyst")
