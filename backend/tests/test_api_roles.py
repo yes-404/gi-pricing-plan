@@ -363,11 +363,12 @@ def test_a_role_may_confer_a_permission_its_creator_does_not_hold(
 
 @pytest.mark.req("FR-344")
 @pytest.mark.req("FR-345")
-def test_only_the_role_assignment_route_reaches_a_grant_function() -> None:
+@pytest.mark.req("FR-349")
+def test_each_grant_route_reaches_only_its_own_grant_function() -> None:
     """A name of a grant function in a module under `app/api` is a route that reaches it. The
-    role-assignment route reaches `grant_role` (FR-345, built 2026-12-14); no route reaches
-    `grant_break_glass`, whose route is its own change, or the one writer
-    `store_role_assignment`, which makes none of `grant_role`'s checks and writes no event."""
+    role-assignment route reaches `grant_role` (FR-345, built 2026-12-14) and the emergency-grant
+    route reaches `grant_break_glass` (FR-349); no route reaches the one writer
+    `store_role_assignment`, which makes neither function's checks and writes no event."""
     watched = {"grant_role", "grant_break_glass", "store_role_assignment"}
     reached = sorted(
         f"{path.name}: {node.attr if isinstance(node, ast.Attribute) else node.id}"
@@ -376,17 +377,18 @@ def test_only_the_role_assignment_route_reaches_a_grant_function() -> None:
         if (isinstance(node, ast.Attribute) and node.attr in watched)
         or (isinstance(node, ast.Name) and node.id in watched)
     )
-    assert reached == ["role_assignments.py: grant_role"]
+    assert reached == ["break_glass.py: grant_break_glass", "role_assignments.py: grant_role"]
 
 
 @pytest.mark.req("FR-344")
 @pytest.mark.req("FR-345")
-def test_the_app_registers_the_role_assignment_route_and_no_break_glass_route(
+@pytest.mark.req("FR-349")
+def test_the_app_registers_the_role_assignment_and_break_glass_routes(
     client: TestClient,
 ) -> None:
     paths = set(cast(Any, client.app).openapi()["paths"])
     assert {p for p in paths if "role-assignments" in p} == {"/api/v1/role-assignments"}
-    assert not {p for p in paths if "break-glass" in p}
+    assert {p for p in paths if "break-glass" in p} == {"/api/v1/break-glass"}
     assert "/api/v1/roles" in paths
 
 

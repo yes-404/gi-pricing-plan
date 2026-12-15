@@ -374,6 +374,9 @@ GOVERNANCE_ERROR_CODES: Final[frozenset[str]] = frozenset(
         # `06` FR-345, added 2026-12-14 (#1494, #1980): 409, an identical live role assignment
         # (same workspace, principal, role and scope) already exists.
         "ROLE_ALREADY_ASSIGNED",
+        # `06` FR-345 and FR-349, added 2026-12-14 (#1494, #1980): 409, the principal holds the
+        # same role at the same scope by a live emergency grant; the detail gives its expiry only.
+        "BREAK_GLASS_ALREADY_ACTIVE",
     }
 )
 

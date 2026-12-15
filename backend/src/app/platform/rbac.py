@@ -33,7 +33,7 @@ from sqlalchemy import ColumnElement, and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import RoleAssignmentRow, RoleRow, ServiceAccountRow
+from app.db.models import RoleAssignmentRow, RoleRow, ServiceAccountRow, WorkspaceMemberRow
 from app.errors import PlatformError
 from app.observability.logging import get_logger
 from app.platform import audit
@@ -557,6 +557,22 @@ async def refuse_service_account(session: AsyncSession, principal_id: UUID) -> N
         )
 
 
+async def require_member(session: AsyncSession, workspace_id: UUID, principal_id: UUID) -> None:
+    """Refuse a grant whose grantee is not a member of the workspace (FR-345, FR-349): 404, the
+    same answer for an id that names nobody and for a member of another workspace. Reads only;
+    a refusal writes nothing. Each grant route calls it before the grant is stored."""
+    member = await session.scalar(
+        select(WorkspaceMemberRow.id).where(
+            WorkspaceMemberRow.workspace_id == workspace_id,
+            WorkspaceMemberRow.user_id == principal_id,
+        )
+    )
+    if member is None:
+        raise PlatformError(
+            "NOT_FOUND", "Member not found", 404, "No such member in this workspace."
+        )
+
+
 #: Namespace of the role-assignment advisory lock, distinct from the audit chain's
 #: (`0x47495041`), the blob digests' (`0x47495042`) and the dataset versions' (`0x47495044`).
 _ASSIGNMENT_LOCK_NAMESPACE = 0x4749_5052  # "GIPR"
@@ -618,6 +634,16 @@ def _already_assigned() -> PlatformError:
     )
 
 
+def _emergency_grant_live(expires_at: datetime) -> PlatformError:
+    # The live grant's expiry and nothing else: not its id, its reason or who granted it (FR-349).
+    return PlatformError(
+        "BREAK_GLASS_ALREADY_ACTIVE",
+        "An emergency grant of this role is already live",
+        409,
+        f"An emergency grant of this role is live until {expires_at.isoformat()}.",
+    )
+
+
 async def store_role_assignment(
     session: AsyncSession,
     *,
@@ -640,16 +666,13 @@ async def store_role_assignment(
 
     1. a transaction-scoped advisory lock on the assignment's identity, so two concurrent
        writers of the same identity are serialised and the second reads the first's row;
-    2. for an ordinary grant, the live-duplicate read: an identical row with `break_glass`
-       false that is live at the transaction's time (`_live`, the one fragment the permission
-       read uses too) refuses the write with 409 `ROLE_ALREADY_ASSIGNED`, naming nothing the
-       caller did not send;
+    2. the live-duplicate read, for either kind of write: an identical row of either kind that
+       is live at the transaction's time (`_live`, the one fragment the permission read uses
+       too) refuses the write. The code says which kind the live row is (FR-345, FR-349):
+       a live emergency grant gives 409 `BREAK_GLASS_ALREADY_ACTIVE`, with its expiry and
+       nothing else; a live ordinary assignment gives 409 `ROLE_ALREADY_ASSIGNED`, naming
+       nothing the caller did not send;
     3. the insert, flushed.
-
-    The rule is between ordinary assignments (FR-345): an emergency grant (`break_glass` true)
-    takes the lock and makes no duplicate check, and a live emergency grant does not block an
-    ordinary one. The emergency grant's own rule (`BREAK_GLASS_ALREADY_ACTIVE`, #1980) is a
-    separate change.
 
     `expires_at` is a timestamp or a SQL expression (an emergency grant's expiry is computed by
     the database in the insert). Every refusal the caller owes (permission, self-grant,
@@ -657,24 +680,29 @@ async def store_role_assignment(
     """
     await _lock_assignment(session, workspace_id, principal_id, role_id, scope_type, scope_id)
 
-    if not break_glass:
-        duplicate = (
-            await session.execute(
-                select(RoleAssignmentRow.id)
-                .where(
-                    RoleAssignmentRow.workspace_id == workspace_id,
-                    RoleAssignmentRow.principal_id == principal_id,
-                    RoleAssignmentRow.role_id == role_id,
-                    RoleAssignmentRow.scope_type == scope_type.value,
-                    RoleAssignmentRow.scope_id.is_not_distinct_from(scope_id),
-                    RoleAssignmentRow.break_glass.is_(False),
-                    _live(),
-                )
-                .limit(1)
+    # An emergency row first, so the answer names an emergency grant whenever one is live.
+    live = (
+        await session.execute(
+            select(RoleAssignmentRow.break_glass, RoleAssignmentRow.expires_at)
+            .where(
+                RoleAssignmentRow.workspace_id == workspace_id,
+                RoleAssignmentRow.principal_id == principal_id,
+                RoleAssignmentRow.role_id == role_id,
+                RoleAssignmentRow.scope_type == scope_type.value,
+                RoleAssignmentRow.scope_id.is_not_distinct_from(scope_id),
+                _live(),
             )
-        ).first()
-        if duplicate is not None:
+            .order_by(RoleAssignmentRow.break_glass.desc())
+            .limit(1)
+        )
+    ).first()
+    if live is not None:
+        live_break_glass, live_expires_at = live
+        if not live_break_glass:
             raise _already_assigned()
+        if live_expires_at is None:  # `break_glass_is_time_boxed_and_justified` forbids it
+            raise RuntimeError("a live emergency grant has no expiry")
+        raise _emergency_grant_live(live_expires_at)
 
     assignment = RoleAssignmentRow(
         workspace_id=workspace_id,
@@ -781,7 +809,22 @@ async def grant_break_glass(
     of break-glass is to exceed what the granter normally holds. What replaces that
     protection is the expiry, the mandatory reason, the audit event flagged as break-glass,
     and the fact that it cannot be quiet.
+
+    Refuses in FR-349's order, writing nothing before the last step: 403 without
+    `admin:break_glass`, before any other check; 422 for a blank reason or a window out of
+    bounds; 404 for an unknown role; 403 for a Service Account grantee (FR-347), with the text
+    of an ordinary grant's refusal; then the store, whose duplicate rule answers 409. The
+    route makes the Service Account and membership checks first, as the role-assignment route
+    does; this function keeps its own Service Account refusal for a direct caller, and does
+    not know membership, as `grant_role` does not.
     """
+    await require_permission(
+        session,
+        workspace_id=workspace_id,
+        principal=granter,
+        permission=Permission.ADMIN_BREAK_GLASS,
+    )
+
     if not reason.strip():
         raise PlatformError(
             "BREAK_GLASS_REASON_REQUIRED",
@@ -799,13 +842,6 @@ async def grant_break_glass(
             "a shorter paper trail.",
         )
 
-    await require_permission(
-        session,
-        workspace_id=workspace_id,
-        principal=granter,
-        permission=Permission.ADMIN_BREAK_GLASS,
-    )
-
     role = (
         await session.execute(
             select(RoleRow).where(
@@ -817,6 +853,8 @@ async def grant_break_glass(
         raise PlatformError(
             "NOT_FOUND", "Role not found", 404, f"No role {role_slug!r} in this workspace."
         )
+
+    await refuse_service_account(session, principal_id)
 
     # The database computes the expiry from the same `now()` as `created_at`, in the same
     # insert (ADR-2196): an expiry read from this process's clock is later than the transaction's
@@ -836,7 +874,8 @@ async def grant_break_glass(
     )
     await session.refresh(assignment, ["expires_at"])
     expires_at = assignment.expires_at
-    assert expires_at is not None  # the insert above set it
+    if expires_at is None:  # the insert above set it; checked, not assumed
+        raise RuntimeError("grant_break_glass stored an emergency grant without its expiry")
 
     await audit.record(
         session,

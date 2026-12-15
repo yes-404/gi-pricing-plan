@@ -23,6 +23,7 @@ from app.api import (
     audit,
     auth_config,
     blobs,
+    break_glass,
     custom_metrics,
     custom_objectives,
     dataset_versions,
@@ -270,6 +271,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     counted(peril_structures.router)
     counted(roles.router)
     counted(role_assignments.router)
+    counted(break_glass.router)
     counted(custom_objectives.router)
     counted(custom_metrics.router)
     counted(datasets.router)
