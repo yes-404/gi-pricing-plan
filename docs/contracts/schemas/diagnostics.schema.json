@@ -52,13 +52,13 @@
         },
         "type_iii_omitted": {
           "type": "array",
-          "description": "FR-178. Factors the type-III block did not test, each with its reason (an operand of an interaction contributes no design column; the interaction is tested instead). Empty on artifacts written before this field existed.",
+          "description": "FR-178. Factors the type-III block did not test, each with its reason (an operand of an interaction contributes no design column; the interaction is tested instead; FR-172: a fit without the factor that did not converge gives no deviance to compare). Empty on artifacts written before this field existed.",
           "items": {
             "type": "object",
             "required": ["factor", "reason"],
             "properties": {
               "factor": {"type": "string"},
-              "reason": {"enum": ["operand_of_interaction"]}
+              "reason": {"enum": ["operand_of_interaction", "reduced_fit_did_not_converge"]}
             }
           }
         },

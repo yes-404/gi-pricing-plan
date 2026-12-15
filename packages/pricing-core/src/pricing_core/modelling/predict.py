@@ -605,6 +605,12 @@ def _offset(
             "column. A frequency model scored without its exposure offset returns a "
             "count per unit exposure as though it were a count.",
         )
+    if data.schema[column] == pl.Boolean:
+        raise PredictionError(
+            "MODEL_OFFSET_MISSING",
+            f"{column!r} is a Boolean column and an offset column must hold numbers, so the "
+            "column is refused rather than cast.",
+        )
     values = data[column].cast(pl.Float64).to_numpy()
     if spec.offset.kind == "column":
         return np.asarray(values, dtype=np.float64)

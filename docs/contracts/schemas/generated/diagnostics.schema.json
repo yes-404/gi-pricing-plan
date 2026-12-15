@@ -1428,7 +1428,8 @@
     "TypeIIIOmissionReason": {
       "description": "Why a factor has no type-III test (FR-178).",
       "enum": [
-        "operand_of_interaction"
+        "operand_of_interaction",
+        "reduced_fit_did_not_converge"
       ],
       "title": "TypeIIIOmissionReason",
       "type": "string"
