@@ -2,13 +2,13 @@
 `frequency_severity` peril declares no offset.
 
 Its `offset` is `none`; any other kind (`log_column`, `column`, `model`) is refused with
-`SEVERITY_MODEL_OFFSET`, naming the peril's place, the model and `offset`, never the column
-(NFR-499). The guard is `refuse_severity_offset`, read over the same `RouteModel`s that
-`route_model_of` builds for the loss-treatment guard, so the platform and compile pass it the
-same thing. It is read through its module, so that at a tree without it each test that calls it
-fails on its own and the compile tests run. A frequency model's offset, a burning-cost peril's
-model and an excess model are not this rule's (an excess model's offset is FR-189's, dated
-2026-12-12).
+`SEVERITY_MODEL_OFFSET`, naming the peril's place, the model and `offset`, never the column or the
+model the offset names (NFR-499). The guard is `refuse_severity_offset`, read over the same
+`RouteModel`s that `route_model_of` builds for the loss-treatment guard, so the platform and
+compile pass it the same thing. It is read through its module, so that at a tree without it each
+test that calls it fails on its own and the compile tests run. A frequency model's offset, a
+burning-cost peril's model and an excess model are not this rule's (an excess model's offset is
+FR-189's, dated 2026-12-12).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from test_rating_peril_scoring import (
+    AD_FREQ,
     AD_SEV,
     STRUCTURE,
     _bundle,
@@ -44,6 +45,9 @@ _OFFSETS = [
     {"kind": "model", "offset_model_ref": "model:freq@1"},
 ]
 _IDS = ["log_column", "column", "model"]
+#: At compile the `model` kind names a model the resolver holds (`AD_FREQ`), so that at a tree
+#: without the rule the case reaches compile's end rather than failing on an unknown ref.
+_COMPILE_OFFSETS = [*_OFFSETS[:2], {"kind": "model", "offset_model_ref": AD_FREQ}]
 
 
 def _stored(offset: dict[str, str] | None) -> dict[str, Any]:
@@ -131,7 +135,7 @@ def test_the_stored_bundle_sweep_lists_the_new_code() -> None:
 
 
 @pytest.mark.req("FR-188", "FR-240")
-@pytest.mark.parametrize("offset", _OFFSETS, ids=_IDS)
+@pytest.mark.parametrize("offset", _COMPILE_OFFSETS, ids=_IDS)
 async def test_compile_refuses_a_structure_whose_severity_model_has_an_offset(
     offset: dict[str, str],
 ) -> None:
@@ -145,6 +149,10 @@ async def test_compile_refuses_a_structure_whose_severity_model_has_an_offset(
     assert AD_SEV in message
     assert STRUCTURE in message
     assert "`offset`" in message
+    # NFR-499: the column and the reference the offset names are never in the message.
+    for value in offset.values():
+        if value != offset["kind"]:
+            assert value not in message
 
 
 @pytest.mark.req("FR-188", "FR-240")

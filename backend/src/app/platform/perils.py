@@ -741,7 +741,8 @@ def _refuse_severity_offset(
 
     The one guard is `pricing_core.modelling.loss_treatment.refuse_severity_offset`, read over the
     same `route_model_of` list the loss-treatment guard reads, and before it. Its refusal is a 409
-    naming the peril, the model and `offset`, never the column (NFR-499).
+    naming the peril, the model and `offset`, never the column or the model the offset names
+    (NFR-499).
     """
     for peril in perils:
         try:
