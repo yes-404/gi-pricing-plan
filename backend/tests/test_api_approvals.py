@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -1281,6 +1281,55 @@ async def test_a_returned_event_names_the_approval_request_whose_decision_caused
     ]
     assert len(decision) == 1
     assert decision[0].trace_id == returned[0].trace_id
+
+
+@pytest.mark.req("FR-450")
+@pytest.mark.parametrize("declared", [True, False])
+async def test_a_submission_past_the_body_limit_writes_no_request_and_no_event(
+    client: TestClient, database: Database, workspace_id, submitter_headers, declared: bool
+) -> None:
+    """A caller who may submit, a well-formed body one byte past the 1 MiB default: a 413,
+    and the workspace holds the same approval requests and audit events as before."""
+    import json
+
+    from sqlalchemy import func, select
+
+    from app.api.body_limit import MIB
+    from app.db.models import ApprovalRequestRow, AuditEventRow
+
+    async def counts() -> tuple[int, int]:
+        async with database.session() as session:
+            requests = await session.scalar(
+                select(func.count())
+                .select_from(ApprovalRequestRow)
+                .where(ApprovalRequestRow.workspace_id == workspace_id)
+            )
+            events = await session.scalar(
+                select(func.count())
+                .select_from(AuditEventRow)
+                .where(AuditEventRow.workspace_id == workspace_id)
+            )
+        return int(requests or 0), int(events or 0)
+
+    empty = json.dumps({"artifact_ref": MODEL, "change_summary": ""}).encode()
+    body = json.dumps(
+        {"artifact_ref": MODEL, "change_summary": "x" * (MIB + 1 - len(empty))}
+    ).encode()
+    assert len(body) == MIB + 1
+    before = await counts()
+
+    def chunks() -> Iterator[bytes]:
+        for start in range(0, len(body), 64 * 1024):
+            yield body[start : start + 64 * 1024]
+
+    response = client.post(
+        "/api/v1/approval-requests",
+        content=body if declared else chunks(),
+        headers={**submitter_headers, "content-type": "application/json"},
+    )
+    assert response.status_code == 413, response.text
+    assert response.json()["code"] == "PAYLOAD_TOO_LARGE"
+    assert await counts() == before
 
 
 # ---------------------------------------------------------------------------------------

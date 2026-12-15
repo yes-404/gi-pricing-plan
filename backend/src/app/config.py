@@ -182,10 +182,16 @@ class Settings(BaseSettings):
     # transit the API process.
     blob_multipart_threshold_mb: Annotated[int, Field(ge=1, le=1024)] = 64
 
-    # FR-450 (2026-11-05, FD-1802): the request-body limit on the two upload routes, in MiB.
+    # FR-450 (2026-11-05, FD-1802): the request-body limit on the two upload routes, and on the
+    # one route FR-450 names as an exception (a reference-table version load), in MiB.
     # `deploy/lb.conf` and `deploy/frontend.nginx.conf` carry `client_max_body_size` = this
     # default + 1 MiB; raising it here means raising them (a test holds the default to both).
     max_upload_body_mib: Annotated[int, Field(ge=1, le=1024)] = 64
+
+    # FR-450 (amended 2026-12-14): the request-body limit on every other `POST`, `PUT` and
+    # `PATCH`, in MiB. At most 64, so the proxies' `client_max_body_size` (64 MiB + 1 MiB)
+    # never answers first.
+    max_request_body_mib: Annotated[int, Field(ge=1, le=64)] = 1
 
     # FR-2188 (#2035): what an uploaded workbook may expand to, in total, in MiB. The expanded size
     # and the entry count of the archive are bounded before a reader opens it. The rate-table

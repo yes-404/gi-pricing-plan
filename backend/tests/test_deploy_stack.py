@@ -18,6 +18,7 @@ import re
 import sys
 from typing import Any
 
+import annotated_types
 import pytest
 import yaml
 from backend.tests.deploy_stack_helpers import one_beat_problems, own_postgres_owner_url
@@ -654,6 +655,19 @@ def test_the_proxy_does_not_undercut_the_request_body_limit(conf: str) -> None:
     size = _client_max_body_size(path.read_text(encoding="utf-8"))
     assert size is not None, f"deploy/{conf} sets no client_max_body_size"
     assert size >= limit + MIB, f"deploy/{conf}: {size} is under the API limit {limit} + 1 MiB"
+
+
+@pytest.mark.req("FR-450")
+@pytest.mark.parametrize("conf", _NGINX_CONFS)
+def test_the_proxy_does_not_undercut_the_default_request_body_limit_at_its_maximum(
+    conf: str,
+) -> None:
+    """The default limit's setting is bounded so that no value of it lets nginx answer first."""
+    bounds = Settings.model_fields["max_request_body_mib"].metadata
+    maximum = next(b.le for b in bounds if isinstance(b, annotated_types.Le))
+    size = _client_max_body_size((COMPOSE.parent / conf).read_text(encoding="utf-8"))
+    assert size is not None, f"deploy/{conf} sets no client_max_body_size"
+    assert size >= maximum * MIB + MIB, f"deploy/{conf}: {size} is under {maximum} MiB + 1 MiB"
 
 
 def test_the_body_size_check_reads_a_directive_and_not_a_comment() -> None:
