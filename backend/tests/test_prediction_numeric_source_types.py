@@ -25,12 +25,12 @@ from backend.tests.test_model_offset_jobs import (
     _residual_version,
 )
 
+from app.db.models import ModelRow
 from app.errors import PlatformError
 from app.platform import jobs as job_service
 from app.platform import modelling as model_service
 from app.platform import prediction as service
 from app.platform import transformations as transform_service
-from app.db.models import ModelRow
 from app.worker.tasks import execute_job
 from model_schema import (
     Banding,

@@ -580,10 +580,8 @@ def _refuse_booleans(
     does not form a table.
     """
     for index, row in enumerate(rows):
-        if not isinstance(row, Mapping):
-            continue
         for column, code, reader in checks:
-            if isinstance(row.get(column), bool):
+            if isinstance(row, Mapping) and isinstance(row.get(column), bool):
                 raise PlatformError(
                     code,
                     "These rows cannot be scored with this model",

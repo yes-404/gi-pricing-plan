@@ -32,6 +32,7 @@ from model_schema.modelling import OffsetSpec
 from model_schema.rating import RatingVersion
 from model_schema.refs import ArtifactRef
 from model_schema.scoring import QuoteContext, QuoteContextOptions
+from pricing_core.rating import compile as compile_module
 from pricing_core.rating.compile import Bundle, ResolvedArtifact, compile_bundle
 from pricing_core.rating.runtime import load_bundle
 from pricing_core.rating.score import score_batch, score_one
@@ -99,7 +100,17 @@ _GLM_ROWS: dict[str, list[Any]] = {
 
 
 @pytest.mark.req("FR-111", "FR-253")
-async def test_a_boolean_exposure_is_refused_at_a_glm_column_offset_on_both_routes() -> None:
+async def test_a_boolean_exposure_is_refused_at_a_glm_column_offset_on_both_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Bundle compiled before the compile check (FR-239), whose `bool` exposure that check
+    now refuses: what is tested is the refusal at score, on both routes."""
+    # stored-bundle case (FR-239): compiled before the compile check; the compile refusal is held by
+    # test_numeric_source_types.py::
+    #     test_a_bool_input_mapped_to_the_offset_column_is_refused_at_compile
+    monkeypatch.setattr(
+        compile_module, "check_model_call_input_types", lambda *_a, **_k: None, raising=False
+    )
     base = glm_world()
     world = GlmWorld(
         base.spec.model_copy(update={"offset": OffsetSpec(kind="column", column="exposure_years")}),
@@ -112,9 +123,19 @@ async def test_a_boolean_exposure_is_refused_at_a_glm_column_offset_on_both_rout
 
 
 @pytest.mark.req("FR-116", "FR-111", "FR-253")
-async def test_a_boolean_exposure_is_refused_in_a_model_offsets_source_on_both_routes() -> None:
+async def test_a_boolean_exposure_is_refused_in_a_model_offsets_source_on_both_routes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The residual GLM's offset is the base model's linear predictor, which reads the base's own
-    `log_column` exposure from the same quote."""
+    `log_column` exposure from the same quote. A Bundle compiled before the compile check
+    (FR-239), whose `bool` exposure that check now refuses: what is tested is the refusal at
+    score."""
+    # stored-bundle case (FR-239): compiled before the compile check; the compile refusal is held by
+    # test_numeric_source_types.py::
+    #     test_a_bool_input_mapped_to_the_offset_column_is_refused_at_compile
+    monkeypatch.setattr(
+        compile_module, "check_model_call_input_types", lambda *_a, **_k: None, raising=False
+    )
     base = glm_world()
     residual = GlmWorld(
         base.spec.model_copy(update={
