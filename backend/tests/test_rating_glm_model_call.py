@@ -26,11 +26,14 @@ from backend.tests.test_rating_version_compile import (
 )
 from backend.tests.test_score import admin_headers, client, scoring_headers  # noqa: F401
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
-from app.db.models import ModelRow
+from app.db.models import ModelRow, RatingAlgorithmRow
 from app.platform import prediction as prediction_service
+from app.platform import rating_algorithms as rating_algorithms_service
 from app.worker.rating_handlers import register_rating_handlers
 from model_schema import JobStatus
+from pricing_core.rating import compile as compile_module
 from pricing_core.rating.compile import Bundle
 
 SCORE_URL = "/api/v1/score"
@@ -72,6 +75,11 @@ def _algorithm(
         ],
         "sub_graphs": [],
     }
+
+
+
+async def _no_save_check(*_args: object, **_kwargs: object) -> None:
+    """The save check of a release before FR-227's type check: none."""
 
 
 async def _approve(database: Any, model_id: UUID) -> str:
@@ -160,10 +168,23 @@ def test_a_boolean_exposure_at_a_glm_log_offset_is_refused_by_score(
     admin_headers: dict[str, str],  # noqa: F811
     scoring_headers: dict[str, str],  # noqa: F811
     database: Any, blob_store: Any, principal: Any, workspace_id: UUID,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`POST /api/v1/score` on a GLM whose `log_column` offset reads a Boolean exposure: the quote
     is refused as `MODEL_CALL_FAILED` carrying `MODEL_OFFSET_MISSING`, never priced at 1.0, and the
-    problem names no value (NFR-499)."""
+    problem names no value (NFR-499). A Rating Version saved and compiled before the save and
+    compile checks (FR-227, FR-239), whose `bool` exposure those checks now refuse: what is tested
+    is the refusal at score."""
+    # stored-bundle case (FR-239): saved and compiled before the checks; the save refusal is held by
+    # test_a_boolean_exposure_at_a_glm_log_offset_is_refused_at_save below, the compile refusal by
+    # packages/pricing-core/tests/test_numeric_source_types.py::
+    #     test_a_bool_input_mapped_to_the_offset_column_is_refused_at_compile
+    monkeypatch.setattr(
+        rating_algorithms_service, "check_model_call_input_types_at_save", _no_save_check
+    )
+    monkeypatch.setattr(
+        compile_module, "check_model_call_input_types", lambda *_a, **_k: None, raising=False
+    )
     loop = asyncio.get_event_loop()
     _, model_id, *_ = loop.run_until_complete(_fitted_model(database, blob_store, workspace_id))
     model_ref = loop.run_until_complete(_approve(database, model_id))
@@ -290,3 +311,42 @@ def test_a_glm_version_missing_a_factor_mapping_fails_to_compile(
     assert "'s_risk'" in str(job.error)
     assert "area" in str(job.error)
     assert job.result is None
+
+
+@pytest.mark.req("FR-111", "FR-227")
+def test_a_boolean_exposure_at_a_glm_log_offset_is_refused_at_save(
+    client: TestClient,  # noqa: F811
+    admin_headers: dict[str, str],  # noqa: F811
+    database: Any, blob_store: Any, workspace_id: UUID,
+) -> None:
+    """Saving an algorithm whose `bool` exposure feeds the GLM's `log_column` offset column is
+    refused (422 `RATING_TYPE_MISMATCH`) naming the step, never a value, and nothing is written."""
+    loop = asyncio.get_event_loop()
+    _, model_id, *_ = loop.run_until_complete(_fitted_model(database, blob_store, workspace_id))
+    model_ref = loop.run_until_complete(_approve(database, model_id))
+    register_rating_handlers()
+    refused = client.post(
+        "/api/v1/rating-algorithms",
+        json=_algorithm(
+            model_ref, {"area": "area", "exposure_years": "exposure_years"}, exposure_type="bool"
+        ),
+        headers=admin_headers,
+    )
+    assert refused.status_code == 422, refused.text
+    problem = refused.json()
+    assert problem["code"] == "RATING_TYPE_MISMATCH"
+    detail = str(problem["detail"])
+    assert "s_risk" in detail
+    assert not re.search(r"(?<![\w.-])(true|false)(?![\w.])", detail, re.IGNORECASE)
+
+    async def _written() -> int:
+        async with database.session() as session:
+            rows = await session.execute(
+                select(RatingAlgorithmRow).where(
+                    RatingAlgorithmRow.workspace_id == workspace_id,
+                    RatingAlgorithmRow.slug == "glm-score",
+                )
+            )
+            return len(rows.scalars().all())
+
+    assert loop.run_until_complete(_written()) == 0
