@@ -48,7 +48,7 @@ from pricing_core.modelling.predict import predict_ebm, predict_glm, predict_glm
 from pricing_core.rating import compile as compile_module
 from pricing_core.rating.compile import compile_bundle
 from pricing_core.rating.runtime import load_bundle
-from pricing_core.rating.score import score_one
+from pricing_core.rating.score import score_batch, score_one
 
 #: The first band starts at 0, so a Boolean taken as a number lands in a band rather than out
 #: of range, and a refusal can only be the one under test.
@@ -384,3 +384,36 @@ async def test_a_bundle_compiled_without_the_type_check_refuses_a_boolean_at_sco
         await score_one(compiled, quote)
     assert MODEL_REF in str(caught.value)
     assert _carries_no_value(str(caught.value))
+
+
+@pytest.mark.req("FR-87", "FR-253")
+async def test_a_boolean_through_an_undeclared_input_is_refused_at_score_on_both_routes() -> None:
+    """The runtime check does not depend on the input's declaration: an `input` step whose key
+    the input contract does not declare feeds a banded Factor's source, and a Boolean there is
+    refused when the quote is scored, on `score_one` and on `score_batch`."""
+    algorithm = algorithm_payload()
+    algorithm["input_contract"] = [
+        f for f in algorithm["input_contract"] if f["name"] != "driver_age"
+    ]
+    compiled = load_bundle(await compiled_bundle(glm_world(boundaries=FROM_ZERO), algorithm))
+    quote = _quote({"driver_age": True, "region": "N1", "exposure_years": 1.0})
+    with pytest.raises(ValueError, match=r"MODEL_CALL_FAILED.*FACTOR_RESOLUTION_FAILED") as caught:
+        await score_one(compiled, quote)
+    assert MODEL_REF in str(caught.value)
+    assert _carries_no_value(str(caught.value))
+    frame = pl.DataFrame({
+        "quote_id": ["Q0", "Q1"],
+        "purpose": ["new_business", "new_business"],
+        "effective_date": ["2026-11-16", "2026-11-16"],
+        "rating_version_ref": ["rating_version:glm-golden@1"] * 2,
+        "driver_age": [True, False],
+        "region": ["N1", "S2"],
+        "exposure_years": [1.0, 1.0],
+    })
+    assert frame.schema["driver_age"] == pl.Boolean
+    scored = score_batch(compiled, frame.lazy()).collect().to_dicts()
+    assert [row["outcome"] for row in scored] == ["error", "error"]
+    for row in scored:
+        assert row["error_code"] == "MODEL_CALL_FAILED"
+        assert "FACTOR_RESOLUTION_FAILED" in row["error_message"]
+        assert _carries_no_value(row["error_message"])
