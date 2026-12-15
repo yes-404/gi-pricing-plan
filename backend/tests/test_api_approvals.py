@@ -2076,8 +2076,9 @@ async def _expedited_requests(
 async def test_a_request_read_carries_the_marker_and_never_the_reason(
     client: TestClient, database: Database, workspace_id, grant
 ) -> None:
-    """The reason is for the holders of `audit:read`: neither the submission's response nor
-    the request list returns it to the submitter, who holds no `audit:read`."""
+    """The reason is for the holders of `audit:read`: neither the submission's response, the
+    request list nor the request's own read returns it to the submitter, who holds no
+    `audit:read`."""
     await _an_expedited_policy(client, workspace_id, grant, database, entry=1, expedited=1)
     headers = await _a_submitter(database, workspace_id, grant)
     created = _submit_expedited(client, headers, expedited=True, expedited_reason="Secret.")
@@ -2085,7 +2086,10 @@ async def test_a_request_read_carries_the_marker_and_never_the_reason(
     assert created.json()["expedited"] is True
     listed = client.get("/api/v1/approval-requests", headers=headers)
     assert listed.status_code == 200, listed.text
-    for body in (created.json(), *listed.json()["items"]):
+    read = client.get(f"/api/v1/approval-requests/{created.json()['id']}", headers=headers)
+    assert read.status_code == 200, read.text
+    assert read.json()["expedited"] is True
+    for body in (created.json(), *listed.json()["items"], read.json()):
         assert "expedited_reason" not in body, body
         assert "Secret." not in str(body)
 
@@ -2133,6 +2137,7 @@ async def test_the_exception_log_requires_its_permission(
     await grant("pricing_actuary", principal_id=submitter)
     response = client.get(_EXCEPTIONS, headers=_headers(submitter, workspace_id))
     assert response.status_code == 403, response.text
+    assert response.json()["code"] == "PERMISSION_DENIED"
 
 
 @pytest.mark.req("FR-385")

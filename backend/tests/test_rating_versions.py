@@ -1873,3 +1873,143 @@ def test_an_expedited_rating_version_needs_the_reduced_count(
         r for r in listed if r["artifact_ref"].startswith("rating_version:fremtpl2-expedited@")
     ]
     assert (request["approvers_required"], request["expedited"]) == (1, True)
+
+
+def _expedited_draft_over_http(
+    api_client: Any, workspace_id: UUID, principal: Principal, grant: Any, database: Database,
+    monkeypatch: pytest.MonkeyPatch, *, expedited: int | None,
+) -> tuple[dict[str, str], str]:
+    """A submittable draft made over HTTP, under the default policy with `expedited` set to
+    `expedited` (`None` leaves the default, which permits no expedited request)."""
+    import asyncio
+
+    from app.api.deps import DEV_PRINCIPAL_HEADER
+
+    loop = asyncio.get_event_loop()
+    loop.run_until_complete(grant("pricing_actuary"))
+    headers = {DEV_PRINCIPAL_HEADER: str(principal.id), "Workspace-Id": str(workspace_id)}
+    if expedited is not None:
+        admin = new_uuid7()
+        loop.run_until_complete(grant("admin", principal_id=admin))
+        admin_headers = {DEV_PRINCIPAL_HEADER: str(admin), "Workspace-Id": str(workspace_id)}
+        policy = api_client.get("/api/v1/approval-policy", headers=admin_headers).json()
+        policy["expedited"] = {"approvers_required": expedited}
+        put = api_client.put("/api/v1/approval-policy", json=policy, headers=admin_headers)
+        assert put.status_code == 200, put.text
+    created = api_client.post(
+        "/api/v1/rating-versions",
+        json={
+            "slug": f"fremtpl2-exp-{new_uuid7().hex[-8:]}",
+            "dataset_version_id": str(new_uuid7()),
+            "model_ref": ArtifactRef(type="model", slug="fremtpl2-glm", version=1).model_dump(),
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    rating_id: str = created.json()["id"]
+    _submittable_over_http(database, workspace_id, principal, rating_id, monkeypatch)
+    return headers, rating_id
+
+
+def _request_and_event_counts(database: Database, workspace_id: UUID) -> tuple[int, int]:
+    """The workspace's approval requests and audit events, counted."""
+    import asyncio
+
+    from sqlalchemy import func
+
+    async def count() -> tuple[int, int]:
+        async with database.session() as session:
+            requests = (
+                await session.execute(
+                    select(func.count()).where(ApprovalRequestRow.workspace_id == workspace_id)
+                )
+            ).scalar_one()
+            events = (
+                await session.execute(
+                    select(func.count()).where(AuditEventRow.workspace_id == workspace_id)
+                )
+            ).scalar_one()
+        return int(requests), int(events)
+
+    return asyncio.get_event_loop().run_until_complete(count())
+
+
+@pytest.mark.req("FR-385")
+@pytest.mark.parametrize(
+    ("expedited", "body", "field"),
+    [
+        (None, {"expedited": True, "expedited_reason": "A filing error."}, "expedited"),
+        (1, {"expedited": True}, "expedited_reason"),
+    ],
+    ids=["policy-permits-none", "marker-without-reason"],
+)
+def test_a_refused_marker_on_a_rating_version_writes_nothing(
+    api_client, workspace_id, principal, grant, database, monkeypatch,
+    expedited: int | None, body: dict[str, Any], field: str,
+) -> None:
+    """FR-385: a refused marker writes nothing, on the rating version's own route as on the
+    general one. It is refused before the evidence gates run, so no structural diff is put in
+    the blob store (a put writes its object before the row, and a rollback does not take the
+    object back), and no request or audit event is written. The control: the same draft
+    submitted without the marker puts its diff."""
+    headers, rating_id = _expedited_draft_over_http(
+        api_client, workspace_id, principal, grant, database, monkeypatch, expedited=expedited
+    )
+    store = api_client.app.state.blob_store
+    puts: list[str] = []
+    put = store.put
+
+    async def counted_put(*args: Any, **kwargs: Any) -> Any:
+        puts.append("put")
+        return await put(*args, **kwargs)
+
+    monkeypatch.setattr(store, "put", counted_put)
+    before = _request_and_event_counts(database, workspace_id)
+    refused = api_client.post(
+        f"/api/v1/rating-versions/{rating_id}/submit",
+        json={"change_summary": "Correct a filing error.", **body},
+        headers=headers,
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "VALIDATION_FAILED"
+    assert [e["field"] for e in refused.json()["errors"]] == [field]
+    assert puts == []
+    assert _request_and_event_counts(database, workspace_id) == before
+    read = api_client.get(f"/api/v1/rating-versions/{rating_id}", headers=headers)
+    assert read.json()["status"] == "draft"
+
+    submitted = api_client.post(
+        f"/api/v1/rating-versions/{rating_id}/submit",
+        json={"change_summary": "Correct a filing error."},
+        headers=headers,
+    )
+    assert submitted.status_code == 200, submitted.text
+    assert len(puts) >= 1
+
+
+@pytest.mark.req("FR-385")
+def test_a_marker_on_a_rating_version_not_in_draft_is_refused_for_its_state(
+    api_client, workspace_id, principal, grant, database, monkeypatch
+) -> None:
+    """FR-385's order: a version not in its submittable state is refused for that (409),
+    before its marker is read, even a marker the policy does not permit."""
+    headers, rating_id = _expedited_draft_over_http(
+        api_client, workspace_id, principal, grant, database, monkeypatch, expedited=None
+    )
+    first = api_client.post(
+        f"/api/v1/rating-versions/{rating_id}/submit",
+        json={"change_summary": "Correct a filing error."},
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+    again = api_client.post(
+        f"/api/v1/rating-versions/{rating_id}/submit",
+        json={
+            "change_summary": "Correct a filing error.",
+            "expedited": True,
+            "expedited_reason": "A filing error.",
+        },
+        headers=headers,
+    )
+    assert again.status_code == 409, again.text
+    assert again.json()["code"] == "VALIDATION_FAILED"

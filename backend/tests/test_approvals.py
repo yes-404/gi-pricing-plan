@@ -832,19 +832,24 @@ async def test_withdrawing_an_approved_request_leaves_its_decision_time_unchange
 
 
 @pytest.mark.req("FR-385")
+@pytest.mark.parametrize(("expedited_count", "stored"), [(1, 2), (3, 3)])
 async def test_a_non_convex_objective_adds_one_to_the_expedited_count(
-    database: Database, workspace_id
+    database: Database, workspace_id, expedited_count: int, stored: int
 ) -> None:
     """`02` FR-152's +1 is a rule no policy can remove, so it applies to the expedited count
-    too: under `expedited` 1 and one additional approver, the request stores 2. Predicted
-    red before the expedited slice: the policy refuses `expedited`, and `submit` has no
-    `expedited` parameter."""
+    too. With the `model` entry at 2 and one additional approver: `expedited` 1 stores
+    1 + 1 = 2, where the normal count would be 3; `expedited` 3 stores min(2, 3) + 1 = 3, where
+    a count not capped at the entry's would be 4. Predicted red before the expedited slice:
+    the policy refuses `expedited`, and `submit` has no `expedited` parameter."""
     from model_schema import ApprovalPolicy
 
     admin = _user("a")
     await _with_role(database, workspace_id, admin, "admin")
+    dumped = DEFAULT_POLICY.model_dump(mode="json")
+    (model,) = [e for e in dumped["policies"] if e["artifact_type"] == "model"]
+    model["approvers_required"] = 2
     policy = ApprovalPolicy.model_validate(
-        {**DEFAULT_POLICY.model_dump(mode="json"), "expedited": {"approvers_required": 1}}
+        {**dumped, "expedited": {"approvers_required": expedited_count}}
     )
     async with database.unit_of_work() as session:
         await approvals.set_policy(session, workspace_id=workspace_id, actor=admin, policy=policy)
@@ -868,5 +873,5 @@ async def test_a_non_convex_objective_adds_one_to_the_expedited_count(
             expedited=True,
             expedited_reason="A filing error in the live table.",
         )
-        assert row.approvers_required == 2
+        assert row.approvers_required == stored
         assert (row.expedited, row.expedited_reason) == (True, "A filing error in the live table.")
