@@ -745,22 +745,27 @@ def _refuse_severity_offset(
     """
     for peril in perils:
         try:
+            models = [
+                route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role=role)
+                for ref, role in _model_roles(peril)
+            ]
             refuse_severity_offset(
-                f"{structure} peril {peril.peril!r}",
-                [
-                    route_model_of(str(ref), {"spec": resolved[str(ref)].spec}, role=role)
-                    for ref, role in _model_roles(peril)
-                ],
-                method=peril.method,
+                f"{structure} peril {peril.peril!r}", models, method=peril.method
             )
         except CodedError as exc:
+            # As `_refuse_loss_treatment_mismatch`: a registered code becomes a 409 with the
+            # message `CodedError` carries. The title is this rule's only for this rule's code; a
+            # stored model `route_model_of` cannot read is not answered as an offset.
             coded = coded_job_error(exc)
             if coded is None:
                 raise
             code, detail = coded
-            raise PlatformError(
-                code, "The severity model declares an offset", 409, detail
-            ) from exc
+            title = (
+                "The severity model declares an offset"
+                if code == "SEVERITY_MODEL_OFFSET"
+                else "A model of the peril cannot be read"
+            )
+            raise PlatformError(code, title, 409, detail) from exc
 
 
 def _model_refs(peril: PerilComponent) -> list[ArtifactRef]:

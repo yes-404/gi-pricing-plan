@@ -5,8 +5,10 @@ Its `offset` is `none`; any other kind (`log_column`, `column`, `model`) is refu
 `SEVERITY_MODEL_OFFSET`, naming the peril's place, the model and `offset`, never the column
 (NFR-499). The guard is `refuse_severity_offset`, read over the same `RouteModel`s that
 `route_model_of` builds for the loss-treatment guard, so the platform and compile pass it the
-same thing. A frequency model's offset, a burning-cost peril's model and an excess model are
-not this rule's (an excess model's offset is FR-189's, dated 2026-12-12).
+same thing. It is read through its module, so that at a tree without it each test that calls it
+fails on its own and the compile tests run. A frequency model's offset, a burning-cost peril's
+model and an excess model are not this rule's (an excess model's offset is FR-189's, dated
+2026-12-12).
 """
 
 from __future__ import annotations
@@ -26,12 +28,8 @@ from test_rating_peril_scoring import (
 
 from model_schema.modelling import LossTreatment
 from model_schema.perils import PerilMethod
-from pricing_core.modelling.loss_treatment import (
-    ROUTE_CODES,
-    RouteModel,
-    refuse_severity_offset,
-    route_model_of,
-)
+from pricing_core.modelling import loss_treatment
+from pricing_core.modelling.loss_treatment import ROUTE_CODES, RouteModel, route_model_of
 from pricing_core.rating.compile import compile_bundle
 from pricing_core.safe_error import CodedError
 
@@ -74,7 +72,9 @@ def test_a_severity_model_with_an_offset_is_refused_naming_the_model_and_offset(
     offset: dict[str, str],
 ) -> None:
     with pytest.raises(CodedError, match=r"^SEVERITY_MODEL_OFFSET: ") as caught:
-        refuse_severity_offset(_WHERE, _peril(offset), method=PerilMethod.FREQUENCY_SEVERITY)
+        loss_treatment.refuse_severity_offset(
+            _WHERE, _peril(offset), method=PerilMethod.FREQUENCY_SEVERITY
+        )
     message = str(caught.value)
     assert _SEV in message
     assert "`offset`" in message
@@ -88,7 +88,9 @@ def test_a_severity_model_with_an_offset_is_refused_naming_the_model_and_offset(
 @pytest.mark.req("FR-188")
 @pytest.mark.parametrize("offset", [{"kind": "none"}, None], ids=["none", "absent"])
 def test_a_severity_model_with_no_offset_is_accepted(offset: dict[str, str] | None) -> None:
-    refuse_severity_offset(_WHERE, _peril(offset), method=PerilMethod.FREQUENCY_SEVERITY)
+    loss_treatment.refuse_severity_offset(
+        _WHERE, _peril(offset), method=PerilMethod.FREQUENCY_SEVERITY
+    )
 
 
 @pytest.mark.req("FR-188")
@@ -96,7 +98,7 @@ def test_the_frequency_models_log_column_offset_is_not_this_rule() -> None:
     """The control: the frequency model carries the exposure, as FR-111 states."""
     models = _peril({"kind": "none"})
     assert models[0].offset_kind == "log_column"
-    refuse_severity_offset(_WHERE, models, method=PerilMethod.FREQUENCY_SEVERITY)
+    loss_treatment.refuse_severity_offset(_WHERE, models, method=PerilMethod.FREQUENCY_SEVERITY)
 
 
 @pytest.mark.req("FR-188")
@@ -108,15 +110,18 @@ def test_a_burning_cost_perils_model_with_an_offset_is_not_this_rule() -> None:
                   "offset": {"kind": "log_column", "column": "exposure_years"}}},
         role="burning_cost",
     )
-    refuse_severity_offset(_WHERE, [model], method=PerilMethod.BURNING_COST)
+    loss_treatment.refuse_severity_offset(_WHERE, [model], method=PerilMethod.BURNING_COST)
 
 
 @pytest.mark.req("FR-188")
 def test_a_route_model_with_no_role_is_not_this_rule() -> None:
-    """A direct pin or a GLM offset is a route with no peril: there is no severity role."""
+    """A direct pin or a GLM offset is a route with no peril: there is no severity role. The
+    method is `frequency_severity`, so it is the role, not the method, that is read here."""
     model = RouteModel("model:x@1", LossTreatment(), None, None, None, "log_column",
                        offset_column="exposure_years")
-    refuse_severity_offset("step 's_rp'", [model], method=None)
+    loss_treatment.refuse_severity_offset(
+        "step 's_rp'", [model], method=PerilMethod.FREQUENCY_SEVERITY
+    )
 
 
 @pytest.mark.req("FR-188")
@@ -144,7 +149,7 @@ async def test_compile_refuses_a_structure_whose_severity_model_has_an_offset(
 
 @pytest.mark.req("FR-188", "FR-240")
 async def test_compile_accepts_a_structure_whose_severity_model_has_offset_none() -> None:
-    """The compile control: passes on both trees."""
+    """The compile control: a severity model with offset `none` compiles, before and after."""
     resolver = _resolver()
     resolver._payloads[AD_SEV]["spec"] = {"response": "claim_severity",
                                           "offset": {"kind": "none"}}

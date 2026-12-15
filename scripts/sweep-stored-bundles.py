@@ -16,8 +16,12 @@ Each version with a stored bundle gets three halves of the check:
   table keys and the GBM features a Bundle does not carry;
 * **loss**: the stored Bundle through `check_bundle_loss_treatments`, the compile check that a
   model with a loss treatment is reached only through a Peril Structure that states the same
-  treatment (`02` FR-127, FR-189; `03` FR-240). It is not a load guard: a version it lists keeps
-  loading and pricing as it did, and each listed version is reissued as a new version.
+  treatment (`02` FR-127, FR-189; `03` FR-240), and, read first on each peril, that a
+  `frequency_severity` peril's severity model declares no offset (`SEVERITY_MODEL_OFFSET`, `02`
+  FR-188 dated 2026-12-15). Only the first refusal of a bundle is listed, so a bundle listed
+  before under `LOSS_TREATMENT_MISMATCH` may now be listed under `SEVERITY_MODEL_OFFSET`. It is
+  not a load guard: a version it lists keeps loading and pricing as it did, and each listed
+  version is reissued as a new version.
 
 Output, in this order (a zero over an empty corpus is vacuous, so the denominators come first):
 

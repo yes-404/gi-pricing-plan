@@ -493,16 +493,23 @@ async def test_a_stopped_model_in_the_frequency_role_is_refused_at_reconcile(
 ) -> None:
     """Decided 2026-12-11 on #1507 (comment 7635043019): the stopped model is the severity
     model. The same two models with their roles swapped, the capped one as the frequency, pass
-    the comparison that reads no role; the guard now reads the role and names the model."""
+    the comparison that reads no role; the guard now reads the role and names the model.
+
+    FR-188 dated 2026-12-15 (#2112): a model in the severity role declares no offset, so the
+    Poisson frequency model, whose `log_column` offset FR-111 requires, is no longer the one put
+    in the severity role. An uncapped Gamma severity model with offset `none` is: the capped
+    model is still the only stopped one, and it is in the frequency role."""
     actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
     peril = await _separate_model_peril(
         database, blob_store, workspace_id, actor, version_id, area, split
     )
-    # FR-188 dated 2026-12-15 (#2112): a model in the severity role declares no offset, so the
-    # frequency model swapped into it is one fitted with offset `none`.
     _, f_slug, f_version = await _fitted_model(
         database, blob_store, workspace_id, actor, version_id, area, split,
+        response_column="claim_severity_minor",
+        response=ResponseKind.CLAIM_SEVERITY,
+        family="gamma",
         offset=OffsetSpec(kind="none"),
+        weight=WeightSpec(kind="column", column="claim_count"),
     )
     swapped = peril.model_copy(
         update={"frequency_model": peril.severity_model,
@@ -1392,3 +1399,4 @@ async def test_a_structure_stored_before_the_rule_is_refused_at_reconcile(
     assert refused.value.code == "SEVERITY_MODEL_OFFSET"
     assert refused.value.status_code == 409
     assert str(peril.severity_model) in (refused.value.detail or "")
+    assert "exposure_years" not in (refused.value.detail or "")
