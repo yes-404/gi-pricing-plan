@@ -48,6 +48,7 @@ from app.platform import modelling as model_service
 from app.platform import perils as service
 from app.worker.tasks import execute_job
 from model_schema import (
+    ArtifactRef,
     ExcludedPeril,
     JobKind,
     JobStatus,
@@ -513,7 +514,7 @@ async def test_a_stopped_model_in_the_frequency_role_is_refused_at_reconcile(
     )
     swapped = peril.model_copy(
         update={"frequency_model": peril.severity_model,
-                "severity_model": f"model:{f_slug}@{f_version}"}
+                "severity_model": ArtifactRef.parse(f"model:{f_slug}@{f_version}")}
     )
     detail = await _refused_at_reconcile(database, workspace_id, actor, swapped)
     assert str(peril.severity_model) in detail
