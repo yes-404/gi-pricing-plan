@@ -20,12 +20,17 @@ import pytest
 import app.platform.rating_algorithms as algorithms_module
 from app.errors import RATING_ERROR_CODES, PlatformError
 from model_schema import (
+    BlobRef,
     Factor,
     FactorType,
     GbmFunctionRef,
     GbmSpec,
     GlmSpec,
+    LargeLossKind,
+    LargeLossTreatment,
     OffsetSpec,
+    PerilComponent,
+    PerilMethod,
     SplitRef,
 )
 from model_schema.rating import RatingModelCallStep
@@ -200,6 +205,58 @@ async def test_each_component_of_a_peril_structure_is_checked(
     with pytest.raises(PlatformError) as caught:
         await _check(_gbm_row((band,)), step)
     assert caught.value.code == CODE
+
+
+EXCESS = "model:ws-excess@1"
+
+
+class _ExcessSession:
+    """Serves the banded GBM row only for the excess model's selection, and no row for any other
+    component: so only a check that reaches the excess model can refuse."""
+
+    def __init__(self, row: Any) -> None:
+        self._row = row
+
+    async def scalar(self, statement: Any) -> Any:
+        params = statement.compile().params.values()
+        return self._row if "ws-excess" in params else None
+
+
+@pytest.mark.req("FR-222", "FR-189")
+async def test_the_excess_model_of_a_separate_model_peril_is_checked_at_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `separate_model` peril's excess model is one of the structure's components (FR-189), so
+    the save check reaches it: a banded GBM as the excess model is refused. The peril's frequency
+    and severity models are not served (the session finds no row for them, and the check skips
+    an absent model), so the refusal can only come from the excess model."""
+    band = _factor("driver_age_band", "driver_age", FactorType.BANDING)
+    _serve(monkeypatch, (band,))
+    peril = PerilComponent(
+        peril="WS", method=PerilMethod.FREQUENCY_SEVERITY,
+        frequency_model=ArtifactRef.model_validate("model:ws-freq@1"),
+        severity_model=ArtifactRef.model_validate("model:ws-sev@1"),
+        large_loss=LargeLossTreatment(
+            kind=LargeLossKind.SEPARATE_MODEL,
+            excess_model=ArtifactRef.model_validate(EXCESS),
+            attachment_minor=50000,
+            evidence_blob=BlobRef(sha256="b" * 64, bytes=10, media_type="application/json"),
+        ),
+    )
+
+    async def structure(session: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(
+            slug="own", version=1, perils=[peril.model_dump(mode="json")]
+        )
+
+    monkeypatch.setattr(algorithms_module, "load_structure_by_ref", structure)
+    step = _step({"driver_age": "driver_age_band"}, peril_structure_ref="peril_structure:own@1")
+    with pytest.raises(PlatformError) as caught:
+        await algorithms_module.check_model_call_feature_maps(
+            _ExcessSession(_gbm_row((band,))), uuid4(), [step]  # type: ignore[arg-type]
+        )
+    assert caught.value.code == CODE
+    assert EXCESS in caught.value.detail
 
 
 @pytest.mark.req("FR-222")
