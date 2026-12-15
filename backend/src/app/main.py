@@ -41,6 +41,7 @@ from app.api import (
     rating_algorithms,
     reference_tables,
     regression_suites,
+    role_assignments,
     roles,
     score,
     service_accounts,
@@ -50,7 +51,7 @@ from app.api import (
     validation,
 )
 from app.api import settings as settings_api
-from app.api.body_limit import MIB, BodyLimitMiddleware
+from app.api.body_limit import MIB, BodyLimitMiddleware, with_body_limit_413
 from app.api.responses import problems, without_fastapi_validation_error
 from app.auth.oidc import OidcVerifier
 from app.config import Settings, load_settings
@@ -211,21 +212,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     # The document FastAPI assembles, minus the `422` it injects into any operation that
-    # has a parameter — a shape this API replaced and never emits (FR-451). Applied
-    # here rather than in `scripts/generate-contracts.py` so the served document and the
-    # committed contract are the same bytes; the script reads this same method.
+    # has a parameter — a shape this API replaced and never emits (FR-451) — plus the `413`
+    # every operation the body limit caps declares (FR-450). Applied here rather than in
+    # `scripts/generate-contracts.py` so the served document and the committed contract are
+    # the same bytes; the script reads this same method.
     _assemble = app.openapi
 
     def _openapi() -> dict[str, Any]:
         if app.openapi_schema is None:
-            app.openapi_schema = without_fastapi_validation_error(_assemble())
+            app.openapi_schema = with_body_limit_413(
+                without_fastapi_validation_error(_assemble())
+            )
         return app.openapi_schema
 
     app.openapi = _openapi  # type: ignore[method-assign]
 
-    # FR-450: below routing (FastAPI reads a `File()` body before the handler runs), and added
-    # before `TraceMiddleware` so that stays outermost and a 413 carries its `trace_id`.
-    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.max_upload_body_mib * MIB)
+    # FR-450: below routing (FastAPI reads a body before the dependencies and the handler run),
+    # and added before `TraceMiddleware` so that stays outermost and a 413 carries `trace_id`.
+    app.add_middleware(
+        BodyLimitMiddleware,
+        upload_bytes=settings.max_upload_body_mib * MIB,
+        default_bytes=settings.max_request_body_mib * MIB,
+    )
     app.add_middleware(TraceMiddleware)
     install_error_handlers(app)
 
@@ -261,6 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     counted(dislocation_runs.router)
     counted(peril_structures.router)
     counted(roles.router)
+    counted(role_assignments.router)
     counted(custom_objectives.router)
     counted(custom_metrics.router)
     counted(datasets.router)

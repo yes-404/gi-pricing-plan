@@ -75,6 +75,10 @@
               "grouping_unmapped": {
                 "type": ["array", "null"], "items": {"$ref": "#/$defs/GroupingUnmapped"},
                 "description": "FR-109. Each Grouping Factor whose column held values its Grouping does not map, with the rows and exposure. Null means not recorded (a Model fitted before the field existed); an empty array means every row mapped."
+              },
+              "openmp_threads": {
+                "type": ["integer", "null"], "minimum": 1,
+                "description": "FR-115 as amended 2026-12-14 (ADR-2190): the OpenMP thread pool the GLM fit ran at, 4 for every fit since that date. Not part of spec_hash. Left out of the stored and the returned result when it is not recorded, so a result stored before the field existed has no key and keeps its bytes."
               }
             }
           }

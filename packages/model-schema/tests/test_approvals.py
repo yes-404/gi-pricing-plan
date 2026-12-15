@@ -523,3 +523,67 @@ def test_a_checklist_answer_key_has_the_item_key_pattern(key: str) -> None:
     ApprovalSubmission.model_validate({**base, "checklist": [{"key": "a1-b2", "checked": True}]})
     with pytest.raises(ValidationError, match="key"):
         ApprovalSubmission.model_validate({**base, "checklist": [{"key": key, "checked": True}]})
+
+
+@pytest.mark.req("FR-352")
+@pytest.mark.parametrize("key", ["a\n", "dislocation-reviewed\n"], ids=["a", "long"])
+def test_a_checklist_key_with_a_trailing_newline_is_refused(key: str) -> None:
+    """A GUARD, green when written: a key is lower-case letters, digits and hyphens, so a key
+    ending in a newline is outside it, in an item and in an answer. It is refused today only
+    because the shapes use pydantic's default regex engine, whose `$` does not match before a
+    final newline (Python's `re` would match there). The test holds the rule if the engine or
+    the pattern is ever changed."""
+    base = {"artifact_ref": "model:m@1", "change_summary": "x"}
+    with pytest.raises(ValidationError, match="key"):
+        _model_entry_with([{"key": key, "label": "L"}])
+    with pytest.raises(ValidationError, match="key"):
+        ApprovalSubmission.model_validate({**base, "checklist": [{"key": key, "checked": True}]})
+
+
+def _section_4_2_policy_block() -> str:
+    """The `json illustrative` block under `06` §4.2, read from the spec itself."""
+    import re
+    from pathlib import Path
+
+    spec = (Path(__file__).resolve().parents[3] / "docs/specs/06-governance.md").read_text()
+    section = spec.split("\n### 4.2 ", 1)[1].split("\n### ", 1)[0]
+    match = re.search(r"```json illustrative\n(.*?)\n```", section, re.DOTALL)
+    assert match, "`06` §4.2 has no `json illustrative` block"
+    return match.group(1)
+
+
+@pytest.mark.req("FR-385")
+def test_the_section_4_2_policy_block_validates_as_an_approval_policy() -> None:
+    """`06` §4.2's example is the documented policy shape, so `ApprovalPolicy` must accept it
+    as written: `expedited` in the shape #1668 decided (E-b) and the flat
+    `submitter_may_approve` (S-a). Predicted red before the expedited slice: the block's
+    `expedited` and `separation_of_duties` are each `extra_forbidden`."""
+    policy = ApprovalPolicy.model_validate_json(_section_4_2_policy_block())
+    assert policy.expedited is not None
+    assert policy.expedited.approvers_required == 1
+    assert policy.submitter_may_approve is False
+
+
+@pytest.mark.req("FR-385")
+def test_an_expedited_policy_needs_at_least_one_approver() -> None:
+    """An expedited request still needs an approver: `approvers_required` is at least 1.
+    Predicted red before the expedited slice: `expedited` is an unknown key, so the 1 is
+    refused as well as the 0."""
+    assert ApprovalPolicy.model_validate({"expedited": {"approvers_required": 1}}).expedited
+    with pytest.raises(ValidationError, match="approvers_required"):
+        ApprovalPolicy.model_validate({"expedited": {"approvers_required": 0}})
+
+
+@pytest.mark.req("FR-385")
+def test_an_expedited_reason_is_at_most_2000_characters() -> None:
+    """The reason an expedited submission records is bounded by the shape. Predicted red
+    before the expedited slice: `expedited` and `expedited_reason` are unknown keys."""
+    base = {"artifact_ref": "dataset_version:motor@1", "change_summary": "Hotfix."}
+    accepted = ApprovalSubmission.model_validate(
+        {**base, "expedited": True, "expedited_reason": "x" * 2000}
+    )
+    assert accepted.expedited_reason == "x" * 2000
+    with pytest.raises(ValidationError, match="expedited_reason"):
+        ApprovalSubmission.model_validate(
+            {**base, "expedited": True, "expedited_reason": "x" * 2001}
+        )

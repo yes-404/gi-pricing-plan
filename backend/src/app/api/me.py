@@ -135,7 +135,8 @@ async def get_me(caller: CallerDep, database: DatabaseDep) -> Me:
                 .where(
                     RoleAssignmentRow.workspace_id == caller.workspace_id,
                     RoleAssignmentRow.principal_id == caller.principal.id,
-                    RoleAssignmentRow.revoked_at.is_(None),
+                    # FR-345 (2026-12-14): live only, the permission read's own rule.
+                    rbac._live(),
                 )
             )
         ).all()

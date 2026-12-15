@@ -1451,6 +1451,19 @@
           "default": null,
           "title": "Offset Model Ref"
         },
+        "openmp_threads": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Openmp Threads"
+        },
         "relativities": {
           "additionalProperties": {
             "items": {

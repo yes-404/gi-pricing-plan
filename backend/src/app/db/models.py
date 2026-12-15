@@ -897,6 +897,13 @@ class ApprovalRequestRow(Base):
     evidence_ids: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
+    # FR-385: submitted under the policy's expedited count, and why. The reason is present
+    # exactly when the marker is set (`expedited_reason_iff_expedited`); a request written
+    # before the columns existed reads as not expedited.
+    expedited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    expedited_reason: Mapped[str | None] = mapped_column(Text)
 
     __table_args__ = (
         # One open request per artifact version. A second would let two reviews of the same
@@ -910,6 +917,16 @@ class ApprovalRequestRow(Base):
         ),
         Index("ix_approval_requests_workspace_status", "workspace_id", "status"),
         CheckConstraint("approvers_required >= 1", name="approvers_required_positive"),
+        CheckConstraint(
+            "expedited = (expedited_reason IS NOT NULL)", name="expedited_reason_iff_expedited"
+        ),
+        # The exception log (FR-385) reads a workspace's expedited requests, newest first.
+        Index(
+            "ix_approval_requests_expedited",
+            "workspace_id",
+            "id",
+            postgresql_where=expedited,
+        ),
         {
             "info": {
                 "immutability": "guarded",

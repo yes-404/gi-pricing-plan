@@ -773,7 +773,22 @@ def _type_iii(
                 data, reduced_spec, remaining,
                 model_offset=model_offset, bandings=bandings, groupings=groupings,
             ).result
-        except GlmFitError:
+        except GlmFitError as exc:
+            if exc.code == "GLM_THREAD_POOL_UNSETTABLE":
+                # A fault of the host, not of the reduced design: the full fit was made at the
+                # fixed pool, and the diagnostics are refused with its code rather than a test
+                # quietly left out (FR-115 as amended 2026-12-14).
+                raise
+            if exc.code == "GLM_DID_NOT_CONVERGE":
+                # FR-115 judges every fit it makes, a reduced one too; the factor has no test,
+                # and the omission says why (FR-172 as amended 2026-12-14).
+                omitted.append(
+                    TypeIIIOmission(
+                        factor=factor.slug,
+                        reason=TypeIIIOmissionReason.REDUCED_FIT_DID_NOT_CONVERGE,
+                    )
+                )
+                continue
             # A reduced model that will not fit says nothing about the factor's
             # contribution; it says the reduced design is degenerate. Reporting a p-value
             # derived from a failed fit would be inventing evidence.

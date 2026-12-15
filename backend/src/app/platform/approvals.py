@@ -259,8 +259,22 @@ async def submit(
     additional_approvers: int = 0,
     checklist: Sequence[ChecklistAnswer] = (),
     evidence_ids: Sequence[str] = (),
+    expedited: bool = False,
+    expedited_reason: str | None = None,
 ) -> ApprovalRequestRow:
     """Submit an artifact for approval: `draft → review` (FR-351).
+
+    `expedited` and `expedited_reason` are FR-385's marker and its reason, in the shape #1668
+    decided (E-b): the policy's `expedited` holds only a reduced approver count, and a policy
+    without it accepts no expedited request. `refuse_expedited_marker` refuses, after the
+    artifact is resolved and before the checklist, a marker the policy does not permit, a
+    marker without a non-blank reason, and a reason without the marker. A module route whose
+    own gates write or cost before this call (the rating version's evidence, the Deployment
+    Request's row) calls it first as well, after its own resolution and state refusal, so a
+    refused marker writes nothing there either. An expedited request needs
+    `max(1, min(entry, expedited))` approvers; the evidence and the checklist are those of a
+    normal submission. The request stores the marker and the reason, and the submission's audit
+    event records both; the reason is shown only to a holder of `audit:read`.
 
     `checklist` is the submission's answers to the policy entry's checklist (FR-352), checked
     here because every path to a request passes through this function: an entry that lists
@@ -355,11 +369,16 @@ async def submit(
     # kind of pair — the order of two correct refusals is load-bearing.
     if resolve is not None:
         await resolve(session, workspace_id=workspace_id, artifact_ref=artifact_ref)
-    # FR-352, after the resolver (ruled 2026-12-14): a version that cannot be put forward is
-    # refused for that, and only one that can is asked for its checklist.
+    # FR-352 and FR-385, after the resolver (ruled 2026-12-14): a version that cannot be put
+    # forward is refused for that, and only one that can is asked for its marker, then its
+    # checklist.
+    refuse_expedited_marker(policy, expedited, expedited_reason)
     _checklist_refusal(entry, checklist)
 
-    approvers_required = entry.approvers_required + additional_approvers
+    base_count = entry.approvers_required
+    if expedited and policy.expedited is not None:
+        base_count = max(1, min(entry.approvers_required, policy.expedited.approvers_required))
+    approvers_required = base_count + additional_approvers
     row = ApprovalRequestRow(
         workspace_id=workspace_id,
         artifact_ref=str(artifact_ref),
@@ -372,6 +391,8 @@ async def submit(
         status=ApprovalStatus.REVIEW.value,
         approvers_required=approvers_required,
         evidence_ids=list(evidence_ids),
+        expedited=expedited,
+        expedited_reason=expedited_reason if expedited else None,
     )
     session.add(row)
     try:
@@ -401,10 +422,57 @@ async def submit(
                 {"key": answer.key, "checked": answer.checked} for answer in checklist
             ],
             "checklist_item_keys": [item.key for item in entry.checklist],
+            "expedited": expedited,
+            **({"expedited_reason": expedited_reason} if expedited else {}),
         },
         justification=change_summary,
     )
     return row
+
+
+def refuse_expedited_marker(
+    policy: ApprovalPolicy, expedited: bool, expedited_reason: str | None
+) -> None:
+    """Refuse an expedited marker the submission may not carry (`06` FR-385, E-b), with 422
+    `VALIDATION_FAILED` and a field error: the marker where the policy permits none, the marker
+    with a missing or blank reason, or a reason without the marker. The message never repeats
+    the reason, which is shown only to a holder of `audit:read`.
+
+    `submit` calls it on every path. The rating version's and the Deployment Request's own
+    submit paths call it earlier too, before their evidence gates and their row: a blob put
+    by a gate writes its object before its row, and a rollback does not take the object back.
+    """
+    if not expedited:
+        if expedited_reason is None:
+            return
+        field, title, message = (
+            "expedited_reason",
+            "A reason is given without the expedited marker",
+            "`expedited_reason` is given, but `expedited` is not set. A reason is recorded only "
+            "for an expedited request (FR-385).",
+        )
+    elif policy.expedited is None:
+        field, title, message = (
+            "expedited",
+            "The approval policy permits no expedited request",
+            "The workspace policy has no `expedited` entry, so no request may be submitted as "
+            "expedited (FR-385).",
+        )
+    elif expedited_reason is None or not expedited_reason.strip():
+        field, title, message = (
+            "expedited_reason",
+            "An expedited request needs a reason",
+            "An expedited request must carry a non-blank `expedited_reason` (FR-385).",
+        )
+    else:
+        return
+    raise PlatformError(
+        "VALIDATION_FAILED",
+        title,
+        422,
+        message,
+        errors=(FieldError(field=field, code="VALIDATION_FAILED", message=message),),
+    )
 
 
 def _checklist_refusal(entry: ApprovalPolicyEntry, answers: Sequence[ChecklistAnswer]) -> None:
@@ -868,8 +936,8 @@ async def _roles_of(
     resource: rbac.ResourceRef | None,
 ) -> set[str]:
     """The roles the principal holds for `resource`: an assignment counts where its scope
-    covers it (`rbac._covers`), and not when it is revoked or expired."""
-    now = datetime.now(UTC)
+    covers it (`rbac._covers`), and only while it is live: `rbac._live`, the transaction's time,
+    the rule the permission read and the duplicate rule use (FR-345)."""
     rows = (
         await session.execute(
             select(RoleAssignmentRow, RoleRow)
@@ -882,16 +950,11 @@ async def _roles_of(
             .where(
                 RoleAssignmentRow.workspace_id == workspace_id,
                 RoleAssignmentRow.principal_id == principal.id,
-                RoleAssignmentRow.revoked_at.is_(None),
+                rbac._live(),
             )
         )
     ).all()
-    return {
-        role.slug
-        for assignment, role in rows
-        if (assignment.expires_at is None or assignment.expires_at > now)
-        and rbac._covers(assignment, resource)
-    }
+    return {role.slug for assignment, role in rows if rbac._covers(assignment, resource)}
 
 
 def to_approval_request(
@@ -921,4 +984,5 @@ def to_approval_request(
         ),
         withdrawn_reason=row.withdrawn_reason,
         evidence_ids=tuple(row.evidence_ids),
+        expedited=row.expedited,
     )

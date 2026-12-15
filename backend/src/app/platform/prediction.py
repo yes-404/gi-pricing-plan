@@ -139,6 +139,18 @@ async def predict_rows(
         ids=[f.grouping_id for f in factors if f.grouping_id],
     )
 
+    _refuse_boolean_offset_values(rows, spec)
+    offset_source = None
+    if isinstance(spec, GlmSpec) and spec.offset.kind == "model":
+        # The offset is the source model's linear predictor over these rows, which reads the
+        # source's own offset column (FR-116): its values are read here too, before the frame.
+        offset_source = await model_service.resolve_offset_model(
+            session,
+            workspace_id=workspace_id,
+            ref=str(spec.offset.offset_model_ref),
+            caller_link=spec.link,
+        )
+        _refuse_boolean_offset_values(rows, offset_source.spec)
     try:
         frame = pl.DataFrame(rows)
     except (TypeError, ValueError) as exc:
@@ -169,7 +181,7 @@ async def predict_rows(
         assert isinstance(fit, GlmFitResult)
         assert isinstance(spec, GlmSpec)
         expected, lower, upper, uncertainty = await _score_glm(
-            session, fit, spec, frame, factors, workspace_id=workspace_id,
+            fit, spec, frame, factors, offset_source=offset_source,
             bandings=bandings, groupings=groupings, blob_store=blob_store,
         )
 
@@ -191,13 +203,12 @@ async def predict_rows(
 
 
 async def _score_glm(
-    session: Any,
     fit: GlmFitResult,
     spec: GlmSpec,
     frame: pl.DataFrame,
     factors: Sequence[Factor],
     *,
-    workspace_id: UUID,
+    offset_source: model_service.OffsetModelSource | None,
     bandings: Mapping[UUID, Banding],
     groupings: Mapping[UUID, Grouping],
     blob_store: BlobStore,
@@ -216,8 +227,9 @@ async def _score_glm(
     omitted, which `02` R5 exists to forbid, or a refetch of the fit, which would mean
     re-fitting the model to answer a prediction.
 
-    **A model-offset spec is resolved per request** (FR-116): the referenced model is
-    looked up and its linear predictor computed on these rows, because the offset is a
+    **A model-offset spec is resolved per request** (FR-116): `predict_rows` looks the
+    referenced model up (`offset_source`, its offset column's values read there) and its
+    linear predictor is computed here on these rows, because the offset is a
     property of the model the request names, not of a stored array. The resolution is on
     the loop and the η arithmetic is pricing-core's — the split every fit makes, kept
     here so the two failure shapes stay distinct: a ref that names nothing is a `404`, and
@@ -233,16 +245,10 @@ async def _score_glm(
 
     try:
         model_offset = None
-        if spec.offset.kind == "model":
-            source = await model_service.resolve_offset_model(
-                session,
-                workspace_id=workspace_id,
-                ref=str(spec.offset.offset_model_ref),
-                caller_link=spec.link,
-            )
+        if offset_source is not None:
             model_offset = linear_predictor(
-                source.fit, frame, source.factors, source.spec,
-                bandings=source.bandings, groupings=source.groupings,
+                offset_source.fit, frame, offset_source.factors, offset_source.spec,
+                bandings=offset_source.bandings, groupings=offset_source.groupings,
             )
         if fit.covariance_blob is None:
             return (
@@ -532,6 +538,42 @@ async def _score_bound(
     except (ModellingError, PredictionError) as exc:
         raise _unscoreable(exc) from exc
     return spec.interval_for.alpha, scored
+
+
+def _refuse_boolean_offset_values(rows: Sequence[Mapping[str, Any]], spec: Any) -> None:
+    """A Boolean in the offset column is refused before the rows become a frame (FR-111 for a
+    GLM, FR-121 for a GBM).
+
+    Built from these rows, a column holding one Boolean among numbers is numeric, so its type
+    no longer shows the Boolean. The offset readers refuse a Boolean column by its type, but a
+    mixed column has no such type left to refuse, so each row is read here. `spec` is the
+    scored model's, and for a model offset also the source model's (FR-116), whose own offset
+    column its linear predictor reads. The code is the one the model's offset reader uses; the
+    detail names the column and the row index, never the value (NFR-499). Only the offset
+    column is read: a prediction reads no weight column, so a Boolean there changes no
+    prediction. A row that is not a mapping is skipped: the frame refusal that follows answers
+    a body that does not form a table.
+    """
+    if spec.offset.kind not in {"log_column", "column"}:
+        return
+    column = str(spec.offset.column)
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping) or not isinstance(row.get(column), bool):
+            continue
+        if isinstance(spec, GbmSpec):
+            code = (
+                "OFFSET_REQUIRED_FOR_FREQUENCY" if spec.offset.kind == "log_column"
+                else "OFFSET_NOT_RECONSTRUCTABLE"
+            )
+        else:
+            code = "MODEL_OFFSET_MISSING"
+        raise PlatformError(
+            code,
+            "These rows cannot be scored with this model",
+            409,
+            f"{column!r} holds a Boolean at row {index}: a model with an offset requires its "
+            "offset column as a number.",
+        )
 
 
 def _unscoreable(exc: Any) -> PlatformError:
