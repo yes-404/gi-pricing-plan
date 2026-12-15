@@ -48,7 +48,11 @@ from pricing_core.modelling.factors import (
     gbm_transformed_factors,
     required_model_inputs,
 )
-from pricing_core.rating.compile import refuse_control_in_features, validate_algorithm
+from pricing_core.rating.compile import (
+    peril_model_refs,
+    refuse_control_in_features,
+    validate_algorithm,
+)
 from pricing_core.rating.stored_payload import validated
 from pricing_core.safe_error import CodedError, safe_error_detail
 
@@ -186,8 +190,9 @@ async def _accepted_feature_map_values(
 async def _component_model_refs(
     session: AsyncSession, workspace_id: UUID, ref: ArtifactRef
 ) -> list[ArtifactRef] | None:
-    """A Peril Structure's distinct component model refs, in peril order; `None` when the
-    structure does not exist yet (R1)."""
+    """A Peril Structure's distinct component model refs, in peril order, the excess model of a
+    `separate_model` peril among them (`peril_model_refs`, FR-189); `None` when the structure
+    does not exist yet (R1)."""
     row = await load_structure_by_ref(
         session, workspace_id=workspace_id, slug=ref.slug, version=ref.version
     )
@@ -198,8 +203,8 @@ async def _component_model_refs(
         peril = validated(
             PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
         )
-        for model_ref in (peril.frequency_model, peril.severity_model, peril.burning_cost_model):
-            if model_ref is not None and model_ref not in components:
+        for model_ref in peril_model_refs(peril):
+            if model_ref not in components:
                 components.append(model_ref)
     return components
 

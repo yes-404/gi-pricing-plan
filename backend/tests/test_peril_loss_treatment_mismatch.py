@@ -218,3 +218,119 @@ def test_the_response_body_of_a_mismatch_names_the_field_and_carries_no_value() 
     assert "cap_minor" in response.text
     for shown in ("20000", "1.4", "10000", "1.15"):
         assert shown not in response.text
+
+
+
+
+# -- A separate_model peril at reconciliation (FR-189 dated line (f)) ------------------------
+
+EXCESS = "model:excess-model@1"
+ATTACH = 100000
+EXPOSURE = "exposure_years"
+
+
+def _separate_structure() -> PerilStructure:
+    """`AD` priced `separate_model`: the severity stopped at the attachment, the layer above it
+    priced by `EXCESS`."""
+    return PerilStructure.model_validate(
+        PerilStructure(
+            id="00000000-0000-7000-8000-000000000002",
+            slug="probe-perils",
+            version=1,
+            perils=(
+                PerilComponent(
+                    peril="AD",
+                    method=PerilMethod.FREQUENCY_SEVERITY,
+                    frequency_model=ArtifactRef.model_validate(FREQUENCY),
+                    severity_model=ArtifactRef.model_validate(SEVERITY),
+                    large_loss=LargeLossTreatment(
+                        kind=LargeLossKind.SEPARATE_MODEL,
+                        excess_model=ArtifactRef.model_validate(EXCESS),
+                        attachment_minor=ATTACH,
+                        evidence_blob=EVIDENCE,  # type: ignore[arg-type]
+                    ),
+                ),
+            ),
+            created_at="2026-11-22T12:00:00Z",
+        ).model_dump(mode="json")
+    )
+
+
+def _separate_rows(frequency_offset: dict[str, Any]) -> dict[str, Any]:
+    return {
+        FREQUENCY: SimpleNamespace(spec={"response": "claim_count", "offset": frequency_offset}),
+        SEVERITY: SimpleNamespace(spec={
+            "response": "claim_severity",
+            "loss_treatment": {
+                "kind": "capped", "cap_minor": ATTACH, "restoration_loading": 1.1,
+                "evidence_blob": EVIDENCE,
+            },
+        }),
+        EXCESS: SimpleNamespace(spec={
+            "response": "burning_cost",
+            "weight": {"kind": "column", "column": EXPOSURE},
+            "offset": {"kind": "none"},
+            "loss_treatment": {
+                "kind": "excess", "attachment_minor": ATTACH, "evidence_blob": EVIDENCE,
+            },
+        }),
+    }
+
+
+@pytest.mark.req("FR-189")
+def test_a_separate_model_peril_whose_columns_agree_is_accepted() -> None:
+    _refuse_loss_treatment_mismatch(
+        _separate_structure(), _separate_rows({"kind": "log_column", "column": EXPOSURE}),
+        exposure_column=EXPOSURE,
+    )
+
+
+@pytest.mark.req("FR-189")
+@pytest.mark.parametrize(
+    "offset", [{"kind": "column", "column": EXPOSURE}, {"kind": "none"}], ids=["column", "none"]
+)
+def test_a_separate_model_frequency_without_a_log_column_offset_is_a_409_naming_the_offset(
+    offset: dict[str, Any],
+) -> None:
+    with pytest.raises(PlatformError) as refused:
+        _refuse_loss_treatment_mismatch(
+            _separate_structure(), _separate_rows(offset), exposure_column=EXPOSURE
+        )
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert refused.value.status_code == 409
+    assert FREQUENCY in (refused.value.detail or "")
+    assert "(offset differs)" in (refused.value.detail or "")
+
+
+@pytest.mark.req("FR-189")
+def test_an_excess_weight_other_than_the_requests_column_is_answered_before_the_offset() -> None:
+    """A structure that breaks two rules is answered by the first the guard reads. The excess
+    model is weighted by `exposure_years`, the request divides by `claim_count`, and the frequency
+    model declares no offset: the excess block is read before dated line (f), so the excess
+    model's weight answers, not the frequency model's offset."""
+    with pytest.raises(PlatformError) as refused:
+        _refuse_loss_treatment_mismatch(
+            _separate_structure(), _separate_rows({"kind": "none"}), exposure_column="claim_count"
+        )
+    detail = refused.value.detail or ""
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert EXCESS in detail
+    assert "(weight differs)" in detail
+    assert FREQUENCY not in detail
+
+
+@pytest.mark.req("FR-189")
+def test_a_missing_frequency_offset_is_answered_before_the_excess_weight_against_it() -> None:
+    """Dated line (f) reads the frequency model's offset before it compares the excess weight
+    with the column that offset names. A frequency model with no offset breaks both, since it
+    names no column for the excess weight to equal: the offset answers, naming the frequency
+    model, at a reconciliation whose column is the excess model's weight."""
+    with pytest.raises(PlatformError) as refused:
+        _refuse_loss_treatment_mismatch(
+            _separate_structure(), _separate_rows({"kind": "none"}), exposure_column=EXPOSURE
+        )
+    detail = refused.value.detail or ""
+    assert refused.value.code == "LOSS_TREATMENT_MISMATCH"
+    assert FREQUENCY in detail
+    assert "(offset differs)" in detail
+    assert "(weight differs)" not in detail
