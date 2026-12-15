@@ -21,11 +21,13 @@ import test_gbm
 from test_rating_glm_model_call import (
     DATASET,
     MODEL_REF,
+    GlmResolver,
     GlmWorld,
     _book,
     algorithm_payload,
     compiled_bundle,
     glm_world,
+    version,
 )
 from test_rating_runtime import _FakeResolver
 from test_rating_runtime import _version as runtime_version
@@ -388,6 +390,31 @@ async def test_a_bundle_compiled_without_the_type_check_refuses_a_boolean_at_sco
     algorithm = algorithm_payload()
     algorithm["input_contract"][0] = {"name": "driver_age", "type": "bool", "nullable": False}
     compiled = load_bundle(await compiled_bundle(glm_world(boundaries=FROM_ZERO), algorithm))
+    quote = _quote({"driver_age": True, "region": "N1", "exposure_years": 1.0})
+    with pytest.raises(ValueError, match=r"MODEL_CALL_FAILED.*FACTOR_RESOLUTION_FAILED") as caught:
+        await score_one(compiled, quote)
+    assert MODEL_REF in str(caught.value)
+    assert _carries_no_value(str(caught.value))
+
+
+@pytest.mark.req("FR-87", "FR-240")
+async def test_an_analysis_recompile_skips_the_type_check_and_the_quote_is_refused_at_score(
+) -> None:
+    """A recompile for analysis of a stored version (attribution, dislocation) passes both
+    analysis flags: the version compiles, and each quote reading a Boolean is refused by the
+    reader. A compile that stores a Bundle keeps the check on and refuses the version."""
+    algorithm = algorithm_payload()
+    algorithm["input_contract"][0] = {"name": "driver_age", "type": "bool", "nullable": False}
+    world = glm_world(boundaries=FROM_ZERO)
+    with pytest.raises(ValueError, match=DOOR + r".*driver_age.*bool"):
+        await compile_bundle(version(MODEL_REF), GlmResolver(world, algorithm, MODEL_REF))
+    bundle = await compile_bundle(
+        version(MODEL_REF),
+        GlmResolver(world, algorithm, MODEL_REF),
+        check_loss_treatment=False,
+        check_input_types=False,
+    )
+    compiled = load_bundle(bundle)
     quote = _quote({"driver_age": True, "region": "N1", "exposure_years": 1.0})
     with pytest.raises(ValueError, match=r"MODEL_CALL_FAILED.*FACTOR_RESOLUTION_FAILED") as caught:
         await score_one(compiled, quote)

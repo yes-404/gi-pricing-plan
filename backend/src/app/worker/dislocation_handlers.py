@@ -171,7 +171,9 @@ async def preload(base: ArtifactResolver, versions: Iterable[RatingVersion]) -> 
         _require_stored_bundle(
             version, ArtifactRef(type="rating_version", slug=version.slug, version=version.version)
         )
-        await compile_bundle(version, recorder, check_loss_treatment=False)
+        await compile_bundle(
+            version, recorder, check_loss_treatment=False, check_input_types=False
+        )
     return PreloadedResolver(recorder.seen)
 
 
@@ -213,7 +215,9 @@ async def _exact_twin(
     resolver = _ExactModeResolver(
         WorkspaceResolver(session, workspace_id, progress.blob_store), version.algorithm_ref
     )
-    bundle = await compile_bundle(version, resolver, check_loss_treatment=False)
+    bundle = await compile_bundle(
+        version, resolver, check_loss_treatment=False, check_input_types=False
+    )
     return (
         await hydrate(
             bundle, slot=BundleSlot(), database=progress.database, workspace_id=workspace_id,

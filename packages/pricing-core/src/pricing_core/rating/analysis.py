@@ -1140,7 +1140,10 @@ async def attribute(
         subset_resolver = _SubsetResolver(resolver, ref, algorithm.model_dump(mode="json"), status)
         try:
             bundle = await compile_bundle(
-                _subset_version(baseline, ref, pins), subset_resolver, check_loss_treatment=False
+                _subset_version(baseline, ref, pins),
+                subset_resolver,
+                check_loss_treatment=False,
+                check_input_types=False,
             )
         except ValueError as exc:  # `CodedError` and a model validation error are both ValueErrors
             if safe_error_detail(exc).startswith(f"{STORED_PAYLOAD_INVALID}: "):

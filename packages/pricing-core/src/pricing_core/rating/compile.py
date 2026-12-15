@@ -1575,7 +1575,11 @@ def check_bundle_loss_treatments(bundle: Bundle) -> None:
 
 
 async def compile_bundle(
-    version: RatingVersion, resolver: ArtifactResolver, *, check_loss_treatment: bool = True
+    version: RatingVersion,
+    resolver: ArtifactResolver,
+    *,
+    check_loss_treatment: bool = True,
+    check_input_types: bool = True,
 ) -> Bundle:
     """Compile a pinned `RatingVersion` to a self-contained Bundle (FR-239/240).
 
@@ -1592,6 +1596,8 @@ async def compile_bundle(
     through a Peril Structure that states the same treatment (FR-127, FR-189, FR-240,
     ADR-2179). `check_loss_treatment=False` skips that one check, for a recompile for analysis
     of a version that already has a stored Bundle; a compile that stores a Bundle keeps it on.
+    `check_input_types=False` skips `check_model_call_input_types` for the same recompile: the
+    scoring readers still refuse a Boolean on each quote (`02` FR-87).
     Each sub-graph mount is resolved from the version's pins (`RL-1309` G1) and inlined at its
     mount point (FR-217, `inline_mounts`), and every check above runs over the **inlined**
     algorithm, so a fragment's steps, references and expressions are checked as the parent's.
@@ -1684,7 +1690,8 @@ async def compile_bundle(
         check_model_call_coverage(each, resolved_pins)
         check_model_call_gbm_factors(each, resolved_pins)
         check_model_call_columns(each, resolved_pins)
-        check_model_call_input_types(each, resolved_pins)
+        if check_input_types:
+            check_model_call_input_types(each, resolved_pins)
         if check_loss_treatment:
             _refuse_loss_treatment_routes(each, payloads)
     if check_loss_treatment:
