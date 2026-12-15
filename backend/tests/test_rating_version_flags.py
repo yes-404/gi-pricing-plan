@@ -390,6 +390,45 @@ async def test_submit_refuses_a_version_over_a_dataset_version_archived_unfixed(
     assert RatingVersionStatus((await gate.row(rating_id)).status) is RatingVersionStatus.DRAFT
 
 
+@pytest.mark.req("FR-385")
+@pytest.mark.req("FR-359")
+async def test_a_refused_marker_on_a_flagged_rating_version_is_refused_for_the_marker(
+    database: Database, workspace_id
+) -> None:
+    """The expedited marker (`06` FR-385) is checked before the flags: a draft over a flagged
+    component that carries a marker the policy does not permit is refused 422 on `expedited`,
+    not 409, and nothing is written. The control: the same draft with no marker is refused
+    409 `ARTIFACT_FLAGGED`, so the flag was there to be reported."""
+    _, dv_id = await _approved_model(database, workspace_id)
+    gate = await _gate(database, workspace_id)
+    rating_id = await gate.version()
+    await _invalidate(database, dv_id)
+    requests_before = await _requests(database, workspace_id)
+    events_before = await _count(database, workspace_id, AuditEventRow)
+
+    async def submit(**marker: Any) -> None:
+        async with database.unit_of_work() as session:
+            await rating_service.submit_for_review(
+                session, workspace_id=workspace_id, actor=gate.actuary,
+                rating_version_id=rating_id, change_summary="golden",
+                blob_store=gate.blob_store, load_compiled=gate.load, **marker,
+            )
+
+    with pytest.raises(PlatformError) as refused:
+        await submit(expedited=True, expedited_reason="A filing error.")
+
+    assert (refused.value.code, refused.value.status_code) == ("VALIDATION_FAILED", 422)
+    assert [e.field for e in refused.value.errors] == ["expedited"]
+    assert gate.blob_store.objects == {}
+    assert await _requests(database, workspace_id) == requests_before
+    assert await _count(database, workspace_id, AuditEventRow) == events_before
+    assert RatingVersionStatus((await gate.row(rating_id)).status) is RatingVersionStatus.DRAFT
+
+    with pytest.raises(PlatformError) as flagged:
+        await submit()
+    _assert_flagged(flagged.value, (_GATE_MODEL, ModelFlag.DATASET_INVALIDATED))
+
+
 @pytest.mark.req("FR-53")
 @pytest.mark.req("FR-359")
 @_ARCHIVED_UNFIXED
@@ -705,6 +744,38 @@ async def test_a_deployment_request_is_refused_while_a_pinned_component_is_flagg
     assert _locked_dataset_version_read(seen), "the request's flag read is not locked FOR SHARE"
     assert await _count(database, workspace_id, DeploymentRequestRow) == requests_before
     assert await _requests(database, workspace_id) == approvals_before
+
+
+@pytest.mark.req("FR-385")
+@pytest.mark.req("FR-267")
+async def test_a_refused_marker_on_a_flagged_deployment_request_is_refused_for_the_marker(
+    client, database: Database, workspace_id, seat
+) -> None:
+    """The expedited marker (`06` FR-385) is checked before the revalidation and the flags: a
+    Deployment Request for a version over a flagged component that carries a marker the policy
+    does not permit is refused 422 on `expedited`, not 409, and nothing is written. The
+    control: the same request with no marker is refused 409 `ARTIFACT_FLAGGED`."""
+    deployer, ref, dv_id = await _deployed_world(database, workspace_id, seat)
+    promoted_to_uat(client, deployer, ref)
+    await _invalidate(database, dv_id)
+    requests_before = await _count(database, workspace_id, DeploymentRequestRow)
+    approvals_before = await _requests(database, workspace_id)
+    events_before = await _count(database, workspace_id, AuditEventRow)
+
+    refused = request_into(
+        client, deployer, "prod", ref, expedited=True, expedited_reason="A filing error."
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "VALIDATION_FAILED"
+    assert [e["field"] for e in refused.json()["errors"]] == ["expedited"]
+    assert await _count(database, workspace_id, DeploymentRequestRow) == requests_before
+    assert await _requests(database, workspace_id) == approvals_before
+    assert await _count(database, workspace_id, AuditEventRow) == events_before
+
+    flagged = request_into(client, deployer, "prod", ref)
+    assert flagged.status_code == 409, flagged.text
+    assert flagged.json()["code"] == "ARTIFACT_FLAGGED"
 
 
 @pytest.mark.req("FR-269")
