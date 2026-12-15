@@ -266,9 +266,12 @@ async def submit(
 
     `expedited` and `expedited_reason` are FR-385's marker and its reason, in the shape #1668
     decided (E-b): the policy's `expedited` holds only a reduced approver count, and a policy
-    without it accepts no expedited request. `_expedited_refusal` refuses, after the artifact
-    is resolved and before the checklist, a marker the policy does not permit, a marker
-    without a non-blank reason, and a reason without the marker. An expedited request needs
+    without it accepts no expedited request. `refuse_expedited_marker` refuses, after the
+    artifact is resolved and before the checklist, a marker the policy does not permit, a
+    marker without a non-blank reason, and a reason without the marker. A module route whose
+    own gates write or cost before this call (the rating version's evidence, the Deployment
+    Request's row) calls it first as well, after its own resolution and state refusal, so a
+    refused marker writes nothing there either. An expedited request needs
     `max(1, min(entry, expedited))` approvers; the evidence and the checklist are those of a
     normal submission. The request stores the marker and the reason, and the submission's audit
     event records both; the reason is shown only to a holder of `audit:read`.
@@ -369,7 +372,7 @@ async def submit(
     # FR-352 and FR-385, after the resolver (ruled 2026-12-14): a version that cannot be put
     # forward is refused for that, and only one that can is asked for its marker, then its
     # checklist.
-    _expedited_refusal(policy, expedited, expedited_reason)
+    refuse_expedited_marker(policy, expedited, expedited_reason)
     _checklist_refusal(entry, checklist)
 
     base_count = entry.approvers_required
@@ -427,13 +430,17 @@ async def submit(
     return row
 
 
-def _expedited_refusal(
+def refuse_expedited_marker(
     policy: ApprovalPolicy, expedited: bool, expedited_reason: str | None
 ) -> None:
     """Refuse an expedited marker the submission may not carry (`06` FR-385, E-b), with 422
     `VALIDATION_FAILED` and a field error: the marker where the policy permits none, the marker
     with a missing or blank reason, or a reason without the marker. The message never repeats
     the reason, which is shown only to a holder of `audit:read`.
+
+    `submit` calls it on every path. The rating version's and the Deployment Request's own
+    submit paths call it earlier too, before their evidence gates and their row: a blob put
+    by a gate writes its object before its row, and a rollback does not take the object back.
     """
     if not expedited:
         if expedited_reason is None:

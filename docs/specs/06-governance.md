@@ -558,6 +558,7 @@ as a decision value, which mixed the two value sets. The example illustrates FR-
 `expedited`, `evidence_bundle`, `checklist` and `flags` are not fields of the `ApprovalRequest`
 the API returns: FR-352's checklist and evidence limbs are WK-677's, and a Deployment Request's
 pinned evidence lives on the Deployment Request (`RL-1301` A.2). The example is not a key list.
+**Superseded 2026-12-15** for `expedited` by the 2026-12-14 note above (#1495 slice 2): the request carries it.
 The authoritative shape is `model-schema`'s `ApprovalRequest` (ADR-704).
 
 ### 4.4 `Dossier` structure

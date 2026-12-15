@@ -386,7 +386,8 @@ async def submit_for_review(
     """`draft → review`, creating the approval request through governance.
 
     `expedited` and `expedited_reason` are the submission's expedited marker (`06` FR-385),
-    passed to `approvals.submit` unchanged: the evidence below is required all the same.
+    checked once the version is known to be a draft and before any gate below, then passed to
+    `approvals.submit` unchanged: the evidence below is required all the same.
 
     Before the request is created, the golden-quote gate runs (`03` FR-260 as amended
     2026-09-28): every golden quote of the algorithm's Regression Suite is re-scored
@@ -420,10 +421,13 @@ async def submit_for_review(
             f"Rating version {row.slug}@{row.version} is {row.status}, not draft.",
         )
     ref = ArtifactRef(type="rating_version", slug=row.slug, version=row.version)
+    policy = await approvals.policy_for(session, workspace_id)
+    # FR-385: the marker is checked after the version's own refusals and before any gate, so
+    # a refused marker re-scores nothing and puts no structural diff in the blob store.
+    approvals.refuse_expedited_marker(policy, expedited, expedited_reason)
     golden_quotes = await _golden_quote_gate(
         session, workspace_id=workspace_id, row=row, ref=ref, load_compiled=load_compiled
     )
-    policy = await approvals.policy_for(session, workspace_id)
     baseline, baseline_reason = await _dislocation_baseline(
         session, workspace_id=workspace_id, row=row, policy=policy
     )
