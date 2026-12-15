@@ -1626,6 +1626,7 @@ async def test_the_submission_event_records_the_answers_and_the_entrys_items(
         {
             "status": "review",
             "approvers_required": 1,
+            "expedited": False,
             "evidence_ids": [],
             "checklist_answers": answers,
             "checklist_item_keys": [_CHECKLIST_ITEM["key"]],
@@ -1710,19 +1711,27 @@ def test_no_default_policy_entry_lists_a_checklist_item() -> None:
 async def test_a_module_opened_request_cannot_be_reopened_by_the_general_route(
     client: TestClient, database: Database, workspace_id, grant
 ) -> None:
-    """A characterisation, green before the expedited slice: a model submitted through its own
-    route has an open request, and `POST /api/v1/approval-requests` for the same version is
-    refused with 409 (`uq_approval_requests_open_artifact`). So an expedited marker carried
-    only by the general route could not be added to a request a module route opened."""
-    from app.api.concurrency import etag_for
+    """A characterisation, green before the expedited slice: a version whose request a module
+    path opened (`approvals.submit`, which each module submit route calls) is refused by
+    `POST /api/v1/approval-requests` with 409 (`uq_approval_requests_open_artifact`). So an
+    expedited marker carried only by the general route could not be added to a request a
+    module route opened. The request is opened through `approvals.submit` directly: a model
+    row written straight to the table has no stored payload the model's own route accepts."""
+    from app.platform import approvals as approvals_service
+    from model_schema import ActorKind, ArtifactRef, Principal
 
-    model_id, headers = await _a_fitted_model(database, workspace_id, grant, "module-opened")
-    opened = client.post(
-        f"/api/v1/models/{model_id}/submit",
-        json={"change_summary": "Refit on 2026H1."},
-        headers={**headers, "If-Match": etag_for("model", "module-opened@1", "fitted")},
-    )
-    assert opened.status_code == 200, opened.text
+    await _create_artifact(database, workspace_id, "model", "module-opened", 1)
+    submitter = new_uuid7()
+    await grant("pricing_actuary", principal_id=submitter)
+    headers = _headers(submitter, workspace_id)
+    async with database.unit_of_work() as session:
+        await approvals_service.submit(
+            session,
+            workspace_id=workspace_id,
+            submitter=Principal(kind=ActorKind.USER, id=submitter, display="s@insurer.example"),
+            artifact_ref=ArtifactRef.parse("model:module-opened@1"),
+            change_summary="Refit on 2026H1.",
+        )
     again = client.post(
         "/api/v1/approval-requests",
         json={"artifact_ref": "model:module-opened@1", "change_summary": "Expedite it."},
@@ -1767,8 +1776,11 @@ async def _an_expedited_policy(
 
 
 async def _a_submitter(database: Database, workspace_id, grant) -> dict[str, str]:
-    """A `pricing_actuary`, and the dataset version they put forward, `validated`."""
-    await _create_artifact(database, workspace_id, "dataset_version", "expedite-dv", 1)
+    """A `pricing_actuary`, and the dataset version they put forward, `validated`, with the
+    creation Audit Event that names its author (FR-353), someone else."""
+    await _create_authored(
+        database, workspace_id, "dataset_version", "expedite-dv", 1, new_uuid7()
+    )
     submitter = new_uuid7()
     await grant("pricing_actuary", principal_id=submitter)
     return _headers(submitter, workspace_id)
@@ -1899,7 +1911,7 @@ async def test_an_expedited_submission_is_held_to_the_same_evidence_and_checklis
     await _a_model_entry_with_a_checklist(client, workspace_id, grant, "dataset_version")
     headers = await _a_submitter(database, workspace_id, grant)
     response = _submit_expedited(client, headers, expedited=True, expedited_reason="Urgent.")
-    _refused_naming_the_key(response)
+    _refused_naming_the_key(response, "CHECKLIST_INCOMPLETE")
     await _nothing_written(database, workspace_id)
 
 
@@ -2054,7 +2066,7 @@ async def _expedited_requests(
         ("dv-rejected", {"expedited": True, "expedited_reason": "Reason B."}),
         ("dv-normal", {}),
     ):
-        await _create_artifact(database, workspace_id, "dataset_version", slug, 1)
+        await _create_authored(database, workspace_id, "dataset_version", slug, 1, new_uuid7())
         created = client.post(
             "/api/v1/approval-requests",
             json={"artifact_ref": f"dataset_version:{slug}@1", "change_summary": "Go.", **fields},
