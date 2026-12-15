@@ -478,7 +478,6 @@ def _changes_form(value: Any) -> bool:
 
 
 @pytest.mark.req("FR-372")
-@pytest.mark.req("FR-372")
 async def test_a_seeded_corpus_written_through_record_verifies_whole(
     database: Database, principal
 ) -> None:

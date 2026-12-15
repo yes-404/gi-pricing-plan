@@ -20,6 +20,7 @@ import hashlib
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Final, Literal
 from uuid import UUID
 
@@ -474,13 +475,14 @@ _Path = tuple[str | int, ...]
 
 def _candidates(value: Any, path: _Path) -> list[_Path]:
     """Where a stored number may have been written in another form: an int of
-    `STORED_AS_INT_FROM` or more that a float holds exactly (written as that float) and a `0.0`
-    (written as `-0.0`). An int no float holds exactly was never a float, so it is no candidate."""
+    `STORED_AS_INT_FROM` or more that is a float's shortest decimal form (`repr`, which is what
+    `json.dumps` wrote and the store kept as that int) and a `0.0` (written as `-0.0`). Any other
+    int was never written as a float, so it is no candidate."""
     if isinstance(value, bool):
         return []
     if isinstance(value, int):
         in_range = STORED_AS_INT_FROM <= abs(value) <= 1.7976931348623157e308
-        return [path] if in_range and int(float(value)) == value else []
+        return [path] if in_range and int(Decimal(repr(float(value)))) == value else []
     if isinstance(value, float):
         return [path] if value == 0.0 else []
     if isinstance(value, dict):
