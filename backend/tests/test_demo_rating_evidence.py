@@ -23,7 +23,9 @@ from uuid import uuid4
 import pytest
 from backend.tests.approved_rows import add_approved
 from backend.tests.test_api_rate_tables import _ensure_factor, _glm_spec
+from backend.tests.test_data_jobs import _seed_dataset_and_rules
 from backend.tests.test_fremtpl2_algorithm import _BANDED, _DOMAINS, _FACTORS
+from backend.tests.test_model_jobs import _validated_version
 from backend.tests.test_rating_versions import _principal
 from backend.tests.test_score import admin_headers, client, scoring_headers  # noqa: F401
 from fastapi.testclient import TestClient
@@ -179,13 +181,20 @@ async def _banded_factor(session, workspace_id, analyst, slug: str) -> object:  
     return row.id
 
 
-async def _approved_model(database: Database, workspace_id, analyst=None) -> object:  # type: ignore[no-untyped-def]
+async def _approved_model(database: Database, workspace_id, blob_store, analyst=None) -> object:  # type: ignore[no-untyped-def]
     """`analyst`: a caller that already holds one (the seed's, created on the owner
     connection) passes it; otherwise one is built here, which writes `role_assignments`
-    and so needs the owner (FD-1729: the application role holds no such grant)."""
+    and so needs the owner (FD-1729: the application role holds no such grant).
+
+    The model stands on a Dataset Version that was ingested, validated and promoted by the
+    real path (`test_model_jobs._validated_version`): a model on a version that does not exist
+    is flagged `dataset_invalidated` (`02` FR-205), and a Rating Version that pins it is
+    refused at submission (`06` FR-359)."""
     family = f"fremtpl2-glm-{uuid4().hex[:6]}"
     if analyst is None:
         analyst = await _principal(database, workspace_id, "analyst")
+    dataset_id = await _seed_dataset_and_rules(database, blob_store, workspace_id, analyst)
+    version_id = await _validated_version(database, blob_store, workspace_id, analyst, dataset_id)
     async with database.unit_of_work() as session:
         pinned = [
             await _banded_factor(session, workspace_id, analyst, slug)
@@ -193,13 +202,13 @@ async def _approved_model(database: Database, workspace_id, analyst=None) -> obj
             else await _ensure_factor(session, workspace_id, slug, 1)
             for slug in _FACTORS
         ]
-        spec = _glm_spec(family, new_uuid7())
+        spec = _glm_spec(family, version_id)
         spec["factors"] = [str(factor_id) for factor_id in pinned]
         row = await add_approved(
             session,
             ModelRow(
                 workspace_id=workspace_id, model_family_slug=family, version=1,
-                status=ModelStatus.APPROVED.value, dataset_version_id=new_uuid7(), spec=spec,
+                status=ModelStatus.APPROVED.value, dataset_version_id=version_id, spec=spec,
                 spec_hash=f"v3:sha256:{uuid4().hex}{uuid4().hex}", fit_result=_fit_result(),
                 diagnostics_id=uuid4(),
             ),
@@ -213,7 +222,7 @@ def _bandings() -> dict[str, object]:
 
 async def _seed(database: Database, workspace_id, blob_store):  # type: ignore[no-untyped-def]
     analyst = await _principal(database, workspace_id, "analyst")
-    model_id = await _approved_model(database, workspace_id)
+    model_id = await _approved_model(database, workspace_id, blob_store)
     tables = await demo_model.seed_demo_rate_tables(
         database, Settings(), blob_store, workspace_id, analyst, model_id
     )

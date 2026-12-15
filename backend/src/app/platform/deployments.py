@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +34,7 @@ from app.db.models import (
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import approvals, audit, environments, rbac
+from app.platform import rating_versions as rating_versions_service
 from app.platform.bundle_hydration import Revalidate
 from app.platform.deployment_switch import (
     COMMIT_TIMEOUT_SECONDS,
@@ -44,6 +46,7 @@ from app.platform.deployment_switch import (
     commit_round,
     prepare_round,
 )
+from app.platform.modelling import ComponentFlag, flagged_refusal
 from model_schema import (
     ApprovalStatus,
     ArtifactRef,
@@ -64,6 +67,8 @@ from model_schema import (
     new_uuid7,
     promotion_order_refusal,
 )
+from pricing_core.rating.stored_payload import STORED_PAYLOAD_INVALID
+from pricing_core.safe_error import CodedError, safe_error_detail
 
 __all__ = [
     "Deployed",
@@ -196,6 +201,26 @@ async def _approved_compiled_version(
     return row, str(content_hash), str(payload_sha256)
 
 
+async def _refuse_flagged(
+    session: AsyncSession,
+    *,
+    workspace_id: UUID,
+    row: RatingVersionRow,
+    ref: ArtifactRef,
+    action: str,
+) -> tuple[ComponentFlag, ...]:
+    """`03` FR-267 with `06` FR-359: a deploy, and the submission of a Deployment Request, are
+    refused `ARTIFACT_FLAGGED` while a component the version pins carries a flag. Read after
+    the bundle re-validation and locked, so a flag cannot arrive before the commit. Returns
+    the flags (empty), which the deploy's event records."""
+    flags = await rating_versions_service.pinned_component_flags(
+        session, workspace_id=workspace_id, row=row, lock=True
+    )
+    if flags:
+        raise flagged_refusal(str(ref), flags, action=action)
+    return flags
+
+
 async def _predecessor_deployment(
     session: AsyncSession, *, workspace_id: UUID, env: EnvironmentRow, ref: ArtifactRef
 ) -> tuple[str | None, DeploymentRow | None]:
@@ -295,12 +320,21 @@ async def submit_request(
         count_management=count_management,
     )
     ref = body.rating_version_ref
-    await _approved_compiled_version(session, workspace_id=workspace_id, ref=ref)
+    version_row, _, _ = await _approved_compiled_version(
+        session, workspace_id=workspace_id, ref=ref
+    )
     policy = await approvals.policy_for(session, workspace_id)
     # FR-385: the marker is checked after the version's own refusals and before the
-    # revalidation and the row, so a refused marker writes nothing.
+    # revalidation, the flags (`06` FR-359) and the row, so a refused marker writes nothing.
     approvals.refuse_expedited_marker(policy, body.expedited, body.expedited_reason)
     await revalidate(session, ref=ref)
+    await _refuse_flagged(
+        session,
+        workspace_id=workspace_id,
+        row=version_row,
+        ref=ref,
+        action="put into a Deployment Request",
+    )
 
     entry = policy.entry_for("deployment", env.slug)
     if entry is None:
@@ -589,10 +623,13 @@ async def deploy(
         slug=environment,
         count_management=count_management,
     )
-    _, bundle_hash, payload_sha256 = await _approved_compiled_version(
+    version_row, bundle_hash, payload_sha256 = await _approved_compiled_version(
         session, workspace_id=workspace_id, ref=ref
     )
     await revalidate(session, ref=ref)
+    flags = await _refuse_flagged(
+        session, workspace_id=workspace_id, row=version_row, ref=ref, action="deployed"
+    )
 
     entry = (await approvals.policy_for(session, workspace_id)).entry_for("deployment", env.slug)
     predecessor, deployed = await _predecessor_deployment(
@@ -706,7 +743,11 @@ async def deploy(
             env.slug,
             await _request_ref_of(session, previous.deployment_request_id),
         ).model_dump(mode="json"),
-        after={**model.model_dump(mode="json"), "prepared": sorted(prepare.prepared)},
+        after={
+            **model.model_dump(mode="json"),
+            "prepared": sorted(prepare.prepared),
+            "flags": [flag.as_json() for flag in flags],
+        },
         justification=body.reason,
     )
     return Deployed(
@@ -813,9 +854,13 @@ async def rollback(
     ).scalar_one()
     await revalidate(session, ref=ref)
     # The target version is approved, so its row's digest is held by the content guard (ADR-2157).
-    _, _, payload_sha256 = await _approved_compiled_version(
+    version_row, _, payload_sha256 = await _approved_compiled_version(
         session, workspace_id=workspace_id, ref=ref
     )
+    # `03` FR-269: a rollback is the recovery path and is not refused on a flagged component;
+    # its event records the flags the target's components carry now. The flags serve the event
+    # only, so a read that refuses (a component that no longer resolves) is recorded, not raised.
+    recorded_flags = await _rollback_flags(session, workspace_id=workspace_id, row=version_row)
     deployment_id = new_uuid7()
     prepare, commit_message = await _prepare(
         switch,
@@ -852,12 +897,45 @@ async def rollback(
             env.slug,
             await _request_ref_of(session, previous.deployment_request_id),
         ).model_dump(mode="json"),
-        after={**model.model_dump(mode="json"), "prepared": sorted(prepare.prepared)},
+        after={
+            **model.model_dump(mode="json"),
+            "prepared": sorted(prepare.prepared),
+            **recorded_flags,
+        },
         justification=body.reason,
     )
     return Deployed(
         model, prepare.prepared, prepare.receivers, prepare.pruned_stale, commit_message
     )
+
+
+async def _rollback_flags(
+    session: AsyncSession, *, workspace_id: UUID, row: RatingVersionRow
+) -> dict[str, Any]:
+    """The rollback event's flag fields (`03` FR-269): `flags`, or `flags: null` and
+    `flags_unreadable` (the refusal's code, or the error's class) when the read refuses. A
+    stored payload that does not validate (`STORED_ARTIFACT_PAYLOAD_INVALID`, FR-240) is such a
+    refusal; any other `CodedError` is raised unchanged.
+
+    Only a refusal raised in Python is caught, never a database error, so the transaction the
+    rollback commits in is not one a failed statement aborted.
+    """
+    try:
+        flags = await rating_versions_service.pinned_component_flags(
+            session, workspace_id=workspace_id, row=row, lock=False
+        )
+    except PlatformError as refused:
+        return {"flags": None, "flags_unreadable": refused.code}
+    except ValidationError as invalid:
+        return {"flags": None, "flags_unreadable": type(invalid).__name__}
+    except CodedError as stored:
+        # `CodedError` carries no code attribute: its code is read as the app's handler reads it
+        # (`errors._handle_coded_error`), through `safe_error_detail`, so no text is kept (NFR-499).
+        code, separator, _ = safe_error_detail(stored).partition(": ")
+        if not (separator and code == STORED_PAYLOAD_INVALID):
+            raise
+        return {"flags": None, "flags_unreadable": STORED_PAYLOAD_INVALID}
+    return {"flags": [flag.as_json() for flag in flags]}
 
 
 async def rollback_and_switch(
