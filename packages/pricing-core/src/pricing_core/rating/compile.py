@@ -70,6 +70,7 @@ from pricing_core.modelling.loss_treatment import (
     RouteRole,
     check_loss_treatment_route,
     loss_treatment_of,
+    refuse_severity_offset,
     route_model_of,
 )
 from pricing_core.rating.authored import authored_expression_fields
@@ -1400,6 +1401,10 @@ def _refuse_loss_treatment_routes(
                 route_model_of(str(ref), payloads[str(ref)], role=role)
                 for ref, role in peril_model_roles(peril)
             ]
+            # `02` FR-188 dated 2026-12-15 (#2112): read before the loss-treatment guard.
+            refuse_severity_offset(
+                f"{structure_ref} peril {peril.peril!r}", models, method=peril.method
+            )
             check_loss_treatment_route(
                 f"{structure_ref} peril {peril.peril!r}",
                 peril.large_loss,
