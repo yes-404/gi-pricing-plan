@@ -13,6 +13,8 @@ stops the public path from getting there.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
@@ -23,7 +25,7 @@ from backend.tests.conftest_db import seed_as_owner
 from backend.tests.test_api_approvals import _headers, _require_two_approvals
 from backend.tests.test_data_jobs import CLEAN, DIRTY, _ingest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import Engine, event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Environment, Settings
@@ -567,6 +569,100 @@ async def test_the_module_submit_creates_the_request(
     assert event.after["approval_request_id"] == str(request.id)
 
 
+@pytest.mark.req("FR-356")
+async def test_the_approval_request_pins_the_dry_run_report(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    await _dry_run(client, database, blob_store, author, created["id"], version)
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+    assert submitted.status_code == 200, submitted.text
+    row = await _row(database, created["id"])
+    (request,) = await _requests(database, workspace_id, row)
+    assert request.evidence_ids == [f"dry_run_result:{row.dry_run_report_id}"]
+
+
+@pytest.mark.req("FR-356")
+async def test_the_submission_audit_event_records_the_requests_evidence_ids(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    await _dry_run(client, database, blob_store, author, created["id"], version)
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+    assert submitted.status_code == 200, submitted.text
+    row = await _row(database, created["id"])
+    (request,) = await _requests(database, workspace_id, row)
+    (event,) = await _events(database, workspace_id, row, "approval_request.submitted")
+    assert event.after["evidence_ids"] == request.evidence_ids
+    assert event.after["evidence_ids"] == [f"dry_run_result:{row.dry_run_report_id}"]
+
+
+#: A checklist item for the module-route tests below (FR-352, 2026-12-12: the module submit
+#: routes carry no checklist, so an entry that lists one refuses them).
+_ITEM = {"key": "rule-reviewed", "label": "Rule reviewed with the data owner"}
+
+
+@pytest.mark.req("FR-352")
+async def test_a_module_submit_under_a_checklist_entry_is_refused_naming_the_key(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+    grant,
+) -> None:
+    """The validation-rule submit route sends no answers, so an entry with an item refuses
+    it, naming the key and not the label, and the rule leaves no request and no event."""
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    await _dry_run(client, database, blob_store, author, created["id"], version)
+    admin = new_uuid7()
+    await grant("admin", principal_id=admin)
+    admin_headers = _headers(admin, workspace_id)
+    policy = client.get("/api/v1/approval-policy", headers=admin_headers).json()
+    for entry in policy["policies"]:
+        if entry["artifact_type"] == "validation_rule":
+            entry["checklist"] = [_ITEM]
+    put = client.put("/api/v1/approval-policy", json=policy, headers=admin_headers)
+    assert put.status_code == 200, put.text
+
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+
+    assert submitted.status_code == 422, submitted.text
+    errors = submitted.json()["errors"]
+    assert [e["field"] for e in errors] == ["checklist"], errors
+    assert _ITEM["key"] in errors[0]["message"], errors
+    assert _ITEM["label"] not in submitted.text
+    row = await _row(database, created["id"])
+    assert await _requests(database, workspace_id, row) == []
+    assert await _events(database, workspace_id, row, "validation_rule.submitted") == []
+
+
 @pytest.mark.req("FR-355")
 async def test_the_carry_records_the_request_it_carried(
     client: TestClient,
@@ -597,12 +693,21 @@ async def test_an_approved_rules_dry_run_cannot_be_replaced(
     grant,
 ) -> None:
     """FD-1415: a dry run re-run on an `approved` rule would rewrite the evidence it was
-    approved on. The refusal rolls the stored report back with the job."""
+    approved on. The route refuses it before a job is queued (`06` FR-356, as ruled
+    2026-12-14), and a dry run queued while the rule was a `draft` fails at its attach,
+    rolling the stored report back with the job."""
     version = await _a_version(database, blob_store, workspace_id, principal)
     created = _new_rule(client, author)
     assert await _dry_run(client, database, blob_store, author, created["id"], version) is (
         JobStatus.SUCCEEDED
     )
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    queued = client.post(
+        f"/api/v1/validation-rules/{created['id']}/dry-run",
+        json={"dataset_version_id": str(version)},
+        headers=author,
+    )
+    assert queued.status_code == 202, queued.text
     # Test-only write: the workflow's end state, without the workflow (the plan's
     # `mark_approved` route), so this test does not depend on the code under repair.
     async with database.unit_of_work() as session:
@@ -612,14 +717,19 @@ async def test_an_approved_rules_dry_run_cannot_be_replaced(
         await mark_approved(session, stored)
     first_report = (await _row(database, created["id"])).dry_run_report_id
 
-    version = await _a_version(database, blob_store, workspace_id, principal)
+    refused = client.post(
+        f"/api/v1/validation-rules/{created['id']}/dry-run",
+        json={"dataset_version_id": str(version)},
+        headers=author,
+    )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "RULE_VERSION_IMMUTABLE", refused.text
     async with database.session() as session:
         before = (
             await session.execute(select(func.count()).select_from(ValidationReportRow))
         ).scalar_one()
-    job_id, status = await _dry_run_job(
-        client, database, blob_store, author, created["id"], version
-    )
+    job_id = UUID(queued.json()["id"])
+    status = await execute_job(database, job_id, blob_store)
     assert status is not JobStatus.SUCCEEDED
     async with database.session() as session:
         failed = await session.get(JobRow, job_id)
@@ -633,14 +743,154 @@ async def test_an_approved_rules_dry_run_cannot_be_replaced(
         ).scalar_one()
     assert after == before
 
-    # Control: a rule still in `review` takes the new report.
-    other = await _submitted_rule(client, database, blob_store, workspace_id, principal, author)
-    old = (await _row(database, other["id"])).dry_run_report_id
-    assert (await _row(database, other["id"])).status == "review"
+    # Control: a `draft` rule takes the new report.
+    other = _new_rule(client, author)
     assert await _dry_run(client, database, blob_store, author, other["id"], version) is (
         JobStatus.SUCCEEDED
     )
+    old = (await _row(database, other["id"])).dry_run_report_id
+    assert (await _row(database, other["id"])).status == "draft"
+    again = await _a_version(database, blob_store, workspace_id, principal)
+    assert await _dry_run(client, database, blob_store, author, other["id"], again) is (
+        JobStatus.SUCCEEDED
+    )
     assert (await _row(database, other["id"])).dry_run_report_id != old
+
+
+async def _report_count(database: Database) -> int:
+    async with database.session() as session:
+        return (
+            await session.execute(select(func.count()).select_from(ValidationReportRow))
+        ).scalar_one()
+
+
+@pytest.mark.req("FR-356")
+async def test_a_rule_in_reviews_dry_run_is_refused_at_the_route(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    """FR-356 (as ruled 2026-12-14): a rule in `review` is pinned to the dry-run report its
+    request recorded. A new dry run is refused at the route with 409 `RULE_VERSION_IMMUTABLE`,
+    before a job is queued, so no report is computed for a rule that cannot take it."""
+    submitted = await _submitted_rule(client, database, blob_store, workspace_id, principal, author)
+    row = await _row(database, submitted["id"])
+    assert row.status == "review"
+    pinned = row.dry_run_report_id
+    (request,) = await _requests(database, workspace_id, row)
+    assert request.evidence_ids == [f"dry_run_result:{pinned}"]
+
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    async with database.session() as session:
+        jobs_before = (await session.execute(select(func.count()).select_from(JobRow))).scalar_one()
+    response = client.post(
+        f"/api/v1/validation-rules/{submitted['id']}/dry-run",
+        json={"dataset_version_id": str(version)},
+        headers=author,
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "RULE_VERSION_IMMUTABLE", response.text
+    async with database.session() as session:
+        jobs_after = (await session.execute(select(func.count()).select_from(JobRow))).scalar_one()
+    assert jobs_after == jobs_before
+    assert (await _row(database, submitted["id"])).dry_run_report_id == pinned
+
+
+@pytest.mark.req("FR-356")
+async def test_a_dry_run_queued_before_the_submission_cannot_replace_the_pinned_report(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    """The job keeps its own check: a dry run queued while the rule was a `draft`, and run
+    after the rule was submitted, fails with `RULE_VERSION_IMMUTABLE`, and the stored report
+    is rolled back with the job (FR-356, as ruled 2026-12-14)."""
+    created = _new_rule(client, author)
+    first = await _a_version(database, blob_store, workspace_id, principal)
+    assert await _dry_run(client, database, blob_store, author, created["id"], first) is (
+        JobStatus.SUCCEEDED
+    )
+    second = await _a_version(database, blob_store, workspace_id, principal)
+    queued = client.post(
+        f"/api/v1/validation-rules/{created['id']}/dry-run",
+        json={"dataset_version_id": str(second)},
+        headers=author,
+    )
+    assert queued.status_code == 202, queued.text
+    submitted = client.post(
+        f"/api/v1/validation-rules/{created['id']}/submit",
+        json={"change_summary": "first cut"},
+        headers=author,
+    )
+    assert submitted.status_code == 200, submitted.text
+    pinned = (await _row(database, created["id"])).dry_run_report_id
+    before = await _report_count(database)
+
+    job_id = UUID(queued.json()["id"])
+    status = await execute_job(database, job_id, blob_store)
+    assert status is not JobStatus.SUCCEEDED
+    async with database.session() as session:
+        failed = await session.get(JobRow, job_id)
+    assert failed is not None
+    assert failed.error is not None
+    assert failed.error["code"] == "RULE_VERSION_IMMUTABLE"
+    assert (await _row(database, created["id"])).dry_run_report_id == pinned
+    assert await _report_count(database) == before
+
+
+@contextmanager
+def _all_statements() -> Iterator[list[str]]:
+    """Every statement any engine in the process sends: the HTTP tests' application builds
+    its own engine, which a listener on the test's `Database` does not see."""
+    seen: list[str] = []
+
+    def capture(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        seen.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", capture)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "before_cursor_execute", capture)
+
+
+def _locked_rule_reads(seen: list[str]) -> int:
+    return sum(1 for s in seen if "FROM validation_rules" in s and "FOR UPDATE" in s)
+
+
+@pytest.mark.req("FR-356")
+async def test_the_dry_run_attach_and_the_submission_each_lock_the_rule_row(
+    client: TestClient,
+    database: Database,
+    blob_store: BlobStore,
+    workspace_id,
+    principal,
+    author,
+) -> None:
+    """The dry run's attach and the submission each read the rule `FOR UPDATE`, so a dry run
+    finishing during a submission waits for it and then meets the `review` guard, never
+    replacing the report the request pins (FR-356, as ruled 2026-12-14)."""
+    created = _new_rule(client, author)
+    version = await _a_version(database, blob_store, workspace_id, principal)
+    with _all_statements() as attach:
+        assert await _dry_run(client, database, blob_store, author, created["id"], version) is (
+            JobStatus.SUCCEEDED
+        )
+    assert _locked_rule_reads(attach) >= 1, attach
+    with _all_statements() as submit:
+        submitted = client.post(
+            f"/api/v1/validation-rules/{created['id']}/submit",
+            json={"change_summary": "first cut"},
+            headers=author,
+        )
+    assert submitted.status_code == 200, submitted.text
+    assert _locked_rule_reads(submit) >= 1, submit
 
 
 async def _dataset_with_set(
@@ -782,6 +1032,8 @@ DECIDE_RESPONSE_KEYS = {
     "approvers_recorded",
     "decisions",
     "withdrawn_reason",
+    # FR-356 (#1495 slice 1): the evidence ids the request was submitted with.
+    "evidence_ids",
 }
 
 
