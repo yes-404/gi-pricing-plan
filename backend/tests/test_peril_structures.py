@@ -40,7 +40,7 @@ from backend.tests.test_model_jobs import (
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
-from app.db.models import JobRow, PerilStructureRow
+from app.db.models import AuditEventRow, JobRow, PerilStructureRow
 from app.db.session import Database
 from app.errors import PlatformError
 from app.platform import jobs as job_service
@@ -498,8 +498,15 @@ async def test_a_stopped_model_in_the_frequency_role_is_refused_at_reconcile(
     peril = await _separate_model_peril(
         database, blob_store, workspace_id, actor, version_id, area, split
     )
+    # FR-188 dated 2026-12-15 (#2112): a model in the severity role declares no offset, so the
+    # frequency model swapped into it is one fitted with offset `none`.
+    _, f_slug, f_version = await _fitted_model(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        offset=OffsetSpec(kind="none"),
+    )
     swapped = peril.model_copy(
-        update={"frequency_model": peril.severity_model, "severity_model": peril.frequency_model}
+        update={"frequency_model": peril.severity_model,
+                "severity_model": f"model:{f_slug}@{f_version}"}
     )
     detail = await _refused_at_reconcile(database, workspace_id, actor, swapped)
     assert str(peril.severity_model) in detail
@@ -1255,3 +1262,133 @@ def test_a_structure_that_differs_from_its_models_treatment_is_refused_at_reconc
     # The route queued nothing. The workspace is this test's own (a fresh one per test), so
     # the Jobs other tests of this file queued cannot decide the count.
     assert loop.run_until_complete(_reconcile_jobs()) == 0
+
+
+# -- FR-188 dated 2026-12-15 (#2112): the severity model of a `frequency_severity` peril --------
+
+
+async def _severity_with_offset_peril(
+    database, blob_store, workspace_id, actor, version_id, area, split, offset: OffsetSpec
+) -> PerilComponent:
+    """A `frequency_severity` peril whose Gamma severity model is fitted with `offset`: the
+    frequency carries the exposure as FR-111 states (`_spec`'s `log_column` default)."""
+    _, f_slug, f_version = await _fitted_model(
+        database, blob_store, workspace_id, actor, version_id, area, split
+    )
+    _, s_slug, s_version = await _fitted_model(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        response_column="claim_severity_minor",
+        response=ResponseKind.CLAIM_SEVERITY,
+        family="gamma",
+        offset=offset,
+        weight=WeightSpec(kind="column", column="claim_count"),
+    )
+    return PerilComponent(
+        peril="WINDSCREEN",
+        method=PerilMethod.FREQUENCY_SEVERITY,
+        frequency_model=f"model:{f_slug}@{f_version}",
+        severity_model=f"model:{s_slug}@{s_version}",
+        large_loss=LargeLossTreatment(kind=LargeLossKind.NONE),
+    )
+
+
+_SEVERITY_OFFSETS = [
+    OffsetSpec(kind="log_column", column="exposure_years"),
+    OffsetSpec(kind="column", column="exposure_years"),
+]
+
+
+@pytest.mark.req("FR-188")
+@pytest.mark.parametrize("offset", _SEVERITY_OFFSETS, ids=["log_column", "column"])
+async def test_a_structure_whose_severity_model_has_an_offset_is_refused_at_create(
+    database, blob_store, workspace_id, offset: OffsetSpec
+) -> None:
+    """Where the model is placed in the `severity_model` role (comment 7730104111): 409
+    `SEVERITY_MODEL_OFFSET`, naming the peril, the model and `offset`, never the column; no
+    structure row and no audit event are written."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _severity_with_offset_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split, offset
+    )
+    slug = f"motor-gb-{uuid4().hex[-6:]}"
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.create_structure(
+                session, workspace_id=workspace_id, actor=actor, slug=slug,
+                perils=[peril], excluded_perils=[],
+            )
+    assert refused.value.code == "SEVERITY_MODEL_OFFSET"
+    assert refused.value.status_code == 409
+    detail = refused.value.detail or ""
+    assert "WINDSCREEN" in detail
+    assert str(peril.severity_model) in detail
+    assert "`offset`" in detail
+    assert "exposure_years" not in detail
+    async with database.session() as session:
+        rows = (
+            await session.execute(
+                select(func.count()).select_from(PerilStructureRow).where(
+                    PerilStructureRow.workspace_id == workspace_id,
+                    PerilStructureRow.slug == slug,
+                )
+            )
+        ).scalar_one()
+        events = (
+            await session.execute(
+                select(func.count()).select_from(AuditEventRow).where(
+                    AuditEventRow.workspace_id == workspace_id,
+                    AuditEventRow.action == "peril_structure.created",
+                    AuditEventRow.entity_ref.like(f"peril_structure:{slug}@%"),
+                )
+            )
+        ).scalar_one()
+    assert (rows, events) == (0, 0)
+
+
+@pytest.mark.req("FR-188")
+async def test_a_structure_whose_severity_model_has_offset_none_is_created(
+    database, blob_store, workspace_id
+) -> None:
+    """The create control: passes on both trees."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _severity_with_offset_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        OffsetSpec(kind="none"),
+    )
+    row = await _structure(database, workspace_id, actor, [peril])
+    assert row.status == PerilStructureStatus.DRAFT.value
+
+
+@pytest.mark.req("FR-188", "FR-190")
+async def test_a_structure_stored_before_the_rule_is_refused_at_reconcile(
+    database, blob_store, workspace_id
+) -> None:
+    """A structure stored before the rule holds such a peril; it is written here as create
+    wrote it then (one row, `draft`), and its reconciliation is refused before any Job exists."""
+    actor, version_id, area, split = await _severity_book(database, blob_store, workspace_id)
+    peril = await _severity_with_offset_peril(
+        database, blob_store, workspace_id, actor, version_id, area, split,
+        OffsetSpec(kind="log_column", column="exposure_years"),
+    )
+    async with database.unit_of_work() as session:
+        row = PerilStructureRow(
+            id=uuid4(),
+            workspace_id=workspace_id,
+            slug=f"motor-gb-{uuid4().hex[-6:]}",
+            version=1,
+            status=PerilStructureStatus.DRAFT.value,
+            perils=[peril.model_dump(mode="json")],
+            excluded_perils=[],
+        )
+        session.add(row)
+        await session.flush()
+        structure_id = row.id
+    async with database.unit_of_work() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.request_reconciliation(
+                session, workspace_id=workspace_id, actor=actor, structure_id=structure_id,
+                tolerance=Decimal("0.9"), exposure_column="exposure_years",
+            )
+    assert refused.value.code == "SEVERITY_MODEL_OFFSET"
+    assert refused.value.status_code == 409
+    assert str(peril.severity_model) in (refused.value.detail or "")

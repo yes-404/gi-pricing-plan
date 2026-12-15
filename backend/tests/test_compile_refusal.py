@@ -156,3 +156,16 @@ def test_the_registry_the_other_code_cases_run_over_covers_every_rating_code() -
     """The cases above read `_KNOWN_CODES`: a rating code missing from it would escape them."""
     assert RATING_ERROR_CODES <= _KNOWN_CODES
     assert "VALIDATION_FAILED" in _KNOWN_CODES
+
+
+@pytest.mark.req("FR-188", "FR-240")
+def test_a_severity_model_offset_refusal_is_a_409_at_compile() -> None:
+    """One code has one status on every route (FR-240): 409 at create and reconcile, so 409 here."""
+    refusal = compile_refusal(
+        CodedError(
+            "SEVERITY_MODEL_OFFSET: peril_structure:p@1 peril 'AD': the severity model "
+            "model:sev@1 declares an offset: its `offset` is not `none` (FR-188)"
+        )
+    )
+    assert (refusal.code, refusal.status_code) == ("SEVERITY_MODEL_OFFSET", 409)
+    assert "model:sev@1" in str(refusal.detail)
