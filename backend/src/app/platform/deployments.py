@@ -278,7 +278,8 @@ async def submit_request(
     """Write a Deployment Request with its evidence **once**, and submit it (`RL-1301` A).
 
     Order: G3, the Environment and `deployment:promote`, the retired check, the Rating Version
-    (`approved`, then compiled), the policy entry, then the two evidence items. The row, its
+    (`approved`, then compiled), the expedited marker (`06` FR-385), the revalidation, the
+    policy entry, then the two evidence items. The row, its
     approval request and the `deployment_request.created` Audit Event share one transaction;
     that event's actor is the request's Author for `06` FR-353 (`RL-1401` item 1).
     """
@@ -295,9 +296,12 @@ async def submit_request(
     )
     ref = body.rating_version_ref
     await _approved_compiled_version(session, workspace_id=workspace_id, ref=ref)
+    policy = await approvals.policy_for(session, workspace_id)
+    # FR-385: the marker is checked after the version's own refusals and before the
+    # revalidation and the row, so a refused marker writes nothing.
+    approvals.refuse_expedited_marker(policy, body.expedited, body.expedited_reason)
     await revalidate(session, ref=ref)
 
-    policy = await approvals.policy_for(session, workspace_id)
     entry = policy.entry_for("deployment", env.slug)
     if entry is None:
         raise PlatformError(
@@ -386,6 +390,8 @@ async def submit_request(
             if isinstance(evidence.uat_deployment, UUID)
             else ()
         ),
+        expedited=body.expedited,
+        expedited_reason=body.expedited_reason,
     )
     row.approval_request_id = submitted.id
     await session.flush()

@@ -183,6 +183,10 @@ DEFAULT_APPROXIMATION_DEVIATION: Final = ApproximationDeviation(
 #: reads it.
 CHECKLIST_MAX_ITEMS: Final = 100
 
+#: The most characters an expedited submission's reason holds (`06` FR-385, 2026-12-14). A bound
+#: of the shape, so the stored reason and the exception log's entries are bounded.
+EXPEDITED_REASON_MAX: Final = 2000
+
 
 #: A checklist key, in an item and in an answer: lower-case letters, digits and hyphens,
 #: starting with a letter or a digit, at most 64 characters (`06` FR-352). An answer for a
@@ -304,12 +308,32 @@ class ApprovalPolicyEntry(BaseModel):
         return self
 
 
+class ExpeditedPolicy(BaseModel):
+    """What a policy permits an expedited request (`06` FR-385, decided 2026-11-14 (E-b)).
+
+    The reduced approver count only. The reason and the exception log are always required, so
+    they are not policy keys; a policy without `expedited` accepts no expedited request.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    approvers_required: int = Field(ge=1, le=5)
+
+
 class ApprovalPolicy(BaseModel):
     """A workspace's approval policy (FR-354)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     policies: tuple[ApprovalPolicyEntry, ...] = ()
+
+    expedited: ExpeditedPolicy | None = Field(
+        default=None,
+        description=(
+            "FR-385: the approver count an expedited request needs, at most the entry's. "
+            "Absent, no expedited request is accepted; the default policy carries none."
+        ),
+    )
 
     #: `06` §4.2 marks this `"configurable": false`. It is a field so the policy document
     #: round-trips, and a validator refuses the value that would disable R1 — a rule that
@@ -504,7 +528,31 @@ DEFAULT_POLICY: Final[ApprovalPolicy] = ApprovalPolicy(
 )
 
 
-class ApprovalSubmission(BaseModel):
+class ExpeditedMarker(BaseModel):
+    """The expedited marker and its reason (`06` FR-385), one fragment for every submission
+    shape: `POST /api/v1/approval-requests`, a Rating Version's submit and a Deployment Request.
+
+    Bounds only. Whether the marker is permitted, and whether the reason is present exactly when
+    the marker is set, is the approval service's to refuse, so every path refuses the same way.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    expedited: StrictBool = Field(
+        default=False,
+        description="FR-385: an emergency change, under the policy's reduced approver count.",
+    )
+    expedited_reason: str | None = Field(
+        default=None,
+        max_length=EXPEDITED_REASON_MAX,
+        description=(
+            "Why the change cannot wait, at most 2000 characters: required exactly when "
+            "`expedited` is set, and shown only to a holder of `audit:read`."
+        ),
+    )
+
+
+class ApprovalSubmission(ExpeditedMarker):
     """The body of `POST /api/v1/approval-requests` (`06` §5.1): an artifact put forward.
 
     Moved here from the API module (WK-674 Slice 2, `PL-1392` Acceptance 16, DP-S2-6 (c)) so the
@@ -575,6 +623,9 @@ class ApprovalRequest(BaseModel):
     #: FR-356: the evidence ids the request was submitted with, as `{kind}:{id}`, in the order
     #: the submitting path resolved them. Empty where the path pins no evidence row by id.
     evidence_ids: tuple[str, ...] = ()
+    #: FR-385: submitted under the policy's expedited count. The reason is not a field here: it
+    #: is shown only to a holder of `audit:read`, in the exception log (`ApprovalException`).
+    expedited: bool = False
 
     @model_validator(mode="after")
     def _recorded_matches_decisions(self) -> ApprovalRequest:
@@ -585,3 +636,13 @@ class ApprovalRequest(BaseModel):
                 f"{approvals} approve decisions recorded"
             )
         return self
+
+
+class ApprovalException(BaseModel):
+    """One entry of the exception log, `GET /api/v1/approval-exceptions` (`06` FR-385): an
+    expedited request, whatever its status, with the reason it was submitted under."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    request: ApprovalRequest
+    expedited_reason: str = Field(max_length=EXPEDITED_REASON_MAX)
