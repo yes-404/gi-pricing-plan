@@ -289,7 +289,7 @@ paths:
       parameters: [{name: env, in: path, required: true, schema: {type: string}}]
       responses:
         '201': {description: Deployed}
-        '409': {$ref: '#/components/responses/Problem', description: 'DEPLOY_REQUIRES_APPROVAL | PROMOTION_ORDER_VIOLATION'}
+        '409': {$ref: '#/components/responses/Problem', description: 'DEPLOY_REQUIRES_APPROVAL | PROMOTION_ORDER_VIOLATION | ARTIFACT_FLAGGED'}
         default: {$ref: '#/components/responses/Problem'}
 
   # ------------------------------------------------------------ optimisation
@@ -385,7 +385,7 @@ paths:
       description: FR-352. Evidence bundle and checklist completeness are validated at submission.
       responses:
         '201': {description: Submitted}
-        '422': {$ref: '#/components/responses/Problem', description: 'EVIDENCE_INCOMPLETE | CHECKLIST_INCOMPLETE | ARTIFACT_FLAGGED'}
+        '422': {$ref: '#/components/responses/Problem', description: 'EVIDENCE_INCOMPLETE | CHECKLIST_INCOMPLETE'}
         default: {$ref: '#/components/responses/Problem'}
 
   /approval-requests/{id}/decide:
@@ -407,6 +407,7 @@ paths:
       responses:
         '200': {description: Decision recorded}
         '403': {$ref: '#/components/responses/Problem', description: 'SUBMITTER_CANNOT_APPROVE | DUPLICATE_APPROVER'}
+        '409': {$ref: '#/components/responses/Problem', description: 'ARTIFACT_FLAGGED'}
         default: {$ref: '#/components/responses/Problem'}
 
   /audit:

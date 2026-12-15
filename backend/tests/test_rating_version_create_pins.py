@@ -248,6 +248,37 @@ def test_a_peril_structure_pin_is_stored_and_compile_names_the_missing_structure
     assert "has no backend table yet" not in job_row.error["message"]
 
 
+@pytest.mark.req("FR-240")
+def test_a_model_pin_that_resolves_to_nothing_is_refused_at_compile(
+    api_client, workspace_id, principal, grant, database, blob_store
+) -> None:
+    """A model pin naming no Model fails compile `NOT_FOUND`, naming the pin.
+
+    The version therefore never holds a compiled bundle. A deploy requires one, and a submission
+    requires one only when the algorithm has a current Regression Suite. The walk over a
+    version's components (`06` FR-359) skips a reference that resolves to no Model, so such a
+    pin can reach an approval unflagged, and this check is what stops it at deploy. A control of
+    behaviour that predates the walk.
+    """
+    _LOOP().run_until_complete(grant("analyst"))
+    headers = _headers(principal, workspace_id)
+    algorithm_ref = _algorithm(api_client, headers)
+    created = api_client.post(
+        "/api/v1/rating-versions",
+        json=_body(
+            "dangling-rv",
+            algorithm_ref=algorithm_ref,
+            pins={**_empty_pins(), "models": ["model:no-such-model@1"]},
+        ),
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    job_row = _run_compile_job(api_client, headers, database, blob_store, created.json()["id"])
+    assert job_row.status is JobStatus.FAILED
+    assert job_row.error["code"] == "NOT_FOUND"
+    assert "model:no-such-model@1" in job_row.error["message"]
+
+
 @pytest.mark.req("FR-223")
 def test_a_mode_mismatch_is_refused_at_create(
     api_client, workspace_id, principal, grant, database

@@ -26,12 +26,12 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ApprovalRequestRow, ModelRow, PerilStructureRow
 from app.errors import PlatformError
-from app.platform import approvals, audit, blobs, rbac
+from app.platform import approvals, audit, blobs, modelling, rbac
 from app.platform.safe_exception import coded_job_error
 from model_schema import (
     SCOREABLE_MODEL_STATUSES,
@@ -560,6 +560,13 @@ async def apply_approval_decision(
         )
     if target is PerilStructureStatus.APPROVED:
         await _require_approved_components(session, workspace_id=workspace_id, row=row)
+        # `06` FR-359, `02` FR-205: a flag on a component model propagates to the structure,
+        # which then cannot be approved; read locked, so a flag cannot arrive before the commit.
+        flags = await modelling.component_flags(
+            session, workspace_id=workspace_id, refs=_component_refs(row), lock=True
+        )
+        if flags:
+            raise modelling.flagged_refusal(str(ref), flags, action="approved")
     row.status = target.value
     await session.flush()
 
@@ -763,6 +770,44 @@ def _target_status(request_status: ApprovalStatus) -> PerilStructureStatus | Non
     }.get(request_status)
 
 
+def _component_refs(row: PerilStructureRow) -> list[ArtifactRef]:
+    """Every component model ref of every peril the structure stores, in order, deduplicated.
+
+    Read from the stored `perils` alone, not `to_structure(row)`, so it does not depend on the
+    reconciliation payload validating.
+    """
+    refs: list[ArtifactRef] = []
+    for raw in row.perils:
+        peril = validated(
+            PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
+        )
+        refs.extend(_model_refs(peril))
+    return list(dict.fromkeys(refs))
+
+
+async def component_model_refs(
+    session: AsyncSession, *, workspace_id: UUID, refs: Sequence[ArtifactRef]
+) -> list[ArtifactRef]:
+    """The component model refs of the Peril Structures `refs` name, in one read.
+
+    A ref that resolves to no structure contributes nothing: a pin that does not resolve is
+    refused at compile (FR-240).
+    """
+    if not refs:
+        return []
+    rows = (
+        await session.execute(
+            select(PerilStructureRow).where(
+                PerilStructureRow.workspace_id == workspace_id,
+                tuple_(PerilStructureRow.slug, PerilStructureRow.version).in_(
+                    [(ref.slug, ref.version) for ref in refs]
+                ),
+            )
+        )
+    ).scalars()
+    return [ref for row in rows for ref in _component_refs(row)]
+
+
 async def _require_approved_components(
     session: AsyncSession, *, workspace_id: UUID, row: PerilStructureRow
 ) -> None:
@@ -775,15 +820,8 @@ async def _require_approved_components(
     says it is approved. Read from the stored `perils` alone, not `to_structure(row)`, so the
     check does not depend on the reconciliation payload validating.
     """
-    refs: list[ArtifactRef] = []
-    for raw in row.perils:
-        peril = validated(
-            PerilComponent, raw, artifact=f"peril_structure:{row.slug}@{row.version}"
-        )
-        refs.extend(_model_refs(peril))
-
     short: list[str] = []
-    for ref in dict.fromkeys(refs):
+    for ref in _component_refs(row):
         status = (
             await session.execute(
                 select(ModelRow.status).where(
