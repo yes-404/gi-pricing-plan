@@ -551,13 +551,14 @@ def _refuse_boolean_offset_values(rows: Sequence[Mapping[str, Any]], spec: Any) 
     column its linear predictor reads. The code is the one the model's offset reader uses; the
     detail names the column and the row index, never the value (NFR-499). Only the offset
     column is read: a prediction reads no weight column, so a Boolean there changes no
-    prediction.
+    prediction. A row that is not a mapping is skipped: the frame refusal that follows answers
+    a body that does not form a table.
     """
     if spec.offset.kind not in {"log_column", "column"}:
         return
     column = str(spec.offset.column)
     for index, row in enumerate(rows):
-        if not isinstance(row.get(column), bool):
+        if not isinstance(row, Mapping) or not isinstance(row.get(column), bool):
             continue
         if isinstance(spec, GbmSpec):
             code = (

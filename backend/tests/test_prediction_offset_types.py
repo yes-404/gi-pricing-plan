@@ -134,3 +134,62 @@ def test_the_row_pre_check_refuses_a_boolean_with_the_offset_readers_code(
     assert "row 1" in detail
     assert re.search(r"(?<![\w.-])false(?![\w.])", detail, re.IGNORECASE) is None
     service._refuse_boolean_offset_values(rows[:1], spec)
+
+
+@pytest.mark.req("FR-111", "NFR-499")
+@pytest.mark.parametrize(
+    "spec",
+    [
+        pytest.param(_glm_spec("column"), id="glm-column"),
+        pytest.param(_gbm_spec("log_column"), id="gbm-log"),
+    ],
+)
+def test_the_row_pre_check_skips_a_row_that_is_not_a_mapping(spec: GlmSpec | GbmSpec) -> None:
+    """A row that is not a mapping is skipped, not read: the frame that follows answers it."""
+    rows = ["urban", None, 3, [0.5], {"exposure_years": 0.5}]
+    service._refuse_boolean_offset_values(rows, spec)  # type: ignore[arg-type]
+
+
+@pytest.mark.req("FR-111")
+@pytest.mark.parametrize(
+    ("rows", "index"),
+    [
+        pytest.param(
+            [
+                None,
+                {"exposure_years": True, "area": "urban"},
+                {"exposure_years": 0.5, "area": "rural"},
+            ],
+            1,
+            id="null-row-first",
+        ),
+        pytest.param(
+            [
+                {"exposure_years": True, "area": "urban"},
+                {"exposure_years": 0.5, "area": "rural"},
+                None,
+            ],
+            0,
+            id="null-row-last",
+        ),
+    ],
+)
+async def test_a_boolean_offset_beside_a_null_row_is_refused_naming_its_row(
+    database, blob_store, workspace_id, rows: list[object], index: int
+) -> None:
+    """A null row is not a mapping and is skipped, and every mapping row is still read, in
+    either order: the Boolean is refused naming its own row."""
+    actor, model_id = await _fitted_glm(database, blob_store, workspace_id)
+
+    async with database.session() as session:
+        with pytest.raises(PlatformError) as refused:
+            await service.predict_rows(
+                session, workspace_id=workspace_id, actor=actor, model_id=model_id,
+                rows=rows,  # type: ignore[arg-type]
+                blob_store=blob_store,
+            )
+    detail = refused.value.detail or ""
+    assert refused.value.code == "MODEL_OFFSET_MISSING"
+    assert refused.value.status_code == 409
+    assert f"row {index}" in detail
+    assert re.search(r"(?<![\w.-])true(?![\w.])", detail, re.IGNORECASE) is None
