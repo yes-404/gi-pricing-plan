@@ -535,9 +535,10 @@ _LOCATION_SITES: dict[tuple[str, str], str] = {
         "nothing is composed here"
     ),
     ("backend/src/app/platform/audit.py", "_not_representable"): (
-        "the field is the path of a value in an audit event, `before`/`after` and the event's own "
-        "keys and indexes, built by `_normalise` and passed by name; `build_location` bounds it "
-        "and the problem never carries the value (`06` §4.5): nothing is composed here"
+        "the field is the path of a value in the event: `before`/`after`, then the payload's dict "
+        "keys and list indexes, built by `_normalise` and passed here by name; `build_location` "
+        "bounds it and applies the character rule, and the problem never carries the value "
+        "(`06` §4.5): nothing is composed here"
     ),
     ("backend/src/app/worker/tasks.py", "execute_job"): (
         "passes `exc.location` through `app.errors.build_location`, the check `PlatformError` "
