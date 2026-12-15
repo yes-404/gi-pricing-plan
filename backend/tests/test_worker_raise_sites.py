@@ -324,6 +324,15 @@ _SITES: dict[_Key, tuple[frozenset[str], str]] = {
         "the sentinel test in test_peril_loss_treatment_mismatch.py). Any other exception, and "
         "a code the catalogue does not register, is not turned into this 409",
     ),
+    ("backend/src/app/platform/perils.py", "_refuse_severity_offset", _DYNAMIC): (
+        frozenset({"detail", "title"}),
+        "a `CodedError` read through `coded_job_error` (by class): `refuse_severity_offset`'s "
+        "`SEVERITY_MODEL_OFFSET` (`02` FR-188, dated 2026-12-15, #2112), whose message names a "
+        "peril, a model ref and `offset`, never the column or the model the offset names, nor a "
+        "quote value (NFR-499); or `loss_treatment_of`'s `BUNDLE_COMPILE_FAILED` for a stored "
+        "treatment that does not validate, as at `_refuse_loss_treatment_mismatch`. The detail is "
+        "that message; the title is one of two fixed strings, chosen by the code",
+    ),
     ("backend/src/app/worker/dislocation_handlers.py", "_dislocation_run", _DYNAMIC): (
         frozenset({"exc.code.replace('_', ' ').title()", "safe_error_text(exc)"}),
         "an `AttributionError` from `attribute` (WK-673 Slice 4, 03 §5.1): the title is its code, "
