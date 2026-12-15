@@ -176,6 +176,35 @@ async def test_a_body_that_is_not_a_table_carries_no_polars_text(
     assert _SENTINEL not in (refused.value.detail or "")
 
 
+@pytest.mark.req("NFR-499", "FR-111")
+async def test_a_boolean_offset_beside_a_row_that_is_not_a_mapping_is_refused_by_the_pre_read(
+    database, blob_store, workspace_id
+) -> None:
+    """Row 10, with a Boolean offset in a mapping row beside a row that is not a mapping. The
+    offset pre-read runs before the frame is built and skips the non-mapping row, so its 409
+    answers first, by the order of the checks; the frame refusal is not reached. Neither
+    detail carries a submitted value."""
+    actor, model_id = await _fitted_glm(database, blob_store, workspace_id)
+
+    async with database.session() as session:
+        with pytest.raises(PlatformError) as refused:
+            await prediction_service.predict_rows(
+                session,
+                workspace_id=workspace_id,
+                actor=actor,
+                model_id=model_id,
+                rows=[
+                    _SENTINEL,  # type: ignore[list-item]
+                    {"exposure_years": True, "area": "rural"},
+                ],
+                blob_store=blob_store,
+            )
+    assert refused.value.status_code == 409
+    assert refused.value.code == "MODEL_OFFSET_MISSING"
+    assert "row 1" in (refused.value.detail or "")
+    assert _SENTINEL not in (refused.value.detail or "")
+
+
 # -- #1712 rows 4, 5 and 6 (S7b) -------------------------------------------------------------
 #
 # Pydantic's `input_value` shows only the start and the end of a payload, so a sentinel in one
