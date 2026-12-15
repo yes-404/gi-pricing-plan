@@ -87,6 +87,7 @@ _TABLE: tuple[tuple[int, str, str, tuple[str, ...]], ...] = (
     (5, 'backend/src/app/platform/rate_tables.py', '_to_version', ('SeededFrom',)),
     (5, 'backend/src/app/platform/rate_tables.py', 'diff_from_artifact', ('RateTableDiff',)),
     (6, 'backend/src/app/platform/rating_algorithms.py', '_accepted_feature_map_values', ('ArtifactRef',)),
+    (6, 'backend/src/app/platform/rating_algorithms.py', '_numeric_inputs_at_save', ('ArtifactRef',)),
     (6, 'backend/src/app/platform/rating_algorithms.py', '_parse_algorithm', ('RatingAlgorithm',)),
     (6, 'backend/src/app/platform/rating_algorithms.py', 'validate_draft', ('RatingAlgorithm',)),
     (7, 'backend/src/app/platform/rating_versions.py', '_algorithm_of', ('ArtifactRef',)),

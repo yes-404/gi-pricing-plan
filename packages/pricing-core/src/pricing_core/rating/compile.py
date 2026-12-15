@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn, Protocol
@@ -33,7 +33,7 @@ from pydantic import (
     model_serializer,
 )
 
-from model_schema.modelling import Banding, Factor, Grouping
+from model_schema.modelling import Banding, Factor, FactorType, Grouping
 from model_schema.perils import PerilComponent, PerilStructure
 from model_schema.rating import (
     AlgorithmOutput,
@@ -1323,6 +1323,118 @@ def check_model_call_columns(
                     )
 
 
+def check_model_call_input_types(
+    algorithm: RatingAlgorithm, resolved_pins: Mapping[str, ResolvedArtifact]
+) -> None:
+    """Refuse a `bool` graph value fed to a model input the model takes as a number (FR-240).
+
+    FR-240's "all types compatible" covers a `model_call`'s inputs: a Boolean scored where the
+    model reads a number would be scored like any number (FR-87). The inputs a pinned model takes
+    as a number are its column Bandings' sources, a GLM identity Factor with a slope term (the
+    term is the bare slug), a GBM feature with no persisted encoding map, and its offset
+    column; the offset model it reads is checked the same way. A producer whose type is not
+    statically known (a lookup, a table) is not refused here: the scoring readers refuse a
+    Boolean whatever reaches them. A `peril_structure_ref` step is checked on each component
+    model. The message names the step, the graph name, the model and its input, never a quote
+    value (NFR-499).
+    """
+    types = _producer_types(algorithm)
+    for step in algorithm.steps:
+        if not isinstance(step, RatingModelCallStep):
+            continue
+        if step.model_ref is not None:
+            models = [step.model_ref]
+        else:
+            assert step.peril_structure_ref is not None  # exactly one is set (FR-222)
+            structure = validated(
+                PerilStructure,
+                resolved_pins[str(step.peril_structure_ref)].payload,
+                artifact=step.peril_structure_ref,
+            )
+            models = peril_component_refs(structure)
+        for model_ref in models:
+            numeric = _numeric_inputs(resolved_pins[str(model_ref)])
+            for name, slug in bool_fed_numeric_inputs(types, step.feature_map, numeric):
+                _raise_named(
+                    "RATING_TYPE_MISMATCH",
+                    bool_input_type_mismatch(step.step_id, name, slug, str(model_ref)),
+                )
+
+
+def bool_fed_numeric_inputs(
+    types: Mapping[str, str], feature_map: Mapping[str, str], numeric: Set[str]
+) -> list[tuple[str, str]]:
+    """The `(graph name, model input)` pairs of `feature_map` where a `bool` producer feeds an
+    input the model takes as a number, in graph-name order. Shared by compile and by the
+    algorithm save (FR-227), so both refuse the same pairs."""
+    return [
+        (name, slug)
+        for name, slug in sorted(feature_map.items())
+        if types.get(name) == "bool" and slug in numeric
+    ]
+
+
+def bool_input_type_mismatch(step_id: str, name: str, slug: str, model_ref: str) -> str:
+    """The refusal text for one pair: authored identifiers only, never a quote value
+    (NFR-499)."""
+    return (
+        f"step {step_id!r}: {name!r} is a bool and feeds {slug!r} of {model_ref}, "
+        "which takes a number (FR-87, FR-240)"
+    )
+
+
+def _numeric_inputs(resolved: ResolvedArtifact) -> set[str]:
+    """The feature slugs (and offset column) a pinned model takes as a number, its offset
+    model's included."""
+    fit = resolved.payload.get("fit_result")
+    offset = (resolved.payload.get("spec") or {}).get("offset") or {}
+    column = offset.get("column") if offset.get("kind") in {"log_column", "column"} else None
+    numeric = numeric_model_inputs(
+        fit if isinstance(fit, Mapping) else {},
+        resolved.factors,
+        resolved.bandings,
+        offset_column=str(column) if column else None,
+    )
+    if resolved.offset_source is not None:
+        numeric |= _numeric_inputs(resolved.offset_source)
+    return numeric
+
+
+def numeric_model_inputs(
+    fit_result: Mapping[str, Any],
+    factors: Iterable[Factor],
+    bandings: Iterable[Banding],
+    *,
+    offset_column: str | None,
+) -> set[str]:
+    """The inputs one fitted model takes as a number (FR-87's readers at a `model_call`): a GBM
+    feature with no persisted encoding map, a GLM identity Factor with a slope term (the term
+    is the bare slug), a banded Factor whose Banding reads a column (or whose Banding was not
+    supplied: refused rather than assumed categorical), and the offset column. Shared by
+    compile and by the algorithm save."""
+    factors = tuple(factors)
+    by_id = {banding.id: banding for banding in bandings}
+    numeric: set[str] = set()
+    if fit_result.get("model_type") in GBM_MODEL_TYPES:
+        maps = fit_result.get("categorical_maps") or {}
+        numeric |= {slug for slug in fit_result.get("feature_order") or () if slug not in maps}
+    else:
+        terms = {
+            c.get("term") for c in fit_result.get("coefficients") or () if isinstance(c, dict)
+        }
+        numeric |= {
+            f.slug for f in factors if f.type is FactorType.IDENTITY and f.slug in terms
+        }
+    for factor in factors:
+        if factor.type is FactorType.BANDING and factor.banding_id is not None:
+            banding = by_id.get(factor.banding_id)
+            if banding is None or banding.column is not None:
+                numeric.add(factor.slug)
+    if offset_column is not None:
+        numeric.add(offset_column)
+    return numeric
+
+
 def _produced_names(step: Any) -> list[str]:
     produces = getattr(step, "produces", [])
     return [produces] if isinstance(produces, str) else list(produces)
@@ -1463,7 +1575,11 @@ def check_bundle_loss_treatments(bundle: Bundle) -> None:
 
 
 async def compile_bundle(
-    version: RatingVersion, resolver: ArtifactResolver, *, check_loss_treatment: bool = True
+    version: RatingVersion,
+    resolver: ArtifactResolver,
+    *,
+    check_loss_treatment: bool = True,
+    check_input_types: bool = True,
 ) -> Bundle:
     """Compile a pinned `RatingVersion` to a self-contained Bundle (FR-239/240).
 
@@ -1480,6 +1596,8 @@ async def compile_bundle(
     through a Peril Structure that states the same treatment (FR-127, FR-189, FR-240,
     ADR-2179). `check_loss_treatment=False` skips that one check, for a recompile for analysis
     of a version that already has a stored Bundle; a compile that stores a Bundle keeps it on.
+    `check_input_types=False` skips `check_model_call_input_types` for the same recompile: the
+    scoring readers still refuse a Boolean on each quote (`02` FR-87).
     Each sub-graph mount is resolved from the version's pins (`RL-1309` G1) and inlined at its
     mount point (FR-217, `inline_mounts`), and every check above runs over the **inlined**
     algorithm, so a fragment's steps, references and expressions are checked as the parent's.
@@ -1572,6 +1690,8 @@ async def compile_bundle(
         check_model_call_coverage(each, resolved_pins)
         check_model_call_gbm_factors(each, resolved_pins)
         check_model_call_columns(each, resolved_pins)
+        if check_input_types:
+            check_model_call_input_types(each, resolved_pins)
         if check_loss_treatment:
             _refuse_loss_treatment_routes(each, payloads)
     if check_loss_treatment:
@@ -1604,15 +1724,19 @@ __all__ = [
     "ResolvedArtifact",
     "ValidationIssue",
     "assert_integer_minor_round_trip",
+    "bool_fed_numeric_inputs",
+    "bool_input_type_mismatch",
     "bundle_hash",
     "check_bundle_loss_treatments",
     "check_model_call_columns",
     "check_model_call_coverage",
     "check_model_call_gbm_factors",
+    "check_model_call_input_types",
     "check_rateable_intent",
     "check_step_refs_pinned",
     "compile_bundle",
     "fragment_output_type_issues",
+    "numeric_model_inputs",
     "output_type_issues",
     "peril_component_refs",
     "peril_model_refs",

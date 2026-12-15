@@ -54,6 +54,7 @@ class _Base:
 async def test_preload_skips_the_loss_treatment_check_for_a_stored_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An analysis site passes both analysis flags, as the census of analysis recompiles holds."""
     seen: list[dict[str, Any]] = []
 
     async def recorder(version: Any, resolver: Any, **kwargs: Any) -> None:
@@ -61,7 +62,7 @@ async def test_preload_skips_the_loss_treatment_check_for_a_stored_version(
 
     monkeypatch.setattr(handlers, "compile_bundle", recorder)
     await handlers.preload(_Base(), [_version(stored=True)])  # type: ignore[arg-type]
-    assert seen == [{"check_loss_treatment": False}]
+    assert seen == [{"check_loss_treatment": False, "check_input_types": False}]
 
 
 @pytest.mark.req("FR-240")

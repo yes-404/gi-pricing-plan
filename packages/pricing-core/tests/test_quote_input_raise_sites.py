@@ -63,6 +63,9 @@ _INPUT_FREE = {
     # FD-8070's refusal: the step id, graph names, feature slugs and column, all authored
     # identifiers, never a quote value (test_rating_column_collision.py)
     ("rating/compile.py", "check_model_call_columns"): 1,
+    # FR-240 input types: names the step, the graph name, the model ref and its input slug,
+    # all authored identifiers, never a quote value (test_numeric_source_types.py)
+    ("rating/compile.py", "check_model_call_input_types"): 1,
     ("rating/score.py", "_check_purpose_mount"): 1,  # `purpose` is a closed set of literals
     ("rating/score.py", "_check_billing_surface"): 1,  # names the constant billing-surface keys
     # FR-213's refusal: names the declared step outputs the inputs collide with, never a value
